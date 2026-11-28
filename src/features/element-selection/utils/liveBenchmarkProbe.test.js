@@ -173,22 +173,38 @@ describe('development live benchmark probe', () => {
     expect(captureBenchmarkMetadata).toHaveBeenCalledWith(request);
   });
 
-  it('rejects unsupported and unmarked automation commands', () => {
+  it('rejects unsupported actions and mismatched trial IDs independently', async () => {
     vi.stubEnv('DEV', true);
+    bridgeMessaging.sendMessage.mockResolvedValue({ success: true });
+    const bridgeDocument = new EventTarget();
+    const root = {
+      isConnected: true,
+      getAttribute: (name) => name === 'data-translate-it-live-benchmark-root' ? 'true' : 'trial-one',
+    };
+    bridgeDocument.location = { hostname: 'localhost' };
+    bridgeDocument.defaultView = { CustomEvent };
+    bridgeDocument.querySelectorAll = () => [root];
     const replies = vi.fn();
-    document.addEventListener('translate-it:select-element-benchmark:command-response', replies);
-    installLiveBenchmarkMetadataBridge(document);
-    document.documentElement.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
-      detail: JSON.stringify({ action: 'TRANSLATE', requestId: 'bad', trialId: 'trial-one' }),
-    }));
-    const root = fixtureRoot();
-    root.setAttribute('data-translate-it-live-benchmark-root', 'true');
-    root.setAttribute('data-translate-it-live-benchmark-trial', 'trial-one');
-    document.documentElement.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
-      detail: JSON.stringify({ action: 'ACTIVATE_SELECT_ELEMENT_MODE', requestId: 'bad-root', trialId: 'other' }),
-    }));
-    expect(replies).not.toHaveBeenCalled();
-    document.removeEventListener('translate-it:select-element-benchmark:command-response', replies);
+    bridgeDocument.addEventListener('translate-it:select-element-benchmark:command-response', replies);
+    installLiveBenchmarkMetadataBridge(bridgeDocument);
+    try {
+      // Resolve the bridge's dynamic imports before dispatch so failures cannot hide behind import timing.
+      await Promise.all([
+        import('@/shared/messaging/core/UnifiedMessaging.js'),
+        import('@/shared/messaging/core/MessageActions.js'),
+      ]);
+      bridgeDocument.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
+        detail: JSON.stringify({ action: 'TRANSLATE', requestId: 'unsupported', trialId: 'trial-one' }),
+      }));
+      bridgeDocument.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
+        detail: JSON.stringify({ action: 'ACTIVATE_SELECT_ELEMENT_MODE', requestId: 'mismatched', trialId: 'trial-two' }),
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(bridgeMessaging.sendMessage).not.toHaveBeenCalled();
+      expect(replies).not.toHaveBeenCalled();
+    } finally {
+      bridgeDocument.removeEventListener('translate-it:select-element-benchmark:command-response', replies);
+    }
   });
 
   it.each([
