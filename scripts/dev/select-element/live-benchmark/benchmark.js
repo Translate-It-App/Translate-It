@@ -11,6 +11,11 @@
   let records = load();
   let active = null;
   let pendingMetadata = null;
+  let unresolvedTrialId = null;
+  let retryNeedsFreshFixture = false;
+  function updateClearButton() {
+    document.getElementById("clear").disabled = Boolean(active || pendingMetadata || unresolvedTrialId);
+  }
   const METADATA_TIMEOUT_MS = 2500;
   const probeEvents = {
     accepted: "translate-it:select-element-benchmark:accepted-click",
@@ -98,6 +103,7 @@
     record.metadata.configured.capturePhase = phase;
     save();
     pendingMetadata = { trialId, phase, record };
+    updateClearButton();
     pendingMetadata.timeout = setTimeout(() => {
       if (!pendingMetadata || pendingMetadata.trialId !== trialId) return;
       if (phase === "before-measurement" && active) {
@@ -149,12 +155,19 @@
       fixtureName.textContent = name;
       const meta = configuration.record.metadata;
       const model = meta.configured.model ?? "unknown model";
-      const provider = meta.adapterResolved.provider ?? meta.configured.provider ?? "unknown provider";
+      const configuredProvider = meta.configured.provider ?? "unknown configured provider";
+      const runtimeProvider = meta.adapterResolved.provider ?? "unknown runtime provider";
       const mode = meta.adapterResolved.extractionMode ?? "unknown mode";
       const level = meta.configured.optimizationLevel == null ? "unknown level" : `level ${meta.configured.optimizationLevel}`;
+      const configuredSource = meta.configured.sourceLanguage ?? "unknown configured source";
+      const configuredTarget = meta.configured.targetLanguage ?? "unknown configured target";
+      const runtimeSource = meta.adapterResolved.sourceLanguage ?? "unknown runtime source";
+      const runtimeTarget = meta.adapterResolved.targetLanguage ?? "unknown runtime target";
+      const flags = `AI Context ${meta.configured.aiContext == null ? "unknown" : meta.configured.aiContext ? "on" : "off"} · History ${meta.configured.conversationHistory == null ? "unknown" : meta.configured.conversationHistory ? "on" : "off"} · Font ${meta.configured.translationFont == null ? "unknown" : meta.configured.translationFont ? "on" : "off"}`;
+      const capturePhase = meta.configured.capturePhase ?? "unknown phase";
       const headingText = document.createElement("p");
       headingText.className = "configuration-heading";
-      headingText.textContent = `${provider} · ${model} · ${mode} · ${level} · ${configuration.record.trialType}`;
+      headingText.textContent = `${configuredProvider} · ${runtimeProvider} · ${model} · ${mode} · ${level} · Config ${configuredSource} → ${configuredTarget} · Runtime ${runtimeSource} → ${runtimeTarget} · ${flags} · ${capturePhase} · ${configuration.record.trialType}`;
       section.append(headingText);
       heading.append(fixtureName);
       section.append(heading);
@@ -200,10 +213,12 @@
     active.record.endTimestamp = new Date().toISOString();
     records.push(clean(active.record));
     const completed = records.at(-1);
+    if (pendingMetadata?.trialId === active.trialId && pendingMetadata.phase === "before-measurement") pendingMetadata.record = completed;
     const cold = active.record.trialType === "cold" && active.record.terminalStatus !== null;
     const trialId = active.trialId;
     save();
     active = null;
+    updateClearButton();
     document.getElementById("trial-state").textContent = `Recorded ${status}`;
     document.getElementById("fixture-choice").disabled = cold || Boolean(pendingMetadata);
     document.getElementById("trial-label").disabled = cold || Boolean(pendingMetadata);
@@ -212,9 +227,11 @@
     render();
     if (cold) captureConfigured(completed, "after-measurement", trialId);
   }
-  document.getElementById("fixture-choice").addEventListener("change", (e) => { if (!active) buildFixture(e.target.value); });
+  document.getElementById("fixture-choice").addEventListener("change", (e) => {
+    if (!active) { buildFixture(e.target.value); retryNeedsFreshFixture = false; document.getElementById("start-trial").disabled = Boolean(pendingMetadata || unresolvedTrialId); }
+  });
   document.getElementById("start-trial").addEventListener("click", () => {
-    if (active || pendingMetadata) return;
+    if (active || pendingMetadata || unresolvedTrialId || retryNeedsFreshFixture) return;
     const name = document.getElementById("fixture-choice").value;
     buildFixture(name);
     observer.takeRecords();
@@ -227,13 +244,18 @@
       start: null, trialId, metadataReady: document.getElementById("trial-type").value === "cold", parents, originals: new Map(parents.map((parent) => [parent, parent.textContent])),
       record: { label: document.getElementById("trial-label").value, trialType: document.getElementById("trial-type").value, metadata: { runtime: {}, configured: {} }, fixture: name, logicalParentCount: counts[name].logicalParentCount, textNodeCount: counts[name].textNodeCount, timestamp: new Date().toISOString(), status: "incomplete", timings: {}, mutatedUnitCount: 0, terminalStatus: null },
     };
+    updateClearButton();
     const isCold = active.record.trialType === "cold";
     document.getElementById("fixture-choice").disabled = true;
     document.getElementById("trial-label").disabled = true;
     document.getElementById("trial-type").disabled = true;
     document.getElementById("start-trial").disabled = true;
+    document.getElementById("finish-trial").disabled = true;
+    document.getElementById("outcome").disabled = true;
     if (isCold) {
       active.metadataReady = true;
+      document.getElementById("finish-trial").disabled = false;
+      document.getElementById("outcome").disabled = false;
       document.getElementById("trial-state").textContent = "Ready; activate Select Element, then click the fixture root padding";
     } else {
       document.getElementById("trial-state").textContent = "Collecting configuration metadata before measurement";
@@ -241,10 +263,24 @@
     }
   });
   document.addEventListener(probeEvents.accepted, (event) => {
-    if (!active || !active.metadataReady || active.start !== null) return;
+    if (!active || active.start !== null) return;
     let detail;
     try { detail = JSON.parse(event.detail); } catch { return; }
     if (detail.trialId !== active.trialId || !Number.isFinite(detail.clickTimeStamp)) return;
+    if (!active.metadataReady) {
+      const trialId = active.trialId;
+      active.record.status = "incomplete";
+      active.record.endTimestamp = new Date().toISOString();
+      records.push(clean(active.record));
+      if (pendingMetadata?.trialId === trialId) pendingMetadata.record = records.at(-1);
+      active = null;
+      unresolvedTrialId = trialId;
+      retryNeedsFreshFixture = true;
+      updateClearButton();
+      save(); render();
+      document.getElementById("trial-state").textContent = "Accepted before metadata was ready; trial is incomplete and unmeasured";
+      return;
+    }
     active.start = detail.clickTimeStamp;
     active.record.timings.selectionClickMs = Math.max(0, detail.acceptedAt - detail.clickTimeStamp);
     active.record.timings.clickToRequestDispatchMs = null;
@@ -269,6 +305,7 @@
     try {
       const data = JSON.parse(event.detail);
       if (data.trialId !== pendingMetadata.trialId || data.capturePhase !== pendingMetadata.phase) return;
+      if (active?.trialId !== pendingMetadata.trialId && !records.includes(pendingMetadata.record)) return;
       clearTimeout(pendingMetadata.timeout);
       const target = pendingMetadata.record;
       target.metadata.configured = Object.fromEntries(
@@ -281,23 +318,30 @@
         target.metadata.configured[key] = typeof data[key] === "boolean" ? data[key] : null;
       target.metadata.configured.capturePhase = pendingMetadata.phase;
       const wasActive = active?.trialId === pendingMetadata.trialId;
+      const blocked = unresolvedTrialId === pendingMetadata.trialId;
       pendingMetadata = null;
+      updateClearButton();
       save();
       render();
       if (wasActive) {
         active.metadataReady = true;
+        document.getElementById("finish-trial").disabled = false;
+        document.getElementById("outcome").disabled = false;
         document.getElementById("trial-state").textContent = "Metadata ready; activate Select Element, then click the fixture root padding";
-      } else {
+      } else if (!blocked) {
         ["fixture-choice", "trial-label", "trial-type"].forEach((id) => { document.getElementById(id).disabled = false; });
-        document.getElementById("start-trial").disabled = false;
-        document.getElementById("trial-state").textContent = "Metadata settled; retry is available";
+        document.getElementById("fixture-choice").disabled = false;
+        document.getElementById("outcome").disabled = false;
+        document.getElementById("start-trial").disabled = retryNeedsFreshFixture;
+        document.getElementById("trial-state").textContent = "Metadata settled; choose a fresh fixture before retrying";
       }
     } catch { /* Ignore malformed development probe data. */ }
   });
   document.addEventListener("translate-it:select-element-benchmark:extension-ready", () => {
-    if (!pendingMetadata) return;
-    clearTimeout(pendingMetadata.timeout);
+    if (!pendingMetadata && !unresolvedTrialId) return;
+    if (pendingMetadata) clearTimeout(pendingMetadata.timeout);
     pendingMetadata = null;
+    unresolvedTrialId = null;
     if (active) {
       active.record.status = "incomplete";
       active.record.endTimestamp = new Date().toISOString();
@@ -306,9 +350,11 @@
       save();
       render();
     }
+    updateClearButton();
     ["fixture-choice", "trial-label", "trial-type"].forEach((id) => { document.getElementById(id).disabled = false; });
-    document.getElementById("start-trial").disabled = false;
-    document.getElementById("trial-state").textContent = "Extension reloaded; retry is available";
+    document.getElementById("start-trial").disabled = retryNeedsFreshFixture;
+    document.getElementById("trial-state").textContent = retryNeedsFreshFixture
+      ? "Extension reloaded; choose a fresh fixture before retrying" : "Extension reloaded; retry is available";
   });
   document.addEventListener(probeEvents.dispatch, (event) => {
     if (!active || active.start === null || active.record.timings.clickToRequestDispatchMs != null) return;
@@ -319,6 +365,23 @@
     } catch { /* Ignore malformed development probe data. */ }
   });
   document.addEventListener(probeEvents.terminal, (event) => {
+    if (unresolvedTrialId) {
+      try {
+        const { trialId, status } = JSON.parse(event.detail);
+        if (trialId !== unresolvedTrialId) return;
+        if (!["successful", "partial", "failed", "cancelled"].includes(status)) return;
+        unresolvedTrialId = null;
+        updateClearButton();
+        const unlocked = !pendingMetadata;
+        document.getElementById("fixture-choice").disabled = !unlocked;
+        document.getElementById("trial-label").disabled = !unlocked;
+        document.getElementById("trial-type").disabled = !unlocked;
+        document.getElementById("outcome").disabled = !unlocked;
+        document.getElementById("start-trial").disabled = true;
+        if (unlocked) document.getElementById("trial-state").textContent = "Translation settled; choose a fresh fixture before retrying";
+      } catch { /* Ignore malformed development probe data. */ }
+      return;
+    }
     if (!active || active.start === null || active.record.terminalStatus !== null) return;
     try {
       const { at, status, trialId } = JSON.parse(event.detail);
@@ -346,7 +409,7 @@
   observer.observe(fixture, { subtree: true, childList: true, characterData: true });
   document.getElementById("finish-trial").addEventListener("click", () => {
     const status = document.getElementById("outcome").value;
-    if (active && status) finish(status);
+    if (active && active.metadataReady && status) finish(status);
   });
   document.getElementById("export").addEventListener("click", () => {
     const blob = new Blob([serializeResults()], { type: "application/json" });
@@ -362,7 +425,10 @@
       feedback.textContent = "Copy failed: clipboard unavailable or permission denied.";
     }
   });
-  document.getElementById("clear").addEventListener("click", () => { if (confirm("Clear all saved results?")) { records = []; save(); render(); } });
+  document.getElementById("clear").addEventListener("click", () => {
+    if (active || pendingMetadata || unresolvedTrialId) return;
+    if (confirm("Clear all saved results?")) { records = []; save(); render(); }
+  });
   window.addEventListener("pagehide", () => finish("incomplete"));
   buildFixture(document.getElementById("fixture-choice").value);
   render();

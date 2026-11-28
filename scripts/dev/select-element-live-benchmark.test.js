@@ -192,7 +192,6 @@ describe("Select Element live benchmark", () => {
     const start = window.document.getElementById("start-trial");
     start.click();
     const trialId = window.document.querySelector("#fixture-root").getAttribute("data-translate-it-live-benchmark-trial");
-    emitProbe(window, "accepted-click", { clickTimeStamp: 1, acceptedAt: 2 });
     expect(window.document.getElementById("trial-state").textContent).toContain("Collecting");
     window.document.dispatchEvent(new window.CustomEvent("translate-it:select-element-benchmark:configured-metadata", {
       detail: JSON.stringify({ trialId, capturePhase: "before-measurement", provider: "OpenAI", model: "gpt-safe", optimizationLevel: 4,
@@ -227,7 +226,6 @@ describe("Select Element live benchmark", () => {
       })));
     });
     window.document.getElementById("start-trial").click();
-    emitProbe(window, "accepted-click", { clickTimeStamp: 1, acceptedAt: 10 });
     expect(window.document.getElementById("trial-state").textContent).toContain("Collecting");
     resolveCapture();
     await deferred;
@@ -237,6 +235,143 @@ describe("Select Element live benchmark", () => {
     window.document.getElementById("outcome").value = "successful";
     window.document.getElementById("finish-trial").click();
     expect(JSON.parse(window.localStorage.getItem(key))[0].timings.selectionClickMs).toBe(10);
+    dom.window.close();
+  });
+
+  it("records pre-metadata accepted clicks as unmeasured and requires metadata, terminal, and a fresh fixture before retry", () => {
+    const dom = createPage([], () => {}, false);
+    const { window } = dom;
+    const start = window.document.getElementById("start-trial");
+    start.click();
+    const fixtureChoice = window.document.getElementById("fixture-choice");
+    const trialId = window.document.querySelector("#fixture-root").getAttribute("data-translate-it-live-benchmark-trial");
+    emitProbe(window, "accepted-click", { clickTimeStamp: 1, acceptedAt: 5 });
+    expect(JSON.parse(window.localStorage.getItem(key))[0]).toMatchObject({
+      status: "incomplete", timings: { selectionClickMs: null, clickToRequestDispatchMs: null, clickToTerminalMs: null },
+    });
+    window.document.getElementById("outcome").value = "successful";
+    window.document.getElementById("finish-trial").click();
+    expect(JSON.parse(window.localStorage.getItem(key))).toHaveLength(1);
+    window.document.dispatchEvent(new window.CustomEvent("translate-it:select-element-benchmark:configured-metadata", {
+      detail: JSON.stringify({ trialId, capturePhase: "before-measurement" }),
+    }));
+    expect(start.disabled).toBe(true);
+    emitProbe(window, "operation-terminal", { trialId, at: 10, status: "successful" });
+    expect(start.disabled).toBe(true);
+    fixtureChoice.value = "Medium";
+    fixtureChoice.dispatchEvent(new window.Event("change"));
+    expect(start.disabled).toBe(false);
+    start.click();
+    expect(window.document.querySelector("#fixture-root > p")).toBeTruthy();
+    dom.window.close();
+  });
+
+  it("disables manual outcomes during metadata collection and lets pagehide metadata update its persisted record", () => {
+    const dom = createPage([], () => {}, false);
+    const { window } = dom;
+    window.document.getElementById("start-trial").click();
+    expect(window.document.getElementById("finish-trial").disabled).toBe(true);
+    window.document.getElementById("outcome").value = "successful";
+    window.document.getElementById("finish-trial").click();
+    window.dispatchEvent(new window.Event("pagehide"));
+    const before = window.localStorage.getItem(key);
+    window.document.dispatchEvent(new window.CustomEvent("translate-it:select-element-benchmark:configured-metadata", {
+      detail: JSON.stringify({ trialId: window.document.querySelector("#fixture-root").getAttribute("data-translate-it-live-benchmark-trial"),
+        capturePhase: "before-measurement", model: "late" }),
+    }));
+    expect(JSON.parse(before)[0].metadata.configured.model).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(key))[0].metadata.configured.model).toBe("late");
+    dom.window.close();
+  });
+
+  it("ignores late metadata after extension-ready discards the pending record reference", () => {
+    const dom = createPage([], () => {}, false);
+    const { window } = dom;
+    window.setTimeout = () => 1;
+    window.clearTimeout = () => {};
+    window.document.getElementById("start-trial").click();
+    const trialId = window.document.querySelector("#fixture-root").getAttribute("data-translate-it-live-benchmark-trial");
+    window.document.dispatchEvent(new window.Event("translate-it:select-element-benchmark:extension-ready"));
+    const before = window.localStorage.getItem(key);
+    expect(JSON.parse(before)[0].status).toBe("incomplete");
+    window.document.dispatchEvent(new window.CustomEvent("translate-it:select-element-benchmark:configured-metadata", {
+      detail: JSON.stringify({ trialId, capturePhase: "before-measurement", model: "too-late" }),
+    }));
+    expect(window.localStorage.getItem(key)).toBe(before);
+    expect(JSON.parse(window.localStorage.getItem(key))[0].metadata.configured.model).toBeNull();
+    dom.window.close();
+  });
+
+  it("abandons an unresolved early-accepted translation on extension reload but still requires a fresh fixture", () => {
+    const dom = createPage([], () => {}, false);
+    const { window } = dom;
+    window.setTimeout = () => 1;
+    window.clearTimeout = () => {};
+    const start = window.document.getElementById("start-trial");
+    start.click();
+    const fixtureChoice = window.document.getElementById("fixture-choice");
+    const trialId = window.document.querySelector("#fixture-root").getAttribute("data-translate-it-live-benchmark-trial");
+    emitProbe(window, "accepted-click", { trialId, clickTimeStamp: 1, acceptedAt: 2 });
+    emitProbe(window, "operation-terminal", { trialId, at: 3, status: "unknown" });
+    window.document.dispatchEvent(new window.CustomEvent("translate-it:select-element-benchmark:configured-metadata", {
+      detail: JSON.stringify({ trialId, capturePhase: "before-measurement" }),
+    }));
+    expect(start.disabled).toBe(true);
+    window.document.dispatchEvent(new window.Event("translate-it:select-element-benchmark:extension-ready"));
+    expect(start.disabled).toBe(true);
+    expect(window.document.getElementById("trial-state").textContent).toContain("fresh fixture");
+    fixtureChoice.value = "Medium";
+    fixtureChoice.dispatchEvent(new window.Event("change"));
+    expect(start.disabled).toBe(false);
+    start.click();
+    expect(window.document.querySelector("#fixture-root > p").textContent).toBe("Selectable Medium text unit 1.");
+    dom.window.close();
+  });
+
+  it("does not clear results during metadata capture or an unresolved translation", () => {
+    const dom = createPage([{ label: "baseline", fixture: "Small", status: "successful" }], () => {}, false);
+    const { window } = dom;
+    const clear = window.document.getElementById("clear");
+    const start = window.document.getElementById("start-trial");
+    start.click();
+    expect(clear.disabled).toBe(true);
+    clear.click();
+    expect(JSON.parse(window.localStorage.getItem(key))).toHaveLength(1);
+
+    const trialId = window.document.querySelector("#fixture-root").getAttribute("data-translate-it-live-benchmark-trial");
+    emitProbe(window, "accepted-click", { trialId, clickTimeStamp: 1, acceptedAt: 2 });
+    window.document.dispatchEvent(new window.CustomEvent("translate-it:select-element-benchmark:configured-metadata", {
+      detail: JSON.stringify({ trialId, capturePhase: "before-measurement" }),
+    }));
+    expect(clear.disabled).toBe(true);
+    clear.click();
+    expect(JSON.parse(window.localStorage.getItem(key))).toHaveLength(2);
+
+    emitProbe(window, "operation-terminal", { trialId, at: 3, status: "successful" });
+    expect(clear.disabled).toBe(false);
+    dom.window.close();
+  });
+
+  it("shows grouping fields in configuration headings", () => {
+    const dom = createPage([
+      { label: "baseline", fixture: "Small", metadata: {
+        configured: { provider: "Configured A", sourceLanguage: "en", targetLanguage: "fr", aiContext: true, conversationHistory: false, translationFont: true, capturePhase: "before-measurement" },
+        runtime: { provider: "Runtime A", sourceLanguage: "it", targetLanguage: "ja" },
+      } },
+      { label: "candidate", fixture: "Small", metadata: {
+        configured: { provider: "Configured B", sourceLanguage: "de", targetLanguage: "es", aiContext: false, conversationHistory: true, translationFont: false, capturePhase: "after-measurement" },
+        runtime: { provider: "Runtime B", sourceLanguage: "pt", targetLanguage: "nl" },
+      } },
+    ]);
+    const output = dom.window.document.getElementById("results").textContent;
+    expect(output).toContain("Configured A · Runtime A");
+    expect(output).toContain("Config en → fr · Runtime it → ja");
+    expect(output).toContain("AI Context on · History off · Font on");
+    expect(output).toContain("before-measurement");
+    expect(output).toContain("Configured B · Runtime B");
+    expect(output).toContain("Config de → es · Runtime pt → nl");
+    expect(output).toContain("AI Context off · History on · Font off");
+    expect(output).toContain("after-measurement");
     dom.window.close();
   });
 
@@ -272,6 +407,8 @@ describe("Select Element live benchmark", () => {
     window.document.getElementById("trial-type").value = "cold";
     window.document.getElementById("start-trial").click();
     expect(window.document.getElementById("start-trial").disabled).toBe(true);
+    expect(window.document.getElementById("outcome").disabled).toBe(false);
+    expect(window.document.getElementById("finish-trial").disabled).toBe(false);
     expect(requests).toHaveLength(0);
     emitProbe(window, "accepted-click", { clickTimeStamp: 1, acceptedAt: 2 });
     emitProbe(window, "operation-terminal", { at: window.performance.now(), status: "successful" });
@@ -365,7 +502,6 @@ describe("Select Element live benchmark", () => {
     window.clearTimeout = () => {};
     window.document.getElementById("start-trial").click();
     const trialId = window.document.querySelector("#fixture-root").getAttribute("data-translate-it-live-benchmark-trial");
-    emitProbe(window, "accepted-click", { clickTimeStamp: 1, acceptedAt: 2 });
     expect(window.document.getElementById("trial-state").textContent).toContain("Collecting");
     timeout();
     const record = JSON.parse(window.localStorage.getItem(key))[0];
