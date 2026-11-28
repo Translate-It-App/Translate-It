@@ -47,7 +47,12 @@
         <label>Label <select id="trial-label"><option>baseline</option><option>candidate</option></select></label>
         <label>Trial type <select id="trial-type"><option value="warm-up">Warm-up</option><option value="warm" selected>Warm</option><option value="cold">Cold</option></select></label>
         <button id="start-trial" type="button">Start trial</button>
-        <p>After clicking, use the extension's normal Select Element workflow. This button does not activate selection.</p>
+        <p>After starting a trial, use the extension's normal Select Element workflow. This button does not activate selection.</p>
+        <button id="run-trial" type="button">Run Trial</button>
+        <button id="run-all" type="button">Run All</button>
+        <button id="stop-automation" type="button" disabled>Stop</button>
+        <p id="automation-progress" aria-live="polite"></p>
+        <p>Automation activates selection through the extension and clicks the marked fixture root.</p>
         <p id="trial-state" aria-live="polite" role="status">No active trial</p>
       </section>
       <section aria-labelledby="outcome-heading">
