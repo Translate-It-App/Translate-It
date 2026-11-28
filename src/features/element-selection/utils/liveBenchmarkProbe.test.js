@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-const bridgeMessaging = vi.hoisted(() => ({ sendMessage: vi.fn() }));
-vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => bridgeMessaging);
 const getters = vi.hoisted(() => ({
   getEffectiveProviderAsync: vi.fn(), getSourceLanguageAsync: vi.fn(), getTargetLanguageAsync: vi.fn(),
   getAIContextTranslationEnabledAsync: vi.fn(), getAIConversationHistoryEnabledAsync: vi.fn(),
@@ -171,88 +169,6 @@ describe('development live benchmark probe', () => {
     await Promise.resolve();
     expect(loadProbe).toHaveBeenCalledOnce();
     expect(captureBenchmarkMetadata).toHaveBeenCalledWith(request);
-  });
-
-  it('rejects unsupported and unmarked automation commands', () => {
-    vi.stubEnv('DEV', true);
-    const replies = vi.fn();
-    document.addEventListener('translate-it:select-element-benchmark:command-response', replies);
-    installLiveBenchmarkMetadataBridge(document);
-    document.documentElement.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
-      detail: JSON.stringify({ action: 'TRANSLATE', requestId: 'bad', trialId: 'trial-one' }),
-    }));
-    const root = fixtureRoot();
-    root.setAttribute('data-translate-it-live-benchmark-root', 'true');
-    root.setAttribute('data-translate-it-live-benchmark-trial', 'trial-one');
-    document.documentElement.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
-      detail: JSON.stringify({ action: 'ACTIVATE_SELECT_ELEMENT_MODE', requestId: 'bad-root', trialId: 'other' }),
-    }));
-    expect(replies).not.toHaveBeenCalled();
-    document.removeEventListener('translate-it:select-element-benchmark:command-response', replies);
-  });
-
-  it.each([
-    [{ success: false, active: false }, false, false],
-    [{ success: true, active: true }, true, false],
-    [{ success: true, active: false, cleanupCompleted: false }, true, false],
-    [{ success: true, active: false }, true, true],
-  ])('reports authoritative deactivation completion only: %j', async (messageResult, success, cleanupCompleted) => {
-    vi.stubEnv('DEV', true);
-    bridgeMessaging.sendMessage.mockResolvedValue(messageResult);
-    const bridgeDocument = new EventTarget();
-    const root = {
-      isConnected: true,
-      getAttribute: (name) => name === 'data-translate-it-live-benchmark-root' ? 'true' : 'trial-one',
-    };
-    bridgeDocument.location = { hostname: 'localhost' };
-    bridgeDocument.defaultView = { CustomEvent };
-    bridgeDocument.querySelectorAll = () => [root];
-    const { installLiveBenchmarkMetadataBridge: installBridge } = await import('./liveBenchmarkMetadataBridge.js');
-    installBridge(bridgeDocument);
-    const responsePromise = new Promise((resolve) => bridgeDocument.addEventListener(
-      'translate-it:select-element-benchmark:command-response',
-      (event) => resolve(JSON.parse(event.detail)),
-      { once: true },
-    ));
-    bridgeDocument.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
-      detail: JSON.stringify({ action: 'DEACTIVATE_SELECT_ELEMENT_MODE', requestId: 'cleanup-1', trialId: 'trial-one' }),
-    }));
-    const response = await responsePromise;
-    expect(response).toMatchObject({ requestId: 'cleanup-1', action: 'DEACTIVATE_SELECT_ELEMENT_MODE', success, cleanupCompleted });
-    expect(bridgeMessaging.sendMessage).toHaveBeenCalledWith({ action: 'deactivateSelectElementMode' });
-    bridgeMessaging.sendMessage.mockReset();
-  });
-
-  it('relays activation acknowledgement fields and drops commands whose marked root goes stale during imports', async () => {
-    vi.stubEnv('DEV', true);
-    const bridgeDocument = new EventTarget();
-    const root = { isConnected: true, getAttribute: (name) => name === 'data-translate-it-live-benchmark-root' ? 'true' : 'trial-one' };
-    bridgeDocument.location = { hostname: 'localhost' };
-    bridgeDocument.defaultView = { CustomEvent };
-    bridgeDocument.querySelectorAll = () => [root];
-    const { installLiveBenchmarkMetadataBridge: installBridge } = await import('./liveBenchmarkMetadataBridge.js');
-    installBridge(bridgeDocument);
-    bridgeMessaging.sendMessage.mockResolvedValue({ success: true, activated: false });
-    const responsePromise = new Promise((resolve) => bridgeDocument.addEventListener(
-      'translate-it:select-element-benchmark:command-response',
-      (event) => resolve(JSON.parse(event.detail)),
-      { once: true },
-    ));
-    bridgeDocument.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
-      detail: JSON.stringify({ action: 'ACTIVATE_SELECT_ELEMENT_MODE', requestId: 'activate-1', trialId: 'trial-one' }),
-    }));
-    const activation = await responsePromise;
-    expect(activation).toMatchObject({ action: 'ACTIVATE_SELECT_ELEMENT_MODE', success: true, activated: false });
-    expect(bridgeMessaging.sendMessage).toHaveBeenCalledWith({ action: 'activateSelectElementMode' });
-
-    bridgeMessaging.sendMessage.mockReset();
-    root.isConnected = true;
-    bridgeDocument.dispatchEvent(new CustomEvent('translate-it:select-element-benchmark:command', {
-      detail: JSON.stringify({ action: 'ACTIVATE_SELECT_ELEMENT_MODE', requestId: 'activate-2', trialId: 'trial-one' }),
-    }));
-    root.isConnected = false;
-    for (let index = 0; index < 8; index++) await Promise.resolve();
-    expect(bridgeMessaging.sendMessage).not.toHaveBeenCalled();
   });
 
   it('does not install the metadata listener outside loopback pages', () => {

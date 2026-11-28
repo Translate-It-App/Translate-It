@@ -13,62 +13,6 @@
   let pendingMetadata = null;
   let unresolvedTrialId = null;
   let retryNeedsFreshFixture = false;
-  let automation = null;
-  let automationRequest = 0;
-  const automatic = () => Boolean(automation?.currentTrialId === active?.trialId);
-  const AUTOMATION_TIMEOUT_MS = 330000;
-  function clearAutomationTimers() {
-    if (!automation) return;
-    clearTimeout(automation.timeout);
-    clearTimeout(automation.selectionTimeout);
-    automation.timeout = null;
-    automation.selectionTimeout = null;
-  }
-  function setAutomationTimer(field, delay, phase, trialId, callback) {
-    clearTimeout(automation[field]);
-    const generation = automation.generation;
-    automation[field] = setTimeout(() => {
-      if (!automation || automation.generation !== generation || automation.phase !== phase
-        || automation.currentTrialId !== trialId || active?.trialId !== trialId) return;
-      callback();
-    }, delay);
-  }
-  function stopAutomation(status, message) {
-    if (!automation) return;
-    automation.queue = [];
-    clearAutomationTimers();
-    document.getElementById("trial-state").textContent = message;
-    document.getElementById("automation-progress").textContent = "Automation stopped; lifecycle unresolved";
-    if (active && !active.start) finish(status);
-    automation = null;
-    updateAutomationButtons();
-  }
-  function requestAutomatedCleanup(status, trialId = active?.trialId, haltQueue = false) {
-    if (!automation || !trialId) return;
-    if (haltQueue) {
-      automation.queue = [];
-      automation.stopReason = status === "cancelled" ? "cancelled" : "stopped";
-    }
-    clearAutomationTimers();
-    automation.phase = "cleanup";
-    automation.finalStatus = status;
-    automation.requestId = `${++automationRequest}-${trialId}-cleanup`;
-    automation.generation++;
-    setAutomationTimer("timeout", AUTOMATION_TIMEOUT_MS, "cleanup", trialId, () => {
-      unresolvedTrialId = trialId;
-      automation.queue = [];
-      automation.generation++;
-      automation.phase = "cleanup-unresolved";
-      automation.finalStatus = "incomplete";
-      clearAutomationTimers();
-      if (active) finish("incomplete");
-      document.getElementById("trial-state").textContent = "Cleanup timed out; lifecycle remains locked until extension reload";
-      updateAutomationButtons();
-    });
-    document.dispatchEvent(new CustomEvent("translate-it:select-element-benchmark:command", {
-      detail: JSON.stringify({ action: "DEACTIVATE_SELECT_ELEMENT_MODE", requestId: automation.requestId, trialId }),
-    }));
-  }
   function updateClearButton() {
     document.getElementById("clear").disabled = Boolean(active || pendingMetadata || unresolvedTrialId);
   }
@@ -114,9 +58,7 @@
       timings: { selectionClickMs: n(record.timings?.selectionClickMs), clickToRequestDispatchMs: n(record.timings?.clickToRequestDispatchMs), clickToTerminalMs: n(record.timings?.clickToTerminalMs), firstMutationMs: n(record.timings?.firstMutationMs), lastMutationMs: n(record.timings?.lastMutationMs) },
       mutatedUnitCount: Number.isSafeInteger(record.mutatedUnitCount) ? record.mutatedUnitCount : null,
       terminalStatus: ["successful", "partial", "failed", "cancelled"].includes(record.terminalStatus) ? record.terminalStatus : null,
-      executionMethod: record.executionMethod === "automated" || record.metadata?.executionMethod === "automated" ? "automated" : "manual",
       metadata: {
-        executionMethod: record.executionMethod === "automated" || record.metadata?.executionMethod === "automated" ? "automated" : "manual",
         adapterResolved: {
           provider: safeText(record.metadata?.adapterResolved?.provider ?? record.metadata?.runtime?.provider),
           extractionMode: ["V2", "V3"].includes(String(record.metadata?.adapterResolved?.extractionMode ?? record.metadata?.runtime?.extractionMode).toUpperCase())
@@ -162,10 +104,8 @@
     save();
     pendingMetadata = { trialId, phase, record };
     updateClearButton();
-    const metadataGeneration = pendingMetadata.generation = (pendingMetadata.generation || 0) + 1;
     pendingMetadata.timeout = setTimeout(() => {
       if (!pendingMetadata || pendingMetadata.trialId !== trialId) return;
-      if (pendingMetadata.generation !== metadataGeneration) return;
       if (phase === "before-measurement" && active) {
         active.record.status = "incomplete";
         active.record.endTimestamp = new Date().toISOString();
@@ -176,12 +116,6 @@
         save();
         render();
         ["fixture-choice", "trial-label", "trial-type"].forEach((id) => { document.getElementById(id).disabled = true; });
-        if (automation?.currentTrialId === trialId) {
-          automation.queue = [];
-          automation.stopReason = "stopped";
-          automation.phase = "awaiting-acceptance";
-          updateAutomationButtons();
-        }
       }
       document.getElementById("trial-state").textContent = "Metadata read timed out; waiting for it to settle. Reload the extension if it never does.";
     }, METADATA_TIMEOUT_MS);
@@ -209,7 +143,6 @@
         optimizationLevel: record.metadata?.configured?.optimizationLevel ?? null,
         configured: comparableSettings,
         trialType: record.trialType ?? "unknown",
-        executionMethod: record.metadata?.executionMethod ?? record.executionMethod ?? "manual",
       });
       if (!configurations.has(key)) configurations.set(key, { key, records: [], record });
       configurations.get(key).records.push(record);
@@ -234,7 +167,7 @@
       const capturePhase = meta.configured.capturePhase ?? "unknown phase";
       const headingText = document.createElement("p");
       headingText.className = "configuration-heading";
-      headingText.textContent = `${configuration.record.metadata.executionMethod} · ${configuredProvider} · ${runtimeProvider} · ${model} · ${mode} · ${level} · Config ${configuredSource} → ${configuredTarget} · Runtime ${runtimeSource} → ${runtimeTarget} · ${flags} · ${capturePhase} · ${configuration.record.trialType}`;
+      headingText.textContent = `${configuredProvider} · ${runtimeProvider} · ${model} · ${mode} · ${level} · Config ${configuredSource} → ${configuredTarget} · Runtime ${runtimeSource} → ${runtimeTarget} · ${flags} · ${capturePhase} · ${configuration.record.trialType}`;
       section.append(headingText);
       heading.append(fixtureName);
       section.append(heading);
@@ -276,7 +209,6 @@
   }
   function finish(status) {
     if (!active) return;
-    if (automation?.currentTrialId === active.trialId) clearAutomationTimers();
     active.record.status = status;
     active.record.endTimestamp = new Date().toISOString();
     records.push(clean(active.record));
@@ -288,131 +220,15 @@
     active = null;
     updateClearButton();
     document.getElementById("trial-state").textContent = `Recorded ${status}`;
-    document.getElementById("fixture-choice").disabled = cold || Boolean(pendingMetadata || unresolvedTrialId);
-    document.getElementById("trial-label").disabled = cold || Boolean(pendingMetadata || unresolvedTrialId);
-    document.getElementById("trial-type").disabled = cold || Boolean(pendingMetadata || unresolvedTrialId);
-    document.getElementById("start-trial").disabled = cold || Boolean(pendingMetadata || unresolvedTrialId);
+    document.getElementById("fixture-choice").disabled = cold || Boolean(pendingMetadata);
+    document.getElementById("trial-label").disabled = cold || Boolean(pendingMetadata);
+    document.getElementById("trial-type").disabled = cold || Boolean(pendingMetadata);
+    document.getElementById("start-trial").disabled = cold || Boolean(pendingMetadata);
     render();
     if (cold) captureConfigured(completed, "after-measurement", trialId);
   }
-  function nextAutomatedTrial() {
-    if (!automation) return;
-    const { queue } = automation;
-    clearAutomationTimers();
-    automation.currentTrialId = null;
-    automation.generation++;
-    if (!queue.length) {
-      const reason = automation.stopReason;
-      automation = null;
-      document.getElementById("automation-progress").textContent = reason ? `Automation ${reason}` : "Automation complete";
-      updateAutomationButtons();
-      return;
-    }
-    automation.cleanupConfirmed = false;
-    automation.finalStatus = null;
-    automation.requestId = null;
-    automation.phase = "activation";
-    const next = queue.shift();
-    automation.step = next;
-    document.getElementById("fixture-choice").value = next.fixture;
-    document.getElementById("trial-type").value = next.type;
-    document.getElementById("trial-label").value = automation.label;
-    retryNeedsFreshFixture = false;
-    document.getElementById("automation-progress").textContent = `${next.fixture} · ${next.type} · ${next.iteration}`;
-    document.getElementById("start-trial").disabled = false;
-    document.getElementById("start-trial").click();
-  }
-  function updateAutomationButtons() {
-    const blocked = Boolean(automation || active || pendingMetadata || unresolvedTrialId || retryNeedsFreshFixture);
-    const cold = document.getElementById("trial-type").value === "cold";
-    document.getElementById("run-trial").disabled = blocked || cold;
-    document.getElementById("run-all").disabled = blocked || cold;
-    document.getElementById("stop-automation").disabled = !automation;
-  }
-  function startAutomation(all) {
-    if (automation || active || pendingMetadata || unresolvedTrialId || retryNeedsFreshFixture) return;
-    const label = document.getElementById("trial-label").value;
-    const fixtureName = document.getElementById("fixture-choice").value;
-    const type = document.getElementById("trial-type").value;
-    if (type === "cold") {
-      document.getElementById("trial-state").textContent = "Automated trials support Warm-up and Warm only; run Cold trials manually.";
-      return;
-    }
-    const queue = all
-      ? Object.keys(counts).flatMap((fixture) => [
-        { fixture, type: "warm-up", iteration: 1 },
-        ...Array.from({ length: 5 }, (_, i) => ({ fixture, type: "warm", iteration: i + 1 })),
-      ])
-      : [{ fixture: fixtureName, type, iteration: 1 }];
-    automation = { queue, label, currentTrialId: null, generation: 0 };
-    updateAutomationButtons();
-    nextAutomatedTrial();
-  }
-  document.addEventListener("translate-it:select-element-benchmark:command-response", (event) => {
-    if (!automation || !active || !automatic()) return;
-    let response; try { response = JSON.parse(event.detail); } catch { return; }
-    if (response.requestId !== automation.requestId) return;
-    if (!["activation", "cleanup"].includes(automation.phase)) return;
-    if ((automation.phase === "activation" && response.action !== "ACTIVATE_SELECT_ELEMENT_MODE")
-      || (automation.phase === "cleanup" && response.action !== "DEACTIVATE_SELECT_ELEMENT_MODE")) return;
-    clearAutomationTimers();
-    if (automation.phase === "cleanup" && (response.action !== "DEACTIVATE_SELECT_ELEMENT_MODE" || response.cleanupCompleted !== true || response.success !== true)) {
-      const trialId = active.trialId;
-      unresolvedTrialId = trialId;
-      automation.queue = [];
-      automation.generation++;
-      automation.phase = "cleanup-unresolved";
-      automation.finalStatus = "incomplete";
-      finish("incomplete");
-      updateAutomationButtons();
-      updateClearButton();
-      document.getElementById("trial-state").textContent = "Cleanup unresolved; lifecycle remains locked";
-      return;
-    }
-    if (automation.phase === "cleanup") {
-      if (response.action !== "DEACTIVATE_SELECT_ELEMENT_MODE" || !response.cleanupCompleted) {
-        stopAutomation("incomplete", "Cleanup unresolved; automation stopped");
-        finish("incomplete");
-        return;
-      }
-      automation.cleanupConfirmed = true;
-      if (active.accepted && active.record.terminalStatus === null) {
-        automation.phase = "awaiting-terminal";
-        return;
-      }
-      completeAutomatedTrial();
-      return;
-    }
-    if (response.action !== "ACTIVATE_SELECT_ELEMENT_MODE") return;
-    if (response.success !== true || response.activated !== true) {
-      document.getElementById("trial-state").textContent = "Activation not confirmed; requesting cleanup";
-      document.getElementById("automation-progress").textContent = "Automation failed";
-      requestAutomatedCleanup("incomplete", active.trialId, true);
-      return;
-    }
-    clearAutomationTimers();
-    automation.phase = "selection";
-    const trialId = active.trialId;
-    setAutomationTimer("timeout", AUTOMATION_TIMEOUT_MS, "selection", trialId,
-      () => requestAutomatedCleanup("incomplete", trialId, true));
-    setAutomationTimer("selectionTimeout", 120, "selection", trialId, () => {
-      document.getElementById("trial-state").textContent = "Activated; click marked fixture";
-      document.querySelector("#fixture-root").click();
-    });
-  });
-  function completeAutomatedTrial() {
-    if (!automation || !active || !automation.cleanupConfirmed) return;
-    recordMutations(observer.takeRecords());
-    finish(automation.finalStatus ?? active.record.terminalStatus ?? "incomplete");
-    if (automation) nextAutomatedTrial();
-  }
   document.getElementById("fixture-choice").addEventListener("change", (e) => {
-    if (!active) {
-      buildFixture(e.target.value);
-      retryNeedsFreshFixture = false;
-      document.getElementById("start-trial").disabled = Boolean(pendingMetadata || unresolvedTrialId);
-      updateAutomationButtons();
-    }
+    if (!active) { buildFixture(e.target.value); retryNeedsFreshFixture = false; document.getElementById("start-trial").disabled = Boolean(pendingMetadata || unresolvedTrialId); }
   });
   document.getElementById("start-trial").addEventListener("click", () => {
     if (active || pendingMetadata || unresolvedTrialId || retryNeedsFreshFixture) return;
@@ -426,22 +242,8 @@
     const parents = [...document.querySelectorAll("#fixture-root > p")];
     active = {
       start: null, trialId, metadataReady: document.getElementById("trial-type").value === "cold", parents, originals: new Map(parents.map((parent) => [parent, parent.textContent])),
-      record: {
-        label: document.getElementById("trial-label").value,
-        trialType: document.getElementById("trial-type").value,
-        executionMethod: automation ? "automated" : "manual",
-        metadata: { runtime: {}, configured: {} },
-        fixture: name,
-        logicalParentCount: counts[name].logicalParentCount,
-        textNodeCount: counts[name].textNodeCount,
-        timestamp: new Date().toISOString(),
-        status: "incomplete",
-        timings: {},
-        mutatedUnitCount: 0,
-        terminalStatus: null,
-      },
+      record: { label: document.getElementById("trial-label").value, trialType: document.getElementById("trial-type").value, metadata: { runtime: {}, configured: {} }, fixture: name, logicalParentCount: counts[name].logicalParentCount, textNodeCount: counts[name].textNodeCount, timestamp: new Date().toISOString(), status: "incomplete", timings: {}, mutatedUnitCount: 0, terminalStatus: null },
     };
-    if (automation) automation.currentTrialId = trialId;
     updateClearButton();
     const isCold = active.record.trialType === "cold";
     document.getElementById("fixture-choice").disabled = true;
@@ -461,30 +263,12 @@
     }
   });
   document.addEventListener(probeEvents.accepted, (event) => {
+    if (!active || active.start !== null) return;
     let detail;
     try { detail = JSON.parse(event.detail); } catch { return; }
-    if (!active) {
-      if (pendingMetadata?.trialId !== detail.trialId || pendingMetadata.phase !== "before-measurement"
-        || pendingMetadata.record?.executionMethod !== "automated" || !Number.isFinite(detail.clickTimeStamp)) return;
-      const trialId = pendingMetadata.trialId;
-      unresolvedTrialId = trialId;
-      retryNeedsFreshFixture = true;
-      if (automation?.currentTrialId === trialId) {
-        automation.queue = [];
-        automation.stopReason = "stopped";
-        clearAutomationTimers();
-        automation.phase = "awaiting-lifecycle";
-      }
-      updateClearButton();
-      updateAutomationButtons();
-      document.getElementById("trial-state").textContent = "Accepted before metadata was ready; trial is incomplete and unmeasured";
-      return;
-    }
-    if (active.start !== null) return;
     if (detail.trialId !== active.trialId || !Number.isFinite(detail.clickTimeStamp)) return;
     if (!active.metadataReady) {
       const trialId = active.trialId;
-      const automated = automatic();
       active.record.status = "incomplete";
       active.record.endTimestamp = new Date().toISOString();
       records.push(clean(active.record));
@@ -492,18 +276,11 @@
       active = null;
       unresolvedTrialId = trialId;
       retryNeedsFreshFixture = true;
-      if (automated && automation?.currentTrialId === trialId) {
-        automation.queue = [];
-        automation.stopReason = "stopped";
-        clearAutomationTimers();
-        automation.phase = "awaiting-lifecycle";
-      }
       updateClearButton();
       save(); render();
       document.getElementById("trial-state").textContent = "Accepted before metadata was ready; trial is incomplete and unmeasured";
       return;
     }
-    active.accepted = true;
     active.start = detail.clickTimeStamp;
     active.record.timings.selectionClickMs = Math.max(0, detail.acceptedAt - detail.clickTimeStamp);
     active.record.timings.clickToRequestDispatchMs = null;
@@ -543,27 +320,14 @@
       const wasActive = active?.trialId === pendingMetadata.trialId;
       const blocked = unresolvedTrialId === pendingMetadata.trialId;
       pendingMetadata = null;
-      if (!unresolvedTrialId && automation?.currentTrialId === data.trialId
-        && ["awaiting-acceptance", "awaiting-lifecycle"].includes(automation.phase)) {
-        automation = null;
-        updateAutomationButtons();
-      }
       updateClearButton();
       save();
       render();
       if (wasActive) {
         active.metadataReady = true;
-        document.getElementById("finish-trial").disabled = automatic();
-        document.getElementById("outcome").disabled = automatic();
+        document.getElementById("finish-trial").disabled = false;
+        document.getElementById("outcome").disabled = false;
         document.getElementById("trial-state").textContent = "Metadata ready; activate Select Element, then click the fixture root padding";
-        if (automatic()) {
-          automation.requestId = `${++automationRequest}-${active.trialId}`;
-          setAutomationTimer("timeout", AUTOMATION_TIMEOUT_MS, "activation", active.trialId,
-            () => requestAutomatedCleanup("incomplete", active.trialId, true));
-          document.dispatchEvent(new CustomEvent("translate-it:select-element-benchmark:command", {
-            detail: JSON.stringify({ action: "ACTIVATE_SELECT_ELEMENT_MODE", requestId: automation.requestId, trialId: active.trialId }),
-          }));
-        }
       } else if (!blocked) {
         ["fixture-choice", "trial-label", "trial-type"].forEach((id) => { document.getElementById(id).disabled = false; });
         document.getElementById("fixture-choice").disabled = false;
@@ -574,13 +338,7 @@
     } catch { /* Ignore malformed development probe data. */ }
   });
   document.addEventListener("translate-it:select-element-benchmark:extension-ready", () => {
-    if (!pendingMetadata && !unresolvedTrialId && !automation) return;
-    if (automation) {
-      clearAutomationTimers();
-      automation.generation++;
-      automation = null;
-      retryNeedsFreshFixture = true;
-    }
+    if (!pendingMetadata && !unresolvedTrialId) return;
     if (pendingMetadata) clearTimeout(pendingMetadata.timeout);
     pendingMetadata = null;
     unresolvedTrialId = null;
@@ -593,7 +351,6 @@
       render();
     }
     updateClearButton();
-    updateAutomationButtons();
     ["fixture-choice", "trial-label", "trial-type"].forEach((id) => { document.getElementById(id).disabled = false; });
     document.getElementById("start-trial").disabled = retryNeedsFreshFixture;
     document.getElementById("trial-state").textContent = retryNeedsFreshFixture
@@ -612,12 +369,9 @@
       try {
         const { trialId, status } = JSON.parse(event.detail);
         if (trialId !== unresolvedTrialId) return;
-        if (automation?.phase === "cleanup-unresolved" && automation.currentTrialId === trialId) return;
         if (!["successful", "partial", "failed", "cancelled"].includes(status)) return;
         unresolvedTrialId = null;
-        if (!pendingMetadata && automation?.phase === "awaiting-lifecycle") automation = null;
         updateClearButton();
-        updateAutomationButtons();
         const unlocked = !pendingMetadata;
         document.getElementById("fixture-choice").disabled = !unlocked;
         document.getElementById("trial-label").disabled = !unlocked;
@@ -635,17 +389,9 @@
       if (!["successful", "partial", "failed", "cancelled"].includes(status)) return;
       active.record.terminalStatus = status;
       if (Number.isFinite(at)) active.record.timings.clickToTerminalMs = Math.max(0, at - active.start);
-      if (automatic()) {
-        if (automation.phase === "cleanup" || automation.phase === "awaiting-terminal") {
-          if (automation.cleanupConfirmed) completeAutomatedTrial();
-        } else {
-          clearAutomationTimers();
-          requestAutomatedCleanup(status, trialId, status === "cancelled");
-        }
-      }
     } catch { /* Ignore malformed development probe data. */ }
   });
-  function recordMutations(mutations) {
+  const observer = new MutationObserver((mutations) => {
     if (!active || active.start === null) return;
     const affected = new Set();
     for (const mutation of mutations) {
@@ -659,23 +405,11 @@
     if (active.record.timings.firstMutationMs == null) active.record.timings.firstMutationMs = elapsed;
     active.record.timings.lastMutationMs = elapsed;
     active.record.mutatedUnitCount = active.parents.filter((parent) => parent.isConnected && parent.textContent !== active.originals.get(parent)).length;
-  }
-  const observer = new MutationObserver(recordMutations);
+  });
   observer.observe(fixture, { subtree: true, childList: true, characterData: true });
   document.getElementById("finish-trial").addEventListener("click", () => {
     const status = document.getElementById("outcome").value;
-    if (active && active.metadataReady && status && !automatic()) finish(status);
-  });
-  document.getElementById("run-trial").addEventListener("click", () => startAutomation(false));
-  document.getElementById("run-all").addEventListener("click", () => startAutomation(true));
-  document.getElementById("trial-type").addEventListener("change", updateAutomationButtons);
-  document.getElementById("stop-automation").addEventListener("click", () => {
-    if (!automation) return;
-    if (automation.phase === "cleanup-unresolved") return;
-    automation.queue = [];
-    automation.stopReason = "stopped";
-    if (!active) { automation = null; updateAutomationButtons(); }
-    document.getElementById("automation-progress").textContent = "Stopped; current trial will settle before stopping";
+    if (active && active.metadataReady && status) finish(status);
   });
   document.getElementById("export").addEventListener("click", () => {
     const blob = new Blob([serializeResults()], { type: "application/json" });
@@ -695,12 +429,7 @@
     if (active || pendingMetadata || unresolvedTrialId) return;
     if (confirm("Clear all saved results?")) { records = []; save(); render(); }
   });
-  window.addEventListener("pagehide", () => {
-    clearAutomationTimers();
-    if (automation) automation.generation++;
-    finish("incomplete");
-  });
+  window.addEventListener("pagehide", () => finish("incomplete"));
   buildFixture(document.getElementById("fixture-choice").value);
   render();
-  updateAutomationButtons();
 })();
