@@ -28,6 +28,10 @@ const DEEPL_CHINESE_ALIASES = {
     ['zh-tw', 'zh-hant'], ['zh-hant', 'zh-hant'],
   ]),
 }
+const DEEPL_LANGUAGE_ALIASES = {
+  source: new Map([['no', 'nb']]),
+  target: new Map([['no', 'nb']]),
+}
 
 export class MissingDeepLLanguageKeyError extends Error {
   constructor() {
@@ -62,11 +66,13 @@ export function normalizeDeepLLanguageTag(tag) {
   return typeof tag === 'string' ? tag.trim().replace(/_/g, '-').toLowerCase() : ''
 }
 
-/** Resolve only the Chinese variants explicitly mapped by DeepL runtime codes. */
+/** Resolve only language variants explicitly mapped by DeepL runtime codes. */
 export function resolveDeepLLanguageTag(tag, direction) {
   const normalizedTag = normalizeDeepLLanguageTag(tag)
   if (!VALID_DIRECTIONS.has(direction)) return normalizedTag
-  return DEEPL_CHINESE_ALIASES[direction].get(normalizedTag) || normalizedTag
+  return DEEPL_CHINESE_ALIASES[direction].get(normalizedTag)
+    || DEEPL_LANGUAGE_ALIASES[direction].get(normalizedTag)
+    || normalizedTag
 }
 
 function isValidLanguageTag(tag) {

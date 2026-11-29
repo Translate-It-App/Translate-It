@@ -79,9 +79,13 @@ const getMixedLanguage = (languages = []) => new Set(
     .map(({ language }) => getCanonicalCode(language)),
 ).size > 1;
 
-const hasMixedScriptEvidence = (scripts) => new Set(
-  [...scripts].map((script) => ['han', 'hiragana', 'katakana'].includes(script) ? 'cjk' : script),
-).size > 1;
+const hasMixedScriptEvidence = (scripts, language, reliableNativeCandidate) => {
+  if (language === 'ko' && reliableNativeCandidate && scripts.size === 2
+    && scripts.has('hangul') && scripts.has('han')) return false;
+  return new Set(
+    [...scripts].map((script) => ['han', 'hiragana', 'katakana'].includes(script) ? 'cjk' : script),
+  ).size > 1;
+};
 
 const getCompatiblePreference = async (sample) => {
   const scripts = getWritingScriptFamilies(sample);
@@ -269,9 +273,10 @@ export class LanguageDetectionService {
       }
 
       const scripts = getWritingScriptFamilies(sample);
-      const mixedLanguage = getMixedLanguage(result?.languages) || hasMixedScriptEvidence(scripts);
       const primary = result?.languages?.[0];
       const language = typeof primary?.language === 'string' ? getCanonicalCode(primary.language) : null;
+      const mixedLanguage = getMixedLanguage(result?.languages)
+        || hasMixedScriptEvidence(scripts, language, result?.isReliable === true);
       const supported = language && LANGUAGE_CODE_TO_NAME_MAP[language];
       const sampleScript = scripts.size === 1 ? [...scripts][0] : null;
       const expectedScript = LANGUAGE_SCRIPT_FAMILIES[language];

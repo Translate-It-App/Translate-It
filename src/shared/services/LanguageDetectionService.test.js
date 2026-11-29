@@ -537,6 +537,48 @@ describe('LanguageDetectionService - detailed detection contract', () => {
     expect(isTrustedSourceDetection(result)).toBe(true);
   });
 
+  it('treats Hangul and Han as compatible Korean writing systems', async () => {
+    const sample = '한글 漢字';
+    expect(getWritingScriptFamilies(sample)).toEqual(new Set(['hangul', 'han']));
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ko', percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed(sample);
+
+    expect(result).toMatchObject({ language: 'ko', mixedLanguage: false, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(true);
+  });
+
+  it('preserves mixed-script evidence for an unreliable Korean candidate', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [{ language: 'ko', percentage: 60 }] });
+
+    const result = await LanguageDetectionService.detectDetailed('한글 漢字');
+
+    expect(result).toMatchObject({ language: 'ko', mixedLanguage: true, reliable: false });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
+  it('keeps native Korean language distribution authoritative over compatible scripts', async () => {
+    mockDetectLanguage.mockResolvedValue({
+      isReliable: true,
+      languages: [{ language: 'ko', percentage: 60 }, { language: 'ja', percentage: 40 }],
+    });
+
+    const result = await LanguageDetectionService.detectDetailed('한글 漢字');
+
+    expect(result).toMatchObject({ language: 'ko', mixedLanguage: true, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
+  it.each(['한글 Latin', '한글 العربية'])(
+    'keeps Korean mixed with an incompatible script as untrusted: %s',
+    async (sample) => {
+      mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ko', percentage: 100 }] });
+      const result = await LanguageDetectionService.detectDetailed(sample);
+      expect(result).toMatchObject({ language: 'ko', mixedLanguage: true, reliable: true });
+      expect(isTrustedSourceDetection(result)).toBe(false);
+    },
+  );
+
   it('classifies Japanese prolonged sound marks as CJK and keeps reliable Japanese un-mixed', async () => {
     const sample = 'コーヒーｰ漢字';
     expect(getWritingScriptFamilies(sample)).toEqual(new Set(['katakana', 'han']));

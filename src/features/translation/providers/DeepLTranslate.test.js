@@ -165,7 +165,9 @@ describe('DeepLTranslateProvider response contract', () => {
       ['zh-tw', 'ZH'],
       ['zh-Hans', 'ZH'],
       ['zh-Hant', 'ZH'],
-    ])('maps Chinese source %s to %s in the request body', async (sourceLang, expectedSource) => {
+      ['no', 'NB'],
+      ['nb', 'NB'],
+    ])('maps source %s to %s in the request body', async (sourceLang, expectedSource) => {
       await runWithRuntime(['key'], 'free', async () => {
         proxyFetch.mockResolvedValue(createJsonResponse(200, { translations: [{ text: 'translated' }] }, 'OK'));
 
@@ -182,10 +184,12 @@ describe('DeepLTranslateProvider response contract', () => {
       ['zh-cn', 'ZH-HANS'],
       ['ZH_CN', 'ZH-HANS'],
       ['zh-tw', 'ZH-HANT'],
+      ['no', 'NB'],
+      ['nb', 'NB'],
       ['en-US', 'en-US'],
       ['pt-BR', 'PT-BR'],
       ['pt_BR', 'PT-BR'],
-    ])('maps Chinese target %s to %s in the request body', async (targetLang, expectedTarget) => {
+    ])('maps target %s to %s in the request body', async (targetLang, expectedTarget) => {
       await runWithRuntime(['key'], 'free', async () => {
         proxyFetch.mockResolvedValue(createJsonResponse(200, { translations: [{ text: 'translated' }] }, 'OK'));
 

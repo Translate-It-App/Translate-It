@@ -31,6 +31,7 @@ export class ProviderCoordinator {
     const { messageId, engine, sessionId, mode } = options;
     const translateMode = mode || TranslationMode.Selection;
     const languagePairResolved = options.languagePairResolved === true;
+    const mixedLanguageRisk = options.mixedLanguageRisk === true;
 
     // 1. Language Detection & Swapping (Bilingual logic / Auto-detect swap)
     // Perform this BEFORE normalization to use standard codes
@@ -67,13 +68,13 @@ export class ProviderCoordinator {
       const supportsBilingual = manifest?.features?.includes('bilingual') ?? true;
 
       // Explicit source selections are authoritative; only AUTO may use detection.
-      const detection = !languagePairResolved && sourceLang === AUTO_DETECT_VALUE
+      const detection = !mixedLanguageRisk && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE
         ? await LanguageDetectionService.detectDetailed(sampleText, { url: options.url })
         : null;
       const trustedDetectedLanguage = isTrustedSourceDetection(detection) ? detection.language : null;
 
       // 1a. Apply Language Swapping (Bilingual Logic)
-      if (supportsBilingual && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE && !detection?.mixedLanguage) {
+      if (!mixedLanguageRisk && supportsBilingual && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE && !detection?.mixedLanguage) {
         const [swappedSource, swappedTarget] = await LanguageSwappingService.applyLanguageSwapping(
           sampleText,
           sourceLang,
@@ -94,7 +95,7 @@ export class ProviderCoordinator {
       // 1b. Auto-Detection Fallback
       // If swapping left the source at AUTO, use only trusted detection to provide
       // a concrete provider source; weak, mixed, or unknown results remain AUTO.
-      if (!languagePairResolved && processedSourceLang === AUTO_DETECT_VALUE) {
+      if (!mixedLanguageRisk && !languagePairResolved && processedSourceLang === AUTO_DETECT_VALUE) {
         const detectedLanguage = trustedDetectedLanguage;
         if (detectedLanguage) {
           logger.debug(`[Coordinator] Using detected source language: ${detectedLanguage} (instead of auto)`);

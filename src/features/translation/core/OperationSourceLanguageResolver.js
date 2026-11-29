@@ -67,7 +67,7 @@ export const buildOperationDetectionSample = (input) => {
   return sanitizeDetectionSample(sample);
 };
 
-const getRepresentativeScriptFamilies = (input) => {
+const getRepresentativeScriptFamilies = (input, language) => {
   const items = Array.isArray(input) ? input : [input];
   const families = new Set();
 
@@ -75,11 +75,16 @@ const getRepresentativeScriptFamilies = (input) => {
     const text = sanitizeDetectionSample(getItemText(item));
     if (!text) continue;
     for (const script of getWritingScriptFamilies(text)) {
-      const family = ['han', 'hiragana', 'katakana', 'hangul'].includes(script) ? 'cjk' : script;
+      const family = language !== 'ko' && ['han', 'hiragana', 'katakana'].includes(script)
+        ? 'cjk'
+        : script;
       families.add(family);
     }
   }
 
+  if (language === 'ko' && families.size === 2 && families.has('han') && families.has('hangul')) {
+    return new Set(['ko-cjk']);
+  }
   return families;
 };
 
@@ -166,7 +171,10 @@ export const resolveOperationSourceLanguage = async ({
 
   const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
   const mixedLanguageRisk = detection.mixedLanguage === true
-    || getRepresentativeScriptFamilies(operationInput).size > 1;
+    || getRepresentativeScriptFamilies(
+      operationInput,
+      isTrustedSourceDetection(detection) ? detection.language : null,
+    ).size > 1;
   const swapResult = supportsBilingual && !mixedLanguageRisk
     ? await LanguageSwappingService.applyLanguageSwapping(
       sample,

@@ -167,6 +167,34 @@ describe('OperationSourceLanguageResolver', () => {
     expect(result.canBypassSequentialGate).toBe(true);
   });
 
+  it('does not override trusted Korean Hangul and Han resolution as mixed', async () => {
+    detectDetailed.mockResolvedValue(detection('ko', 'high', 'statistical', true, 98));
+    applyLanguageSwapping.mockResolvedValue(['ko', 'en']);
+
+    const result = await resolveOperationSourceLanguage({
+      text: '한글 漢字',
+      targetLanguage: 'ko',
+    });
+
+    expect(result.mixedLanguageRisk).toBe(false);
+    expect(result.effectiveSourceLanguage).toBe('ko');
+    expect(result.canBypassSequentialGate).toBe(true);
+  });
+
+  it('keeps unreliable Korean Hangul and Han mixed and unresolved', async () => {
+    detectDetailed.mockResolvedValue(detection('ko', 'low', 'statistical', false, 60));
+
+    const result = await resolveOperationSourceLanguage({
+      text: '한글 漢字',
+      targetLanguage: 'ko',
+    });
+
+    expect(result.mixedLanguageRisk).toBe(true);
+    expect(result.effectiveSourceLanguage).toBe('auto');
+    expect(result.canBypassSequentialGate).toBe(false);
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
+  });
+
   it('keeps AUTO and denies swapping and gate bypass for same-script native mixed-language evidence', async () => {
     detectDetailed.mockResolvedValue({ ...detection('en', 'high', 'statistical', true, 60), mixedLanguage: true });
     const result = await resolveOperationSourceLanguage({ text: 'English text', targetLanguage: 'fa' });

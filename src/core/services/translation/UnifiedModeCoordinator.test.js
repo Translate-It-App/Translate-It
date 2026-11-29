@@ -684,6 +684,45 @@ describe('UnifiedModeCoordinator', () => {
         spy.restore();
       });
 
+      it('retains mixed-language risk across serialized Page AUTO handoffs', async () => {
+        const provider = deferredProvider();
+        resolveOperationSourceLanguage.mockResolvedValue({
+          canBypassSequentialGate: false,
+          mixedLanguageRisk: true,
+          bypassReason: 'MIXED_LANGUAGE_RISK',
+        });
+        mockEngine.getProvider.mockResolvedValue(provider);
+        const spy = spyAcquires(coordinator, ['mixed-page']);
+
+        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 'mixed-page', messageId: 'mixed-owner' }), { translationEngine: mockEngine });
+        const sibling = coordinator.processRequest(pageBatchRequest({ sessionId: 'mixed-page', messageId: 'mixed-sibling' }), { translationEngine: mockEngine });
+        await waitForAcquires(spy, 'mixed-page', 2);
+
+        expect(provider.sources).toEqual(['auto']);
+        expect(provider.options[0].mixedLanguageRisk).toBe(true);
+        expect(provider.options[0].languagePairResolved).toBeUndefined();
+        expect(coordinator.pageSourceResolvers.get('mixed-page').mixedLanguageRisk).toBe(true);
+
+        // A concrete provider response must not turn a mixed-risk operation into a cached pair.
+        provider.pending[0].resolve(provider.success('en'));
+        await flush();
+        await flush();
+
+        expect(provider.sources).toEqual(['auto', 'auto']);
+        expect(provider.options[1].mixedLanguageRisk).toBe(true);
+        expect(provider.options[1].languagePairResolved).toBeUndefined();
+        expect(coordinator.pageSourceResolvers.get('mixed-page')).toMatchObject({
+          effectiveSourceLanguage: null,
+          mixedLanguageRisk: true,
+          localResolutionAttempted: true,
+        });
+        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
+
+        provider.pending[1].resolve(provider.success('fr'));
+        await Promise.all([owner, sibling]);
+        spy.restore();
+      });
+
       it('propagates target-changing bilingual pair to Page waiters', async () => {
         const provider = deferredProvider();
         mockEngine.getProvider.mockResolvedValue(provider);

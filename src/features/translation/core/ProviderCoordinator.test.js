@@ -157,6 +157,22 @@ describe('ProviderCoordinator', () => {
       );
     });
 
+    it('keeps AUTO and skips local detection and swapping for operation mixed-language risk', async () => {
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+
+      const result = await providerCoordinator.execute(
+        mockProvider, 'mixed text', AUTO_DETECT_VALUE, 'fa', { mixedLanguageRisk: true },
+      );
+
+      expect(result.sourceLanguage).toBe(AUTO_DETECT_VALUE);
+      expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
+      expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
+      expect(mockProvider.translate).toHaveBeenCalledWith(
+        expect.anything(), AUTO_DETECT_VALUE, 'fa', expect.anything(),
+      );
+    });
+
     it('keeps provider metadata out of the public coordinator result', async () => {
       const operation = createTranslationOperation('coordinator-internal-metadata');
       mockProvider.translate.mockImplementation(async (_text, _source, _target, options) => {

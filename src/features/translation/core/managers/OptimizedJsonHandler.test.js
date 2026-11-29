@@ -835,15 +835,20 @@ describe('OptimizedJsonHandler', () => {
       expect(recoveryCall[3].languagePairResolved).toBe(true);
     });
 
-    it('keeps PARENT_RECOVERY unresolved when the operation source never resolves', async () => {
+    it('keeps mixed-language AUTO through fallback batches and parent recovery', async () => {
       const m2 = '@@TI_SEG_e_s_n2@@';
       const m3 = '@@TI_SEG_e_s_n3@@';
       const source = `A${m2}B ${m3}C`;
       const fragment0 = { t: `A${m2}B`, i: 'n1', blockId: 'g1', isV3Fragment: true, parentId: 'g1', fragmentIndex: 0, fragmentCount: 2, fragmentJoinerBefore: '' };
       const fragment1 = { t: `${m3}C`, i: 'n1', blockId: 'g1', isV3Fragment: true, parentId: 'g1', fragmentIndex: 1, fragmentCount: 2, fragmentJoinerBefore: ' ' };
       mockEngine.createIntelligentBatches = vi.fn(() => [[fragment0], [fragment1]]);
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        mixedLanguageRisk: true,
+        bypassReason: 'MIXED_LANGUAGE_RISK',
+      });
       mockProvider.translate
-        .mockResolvedValueOnce({ translatedText: [`A${m2}B`], detectedLanguage: 'auto' })
+        .mockResolvedValueOnce({ translatedText: [`A${m2}B`], detectedLanguage: 'en' })
         .mockResolvedValueOnce({ translatedText: [`${m3}${m3}C`] })
         .mockResolvedValueOnce({ translatedText: [
           { id: 'parent-1-0', i: 'parent-1-0', text: 'A' },
@@ -862,6 +867,13 @@ describe('OptimizedJsonHandler', () => {
         (call) => call[3].callPurpose === TranslationCallPurpose.PARENT_RECOVERY
       );
       expect(recoveryCall).toBeDefined();
+      expect(mockProvider.translate.mock.calls.map((call) => call.slice(1, 3))).toEqual([
+        ['auto', 'fa'],
+        ['auto', 'fa'],
+        ['auto', 'fa'],
+      ]);
+      expect(mockProvider.translate.mock.calls.every((call) => call[3].mixedLanguageRisk === true)).toBe(true);
+      expect(mockProvider.translate.mock.calls.every((call) => call[3].languagePairResolved === undefined)).toBe(true);
       expect(recoveryCall.slice(1, 3)).toEqual(['auto', 'fa']);
       expect(recoveryCall[3].languagePairResolved).toBeUndefined();
     });
@@ -2378,6 +2390,32 @@ describe('OptimizedJsonHandler', () => {
       expect(mockProvider.translate.mock.calls[1][3].languagePairResolved).toBe(true);
       secondBatch.resolve({ translatedText: ['t2'] });
       await execution;
+    });
+
+    it('keeps mixed-language operations AUTO after provider detection and through siblings', async () => {
+      mockEngine.createIntelligentBatches = vi.fn((items) => items.map((item) => [item]));
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        mixedLanguageRisk: true,
+        bypassReason: 'MIXED_LANGUAGE_RISK',
+      });
+      mockProvider.translate
+        .mockResolvedValueOnce({ translatedText: ['t1'], detectedLanguage: 'en' })
+        .mockResolvedValueOnce({ translatedText: ['t2'], detectedLanguage: 'fr' });
+
+      await handler.execute(
+        mockEngine,
+        { ...mockData, text: JSON.stringify(['s1', 's2']), sourceLanguage: 'auto' },
+        mockProvider, 'auto', 'fa', 'msg-auto-mixed', mockSender
+      );
+
+      expect(mockProvider.translate).toHaveBeenCalledTimes(2);
+      expect(mockProvider.translate.mock.calls.map((call) => call.slice(1, 3))).toEqual([
+        ['auto', 'fa'],
+        ['auto', 'fa'],
+      ]);
+      expect(mockProvider.translate.mock.calls.map((call) => call[3].mixedLanguageRisk)).toEqual([true, true]);
+      expect(mockProvider.translate.mock.calls.map((call) => call[3].languagePairResolved)).toEqual([undefined, undefined]);
     });
 
     it('keeps later batches unresolved when the first batch cannot confirm a source', async () => {
