@@ -2,7 +2,7 @@
 
 ## Overview
 
-The **Language Detection System** is a centralized layer for identifying a likely language and text direction (RTL/LTR). In Auto mode, it uses `browser.i18n.detectLanguage()` first, validates only the primary returned code, and retains the browser's reliability signal. Script-compatible Language Detection Preferences are low-confidence advisory metadata when native detection is absent or unreliable. A weak candidate never resolves a translation's source language.
+The **Language Detection System** is a centralized layer for identifying a likely language and text direction (RTL/LTR). In Auto mode, it uses `browser.i18n.detectLanguage()` first, validates only the primary returned code, and retains the browser's reliability signal. Script-compatible Language Detection Preferences are low-confidence advisory metadata when native detection is absent or unreliable. If no compatible preference is available, a usable but unreliable native candidate still remains low-confidence metadata. Neither weak candidates nor preferences resolve a translation's source language.
 
 **Single Source of Truth**: `LanguageDetectionService.js`
 
@@ -12,7 +12,7 @@ The i18n lazy-loading layer is only a consumer of detection results. It does not
 
 ## Architecture & Flow
 
-Explicit source-language selection takes precedence and bypasses Auto detection and bilingual swapping. In Auto mode, one sanitized sample is sent to the browser API; only the primary code is normalized through the shared language catalog. A compatible preference may be returned with low confidence when native detection is absent or unreliable and the sample uses exactly one supported writing script. Otherwise the result is unknown and translation keeps Auto where the provider supports it.
+Explicit source-language selection takes precedence and bypasses Auto detection and bilingual swapping. In Auto mode, one sanitized sample is sent to the browser API; only the primary code is normalized through the shared language catalog. A reliable, compatible native result may provide trusted source evidence. Otherwise, a compatible preference may be returned as a low-confidence fallback when the sample uses exactly one supported writing script. If no compatible preference exists, a usable but unreliable native candidate remains low-confidence metadata; if there is no usable candidate, the result is unknown. Preferences and unreliable native candidates are weak evidence, so they preserve AUTO source resolution.
 
 The service has two separate responsibilities:
 1. **Language identification**: browser-native detection with conservative validation and a preference fallback.
@@ -30,15 +30,17 @@ The service has two separate responsibilities:
            ▼
     sanitize internal V3 markers
            ▼
-    browser.i18n.detectLanguage()
-           │
-            ├─ supported compatible primary ──▶ return candidate + native reliability metadata
-           │
-    └─ absent/unreliable/incompatible ─▶ compatible preference (low advisory)
-                            or unknown; keep provider source as Auto
+     browser.i18n.detectLanguage()
+            │
+            ├─ reliable, compatible primary ──▶ trusted native result
+            │
+            └─ otherwise
+                 ├─ compatible preference ──▶ low-confidence fallback metadata; keep source AUTO
+                 ├─ no preference, usable unreliable candidate ──▶ low-confidence native metadata; keep source AUTO
+                 └─ no usable candidate ──▶ unknown; keep source AUTO
 ```
 
-The service has no language-detection result cache, short/long text split, unique-character language guesses, or hard-coded language defaults. It does not interpret the native API's `percentage` as confidence. Distribution percentages only indicate possible mixed-language content. An unreliable native result remains low-confidence unless a compatible preference supplies advisory metadata; neither is used to resolve a translation source. Clearly incompatible native script results are rejected using conservative script-family compatibility, not language-specific text heuristics.
+The service has no language-detection result cache, short/long text split, unique-character language guesses, or hard-coded language defaults. It does not interpret the native API's `percentage` as confidence. Distribution percentages only indicate possible mixed-language content. An unreliable but usable native candidate remains low-confidence metadata if no compatible preference supplies advisory metadata; neither is used to resolve a translation source. Clearly incompatible native script results are rejected using conservative script-family compatibility, not language-specific text heuristics.
 
 ---
 
@@ -72,6 +74,8 @@ The central service for detection and direction requests. It manages:
 `percentage` is exposed only when the browser supplies a finite number. It describes the portion of input attributed to the primary language; it is not a confidence score. `mixedLanguage` is true when either the native distribution reports multiple distinct languages with positive finite percentages or the sample contains mixed script families. Han, Hiragana, and Katakana count as one CJK family for this signal; preference compatibility still checks the raw script families. Native percentages never determine confidence. Native `isReliable` is preserved in `reliable`: a reliable native result may be high confidence, while an unreliable candidate stays low confidence regardless of percentage. Preference fallbacks are also low-confidence advisory metadata. Unknown results return `language: null` and `provenance: 'unknown'`.
 
 `detect()` remains the legacy single-pass projection and returns `result.language` as `string | null`. Existing callers do not need migration.
+
+Provider-reported detection is internal request/operation metadata, separate from public effective source-language fields. A candidate may be retained for internal handling without being exposed as the operation's effective source.
 
 ### Operation Source Resolution
 
@@ -111,7 +115,7 @@ Only the primary native candidate is considered; a supported secondary candidate
 
 ### Detection vs. Provider Support
 
-Detection does not imply that every provider supports the detected code. In Auto mode, weak/unknown detection leaves the source as `auto` for providers that declare Auto support. A translation source is made concrete only from reliable native evidence; weak candidates and preferences remain metadata/advisory results. Provider-specific adapters retain their own Auto encoding and capability constraints.
+Detection does not imply that every provider supports the detected code. In Auto mode, weak, mixed, or unknown detection leaves the source as `auto` for providers that declare Auto support. A translation source is made concrete only from reliable native evidence; weak candidates and preferences remain internal metadata/advisory results. Provider-specific adapters retain their own Auto encoding and capability constraints.
 
 ---
 

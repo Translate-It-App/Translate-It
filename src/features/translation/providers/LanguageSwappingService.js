@@ -78,7 +78,7 @@ export class LanguageSwappingService {
         // --- BILINGUAL & AUTO-SWAP LOGIC ---
         // BILINGUAL_TRANSLATION is the master switch.
         // We swap if detected language MATCHES target (meaning text is ALREADY in target language).
-        // This applies both to 'auto' source and manually set source languages.
+        // This path only runs for AUTO sources; explicit sources return unchanged above.
         const shouldSwap = bilingualEnabled && isModeEnabled && detectedLangCode === targetLangCode;
 
         if (shouldSwap || shouldSwapForDictionary) {

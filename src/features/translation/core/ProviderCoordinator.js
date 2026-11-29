@@ -92,8 +92,8 @@ export class ProviderCoordinator {
       }
 
       // 1b. Auto-Detection Fallback
-      // If we are still at 'auto' (meaning bilingual was disabled or didn't swap),
-      // we must detect the language now to provide a concrete code to the provider.
+      // If swapping left the source at AUTO, use only trusted detection to provide
+      // a concrete provider source; weak, mixed, or unknown results remain AUTO.
       if (!languagePairResolved && processedSourceLang === AUTO_DETECT_VALUE) {
         const detectedLanguage = trustedDetectedLanguage;
         if (detectedLanguage) {

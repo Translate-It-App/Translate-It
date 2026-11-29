@@ -168,7 +168,7 @@ export const isTrustedSourceDetection = (detection) => detection?.provenance ===
  * @property {'statistical'|'user-language'|'unknown'} provenance
  * @property {boolean} reliable
  * @property {number|null} percentage Browser statistical percentage when available
- * @property {boolean} mixedLanguage Native distribution indicates multiple languages
+ * @property {boolean} mixedLanguage Native distribution or mixed-script evidence indicates mixed content
  */
 
 const unknownDetection = (mixedLanguage = false) => ({
