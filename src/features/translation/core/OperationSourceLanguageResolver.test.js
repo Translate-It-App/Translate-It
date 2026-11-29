@@ -10,36 +10,13 @@ const { detectDetailed, applyLanguageSwapping } = vi.hoisted(() => ({
   applyLanguageSwapping: vi.fn(),
 }));
 
-vi.mock('@/shared/services/LanguageDetectionService.js', () => ({
-  isTrustedSourceDetection: (detection) => detection?.provenance === 'statistical'
-    && detection.confidence === 'high' && detection.reliable === true && detection.mixedLanguage !== true,
-  getWritingScriptFamilies: (text) => new Set([
-    /\p{Script=Arabic}/u.test(text) && 'arabic',
-    /\p{Script=Han}/u.test(text) && 'han',
-    /\p{Script=Hiragana}/u.test(text) && 'hiragana',
-    /\p{Script=Katakana}/u.test(text) && 'katakana',
-    /\p{Script=Hangul}/u.test(text) && 'hangul',
-    /\p{Script=Devanagari}/u.test(text) && 'devanagari',
-    /\p{Script=Latin}/u.test(text) && 'latin',
-    /\p{Script=Cyrillic}/u.test(text) && 'cyrillic',
-    /(?=\p{L})[^\p{Script=Arabic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Devanagari}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(text) && 'other',
-  ].filter(Boolean)),
-  DETECTION_CONFIDENCE: {
-    HIGH: 'high',
-    MEDIUM: 'medium',
-    LOW: 'low',
-    UNKNOWN: 'unknown',
-  },
-  DETECTION_PROVENANCE: {
-    STATISTICAL: 'statistical',
-    USER_LANGUAGE: 'user-language',
-    UNKNOWN: 'unknown',
-  },
-  LanguageDetectionService: {
-    detectDetailed,
-  },
-  sanitizeDetectionSample: (text) => text.replace(/@@TI_SEG_[^@]+@@/g, ' ').trim(),
-}));
+vi.mock('@/shared/services/LanguageDetectionService.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    LanguageDetectionService: { detectDetailed },
+  };
+});
 
 vi.mock('@/features/translation/providers/LanguageSwappingService.js', () => ({
   LanguageSwappingService: {
@@ -166,6 +143,28 @@ describe('OperationSourceLanguageResolver', () => {
     expect(result.mixedLanguageRisk).toBe(true);
     expect(result.canBypassSequentialGate).toBe(false);
     expect(result.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.MIXED_LANGUAGE_RISK);
+  });
+
+  it('keeps Japanese prolonged sound marks within CJK for trusted operation resolution', async () => {
+    detectDetailed.mockResolvedValue(detection('ja', 'high', 'statistical', true, 98));
+    applyLanguageSwapping.mockResolvedValue(['ja', 'en']);
+
+    const result = await resolveOperationSourceLanguage({
+      text: 'コーヒーｰ漢字',
+      targetLanguage: 'ja',
+    });
+
+    expect(result.mixedLanguageRisk).toBe(false);
+    expect(applyLanguageSwapping).toHaveBeenCalledWith(
+      'コーヒーｰ漢字',
+      'auto',
+      'ja',
+      'auto',
+      expect.objectContaining({ detectedLanguage: 'ja' }),
+    );
+    expect(result.effectiveSourceLanguage).toBe('ja');
+    expect(result.effectiveTargetLanguage).toBe('en');
+    expect(result.canBypassSequentialGate).toBe(true);
   });
 
   it('keeps AUTO and denies swapping and gate bypass for same-script native mixed-language evidence', async () => {

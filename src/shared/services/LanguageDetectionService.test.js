@@ -54,6 +54,7 @@ vi.mock('@/shared/config/config.js', () => ({
 import {
   DETECTION_CONFIDENCE,
   DETECTION_PROVENANCE,
+  getWritingScriptFamilies,
   LanguageDetectionService,
   isTrustedSourceDetection,
   sanitizeDetectionSample,
@@ -534,6 +535,33 @@ describe('LanguageDetectionService - detailed detection contract', () => {
     const result = await LanguageDetectionService.detectDetailed('漢字ひらがなカタカナ');
     expect(result).toMatchObject({ language: 'ja', mixedLanguage: false, reliable: true });
     expect(isTrustedSourceDetection(result)).toBe(true);
+  });
+
+  it('classifies Japanese prolonged sound marks as CJK and keeps reliable Japanese un-mixed', async () => {
+    const sample = 'コーヒーｰ漢字';
+    expect(getWritingScriptFamilies(sample)).toEqual(new Set(['katakana', 'han']));
+
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ja', percentage: 100 }] });
+    const result = await LanguageDetectionService.detectDetailed(sample);
+    expect(result).toMatchObject({ language: 'ja', mixedLanguage: false, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(true);
+  });
+
+  it('keeps the Ukrainian apostrophe neutral without changing Cyrillic identity', async () => {
+    const sample = 'пʼять';
+    expect(getWritingScriptFamilies(sample)).toEqual(new Set(['cyrillic']));
+
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'uk', percentage: 100 }] });
+    const result = await LanguageDetectionService.detectDetailed(sample);
+    expect(result).toMatchObject({ language: 'uk', mixedLanguage: false, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(true);
+  });
+
+  it('continues to mark Japanese mixed with Latin as untrusted', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ja', percentage: 100 }] });
+    const result = await LanguageDetectionService.detectDetailed('日本語 and English');
+    expect(result).toMatchObject({ language: 'ja', mixedLanguage: true, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(false);
   });
 
   it.each([

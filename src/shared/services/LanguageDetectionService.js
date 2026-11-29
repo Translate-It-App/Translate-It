@@ -35,13 +35,27 @@ const WRITING_SCRIPT_PATTERNS = {
   armenian: /\p{Script=Armenian}/u,
   georgian: /\p{Script=Georgian}/u,
 };
+const WRITING_SCRIPT_EXTENSION_PATTERNS = Object.fromEntries(
+  Object.entries(WRITING_SCRIPT_PATTERNS).map(([family, pattern]) => [
+    family,
+    new RegExp(pattern.source.replace('Script=', 'Script_Extensions='), pattern.flags),
+  ]),
+);
+const COMMON_OR_INHERITED_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}]/u;
 
 export const getWritingScriptFamilies = (text) => {
   const families = new Set();
   for (const character of text) {
     if (!/\p{L}/u.test(character)) continue;
-    const family = Object.entries(WRITING_SCRIPT_PATTERNS)
+    let family = Object.entries(WRITING_SCRIPT_PATTERNS)
       .find(([, pattern]) => pattern.test(character))?.[0] || 'other';
+    if (family === 'other') {
+      const extensions = Object.entries(WRITING_SCRIPT_EXTENSION_PATTERNS)
+        .filter(([, pattern]) => pattern.test(character))
+        .map(([scriptFamily]) => scriptFamily);
+      if (extensions.length === 1) family = extensions[0];
+      else if (extensions.length > 1 || COMMON_OR_INHERITED_SCRIPT.test(character)) continue;
+    }
     families.add(family);
   }
   return families;

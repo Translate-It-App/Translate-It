@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { LanguageSwappingService } from './LanguageSwappingService.js';
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
 
+const { browserMock } = vi.hoisted(() => ({
+  browserMock: { i18n: { detectLanguage: vi.fn() } },
+}));
+
+vi.mock('webextension-polyfill', () => ({ __esModule: true, default: browserMock }));
+
 // Mock dependencies
 vi.mock('@/shared/logging/logger.js', () => ({
   getScopedLogger: () => ({
@@ -36,6 +42,7 @@ vi.mock("@/shared/config/config.js", () => ({
 }));
 
 vi.mock("@/shared/config/languageConstants.js", () => ({
+  LANGUAGE_CODE_TO_NAME_MAP: { ja: 'Japanese' },
   LANGUAGE_NAME_TO_CODE_MAP: { 
     'english': 'en', 
     'farsi': 'fa',
@@ -59,6 +66,27 @@ describe('LanguageSwappingService', () => {
   });
 
   describe('applyLanguageSwapping', () => {
+    it('swaps trusted Japanese detected by the production classifier', async () => {
+      const actual = await vi.importActual("@/shared/services/LanguageDetectionService.js");
+      browserMock.i18n.detectLanguage.mockResolvedValue({
+        isReliable: true,
+        languages: [{ language: 'ja', percentage: 100 }],
+      });
+      const detection = await actual.LanguageDetectionService.detectDetailed('コーヒーｰ漢字');
+      expect(detection).toMatchObject({ language: 'ja', mixedLanguage: false, reliable: true });
+      expect(actual.isTrustedSourceDetection(detection)).toBe(true);
+
+      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
+        'コーヒーｰ漢字', AUTO_DETECT_VALUE, 'ja', 'auto', {
+          mode: 'selection',
+          detectedLanguage: detection.language,
+        },
+      );
+
+      expect(src).toBe('ja');
+      expect(tgt).toBe('en');
+    });
+
     it('should swap languages when detected matches target and source is auto', async () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
