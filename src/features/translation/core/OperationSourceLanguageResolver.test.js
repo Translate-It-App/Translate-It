@@ -5,13 +5,25 @@ import {
   SOURCE_RESOLUTION_BYPASS_REASONS,
 } from './OperationSourceLanguageResolver.js';
 
-const { detectDetailed, getScriptFamily, applyLanguageSwapping } = vi.hoisted(() => ({
+const { detectDetailed, applyLanguageSwapping } = vi.hoisted(() => ({
   detectDetailed: vi.fn(),
-  getScriptFamily: vi.fn(),
   applyLanguageSwapping: vi.fn(),
 }));
 
 vi.mock('@/shared/services/LanguageDetectionService.js', () => ({
+  isTrustedSourceDetection: (detection) => detection?.provenance === 'statistical'
+    && detection.confidence === 'high' && detection.reliable === true && detection.mixedLanguage !== true,
+  getWritingScriptFamilies: (text) => new Set([
+    /\p{Script=Arabic}/u.test(text) && 'arabic',
+    /\p{Script=Han}/u.test(text) && 'han',
+    /\p{Script=Hiragana}/u.test(text) && 'hiragana',
+    /\p{Script=Katakana}/u.test(text) && 'katakana',
+    /\p{Script=Hangul}/u.test(text) && 'hangul',
+    /\p{Script=Devanagari}/u.test(text) && 'devanagari',
+    /\p{Script=Latin}/u.test(text) && 'latin',
+    /\p{Script=Cyrillic}/u.test(text) && 'cyrillic',
+    /(?=\p{L})[^\p{Script=Arabic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Devanagari}\p{Script=Latin}\p{Script=Cyrillic}]/u.test(text) && 'other',
+  ].filter(Boolean)),
   DETECTION_CONFIDENCE: {
     HIGH: 'high',
     MEDIUM: 'medium',
@@ -19,17 +31,12 @@ vi.mock('@/shared/services/LanguageDetectionService.js', () => ({
     UNKNOWN: 'unknown',
   },
   DETECTION_PROVENANCE: {
-    EXACT_CACHE: 'exact-cache',
-    CONTEXTUAL_CACHE: 'contextual-cache',
     STATISTICAL: 'statistical',
-    DETERMINISTIC_SCRIPT: 'deterministic-script',
     USER_LANGUAGE: 'user-language',
-    HEURISTIC: 'heuristic',
     UNKNOWN: 'unknown',
   },
   LanguageDetectionService: {
     detectDetailed,
-    getScriptFamily,
   },
   sanitizeDetectionSample: (text) => text.replace(/@@TI_SEG_[^@]+@@/g, ' ').trim(),
 }));
@@ -55,16 +62,12 @@ const detection = (language, confidence, provenance, reliable, percentage = null
   provenance,
   reliable,
   percentage,
+  mixedLanguage: false,
 });
 
 describe('OperationSourceLanguageResolver', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    getScriptFamily.mockImplementation((text) => {
-      if (/[\u0600-\u06ff]/u.test(text)) return 'arabic';
-      if (/[A-Za-z]/.test(text)) return 'latin';
-      return 'other';
-    });
     applyLanguageSwapping.mockResolvedValue(['auto', 'fa']);
   });
 
@@ -90,32 +93,20 @@ describe('OperationSourceLanguageResolver', () => {
     const result = await resolveOperationSourceLanguage({ text: 'English text', targetLanguage: 'fa' });
 
     expect(result.canBypassSequentialGate).toBe(false);
-    expect(result.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.LOW_CONFIDENCE);
+    expect(result.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.SWAP_UNRESOLVED);
   });
 
-  it.each([
-    ['heuristic', 'low', 'heuristic', SOURCE_RESOLUTION_BYPASS_REASONS.HEURISTIC_RESULT],
-    ['contextual cache', 'medium', 'contextual-cache', SOURCE_RESOLUTION_BYPASS_REASONS.CONTEXTUAL_CACHE],
-    ['exact cache', 'high', 'exact-cache', SOURCE_RESOLUTION_BYPASS_REASONS.EXACT_CACHE_NOT_VERIFIED],
-  ])('denies %s resolution conservatively', async (_label, confidence, provenance, reason) => {
-    detectDetailed.mockResolvedValue(detection('en', confidence, provenance, confidence === 'high'));
-
-    const result = await resolveOperationSourceLanguage({ text: 'English text', targetLanguage: 'fa' });
-
-    expect(result.canBypassSequentialGate).toBe(false);
-    expect(result.bypassReason).toBe(reason);
-  });
-
-  it('allows language-specific deterministic detection but denies general Cyrillic mapping', async () => {
+  it('does not promote deterministic or unreliable native guesses to an effective source', async () => {
     detectDetailed.mockResolvedValue(detection('fa', 'high', 'deterministic-script', true));
     const allowed = await resolveOperationSourceLanguage({ text: 'فارسی', targetLanguage: 'en' });
-    expect(allowed.canBypassSequentialGate).toBe(true);
-    expect(allowed.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.LANGUAGE_SPECIFIC_DETERMINISTIC);
+    expect(allowed.effectiveSourceLanguage).toBe('auto');
+    expect(allowed.canBypassSequentialGate).toBe(false);
 
-    detectDetailed.mockResolvedValue(detection('ru', 'high', 'deterministic-script', true));
+    detectDetailed.mockResolvedValue(detection('fa', 'low', 'statistical', false, 100));
     const denied = await resolveOperationSourceLanguage({ text: 'текст', targetLanguage: 'en' });
+    expect(denied.effectiveSourceLanguage).toBe('auto');
+    expect(denied.detectedSourceLanguage).toBe('fa');
     expect(denied.canBypassSequentialGate).toBe(false);
-    expect(denied.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.AMBIGUOUS_DETERMINISTIC);
   });
 
   it('keeps AUTO when detection is unknown', async () => {
@@ -163,6 +154,27 @@ describe('OperationSourceLanguageResolver', () => {
     expect(result.mixedLanguageRisk).toBe(true);
     expect(result.canBypassSequentialGate).toBe(false);
     expect(result.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.MIXED_LANGUAGE_RISK);
+  });
+
+  it('denies bypass when one representative item mixes writing systems', async () => {
+    detectDetailed.mockResolvedValue(detection('en', 'high', 'statistical', true, 98));
+    const result = await resolveOperationSourceLanguage({
+      text: 'English text mixed with فارسی',
+      targetLanguage: 'fa',
+    });
+
+    expect(result.mixedLanguageRisk).toBe(true);
+    expect(result.canBypassSequentialGate).toBe(false);
+    expect(result.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.MIXED_LANGUAGE_RISK);
+  });
+
+  it('keeps AUTO and denies swapping and gate bypass for same-script native mixed-language evidence', async () => {
+    detectDetailed.mockResolvedValue({ ...detection('en', 'high', 'statistical', true, 60), mixedLanguage: true });
+    const result = await resolveOperationSourceLanguage({ text: 'English text', targetLanguage: 'fa' });
+    expect(result.effectiveSourceLanguage).toBe('auto');
+    expect(result.mixedLanguageRisk).toBe(true);
+    expect(result.canBypassSequentialGate).toBe(false);
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
   });
 
   it('does not require AUTO detection for explicit source language', async () => {

@@ -1,33 +1,102 @@
 import browser from 'webextension-polyfill';
 import {
-  detectArabicScriptLanguage,
-  detectChineseScriptLanguage,
-  detectDevanagariScriptLanguage,
-  detectLatinScriptLanguage,
-  isArabicScriptText,
-  isCjkScriptText,
-  isDevanagariScriptText,
-  isLatinScriptText,
-  shouldApplyRtl,
   ARABIC_SCRIPT_LANGUAGES,
   CHINESE_SCRIPT_LANGUAGES,
-  LATIN_SCRIPT_PRIORITY_LANGUAGES
+  DEVANAGARI_SCRIPT_LANGUAGES,
+  shouldApplyRtl,
 } from "@/shared/utils/text/textAnalysis.js";
 import { getLanguageDetectionPreferencesAsync } from "@/shared/config/config.js";
 import {
   getCanonicalCode,
   LANGUAGE_CODE_TO_NAME_MAP,
   LANGUAGE_NAME_TO_CODE_MAP,
-  GLOBAL_TRUSTED_LANGUAGES,
   RTL_LANGUAGES
 } from "@/shared/config/languageConstants.js";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.PROVIDERS, 'LanguageDetectionService');
+const LATIN_SCRIPT_LANGUAGES = ['en', 'fr', 'es', 'de', 'it', 'pt', 'tr', 'nl'];
+const WRITING_SCRIPT_PATTERNS = {
+  arabic: /\p{Script=Arabic}/u,
+  han: /\p{Script=Han}/u,
+  hiragana: /\p{Script=Hiragana}/u,
+  katakana: /\p{Script=Katakana}/u,
+  hangul: /\p{Script=Hangul}/u,
+  devanagari: /\p{Script=Devanagari}/u,
+  latin: /\p{Script=Latin}/u,
+  cyrillic: /\p{Script=Cyrillic}/u,
+  hebrew: /\p{Script=Hebrew}/u,
+  greek: /\p{Script=Greek}/u,
+  bengali: /\p{Script=Bengali}/u,
+  thai: /\p{Script=Thai}/u,
+  tamil: /\p{Script=Tamil}/u,
+  telugu: /\p{Script=Telugu}/u,
+  armenian: /\p{Script=Armenian}/u,
+  georgian: /\p{Script=Georgian}/u,
+};
 
-// Pre-create trusted set for O(1) lookups
-const GLOBAL_TRUSTED_SET = new Set(GLOBAL_TRUSTED_LANGUAGES);
+export const getWritingScriptFamilies = (text) => {
+  const families = new Set();
+  for (const character of text) {
+    if (!/\p{L}/u.test(character)) continue;
+    const family = Object.entries(WRITING_SCRIPT_PATTERNS)
+      .find(([, pattern]) => pattern.test(character))?.[0] || 'other';
+    families.add(family);
+  }
+  return families;
+};
+
+const LANGUAGE_SCRIPT_FAMILIES = {
+  ...Object.fromEntries(LATIN_SCRIPT_LANGUAGES.map((language) => [language, 'latin'])),
+  ...Object.fromEntries(ARABIC_SCRIPT_LANGUAGES.map((language) => [language, 'arabic'])),
+  ...Object.fromEntries(CHINESE_SCRIPT_LANGUAGES.map((language) => [language, 'han'])),
+  ...Object.fromEntries(DEVANAGARI_SCRIPT_LANGUAGES.map((language) => [language, 'devanagari'])),
+  ru: 'cyrillic', uk: 'cyrillic', bg: 'cyrillic', mk: 'cyrillic',
+  he: 'hebrew', el: 'greek', ja: 'cjk', ko: 'hangul',
+  sr: ['latin', 'cyrillic'],
+  ku: ['arabic', 'latin', 'cyrillic'],
+};
+
+const getMixedLanguage = (languages = []) => new Set(
+  languages
+    .filter((candidate) => typeof candidate?.language === 'string'
+      && Number.isFinite(candidate.percentage) && candidate.percentage > 0)
+    .map(({ language }) => getCanonicalCode(language)),
+).size > 1;
+
+const hasMixedScriptEvidence = (scripts) => new Set(
+  [...scripts].map((script) => ['han', 'hiragana', 'katakana'].includes(script) ? 'cjk' : script),
+).size > 1;
+
+const getCompatiblePreference = async (sample) => {
+  const scripts = getWritingScriptFamilies(sample);
+  if (scripts.size !== 1) return null;
+  const [script] = scripts;
+  const preferenceKey = {
+    arabic: 'arabic-script', han: 'chinese-script',
+    devanagari: 'devanagari-script', latin: 'latin-script',
+  }[script];
+  const allowedLanguages = {
+    arabic: ARABIC_SCRIPT_LANGUAGES, han: CHINESE_SCRIPT_LANGUAGES,
+    devanagari: DEVANAGARI_SCRIPT_LANGUAGES, latin: LATIN_SCRIPT_LANGUAGES,
+  }[script];
+  if (!preferenceKey) return null;
+  const preferences = await getLanguageDetectionPreferencesAsync();
+  const configuredLanguage = preferences[preferenceKey];
+  const preferredLanguage = configuredLanguage && configuredLanguage !== 'none'
+    ? getCanonicalCode(configuredLanguage)
+    : null;
+  return preferredLanguage
+    && allowedLanguages.includes(preferredLanguage)
+    && LANGUAGE_CODE_TO_NAME_MAP[preferredLanguage]
+    ? preferredLanguage
+    : null;
+};
+
+const createPreferenceDetection = (language, mixedLanguage) => createDetection(
+  language, DETECTION_CONFIDENCE.LOW, DETECTION_PROVENANCE.USER_LANGUAGE, false, null, mixedLanguage,
+);
 
 /**
  * V3 segment marker regex for source-side text.
@@ -68,24 +137,11 @@ export const SOURCE_V3_SEGMENT_MARKER_REGEX = /@@TI_SEG_(?:[a-z0-9]{1,4}_s[a-z0-
  *   1. Replaces each valid V3 marker with a single ASCII space
  *   2. Trims outer whitespace
  *   3. Preserves all other internal whitespace byte-for-byte
- *
- * The original text is NOT mutated — only the sample sent to
- * browser.i18n.detectLanguage() is sanitized. Cache keys, deterministic
- * and heuristic detection layers, provider payloads, and V3 reconstruction
- * all use the original unmodified sample.
  */
 export function sanitizeDetectionSample(text) {
   if (!text || typeof text !== 'string') return text;
   return text.replace(SOURCE_V3_SEGMENT_MARKER_REGEX, ' ').trim();
 }
-
-/**
- * Session-based detection cache (Layer 0)
- * Stores verified detection results to avoid redundant processing.
- * Keys are a combination of Context (URL/Tab) and Script Family.
- */
-const SESSION_CACHE = new Map();
-const MAX_CACHE_SIZE = 500;
 
 export const DETECTION_CONFIDENCE = Object.freeze({
   HIGH: 'high',
@@ -95,63 +151,49 @@ export const DETECTION_CONFIDENCE = Object.freeze({
 });
 
 export const DETECTION_PROVENANCE = Object.freeze({
-  EXACT_CACHE: 'exact-cache',
-  CONTEXTUAL_CACHE: 'contextual-cache',
   STATISTICAL: 'statistical',
-  DETERMINISTIC_SCRIPT: 'deterministic-script',
   USER_LANGUAGE: 'user-language',
-  HEURISTIC: 'heuristic',
   UNKNOWN: 'unknown',
 });
+
+export const isTrustedSourceDetection = (detection) => detection?.provenance === DETECTION_PROVENANCE.STATISTICAL
+  && detection.confidence === DETECTION_CONFIDENCE.HIGH
+  && detection.reliable === true
+  && detection.mixedLanguage !== true;
 
 /**
  * @typedef {Object} DetectionResult
  * @property {string|null} language
  * @property {'high'|'medium'|'low'|'unknown'} confidence
- * @property {'exact-cache'|'contextual-cache'|'statistical'|'deterministic-script'|'user-language'|'heuristic'|'unknown'} provenance
+ * @property {'statistical'|'user-language'|'unknown'} provenance
  * @property {boolean} reliable
  * @property {number|null} percentage Browser statistical percentage when available
+ * @property {boolean} mixedLanguage Native distribution indicates multiple languages
  */
 
-const unknownDetection = () => ({
+const unknownDetection = (mixedLanguage = false) => ({
   language: null,
   confidence: DETECTION_CONFIDENCE.UNKNOWN,
   provenance: DETECTION_PROVENANCE.UNKNOWN,
   reliable: false,
   percentage: null,
+  mixedLanguage,
 });
 
-const createDetection = (language, confidence, provenance, reliable, percentage = null) => ({
+const createDetection = (language, confidence, provenance, reliable, percentage = null, mixedLanguage = false) => ({
   language,
   confidence,
   provenance,
   reliable,
   percentage,
+  mixedLanguage,
 });
-
-// Cleanup cache when provider or detection preferences change to ensure fresh detection
-if (typeof browser !== 'undefined' && browser.storage && browser.storage.onChanged) {
-  browser.storage.onChanged.addListener((changes) => {
-    if (changes.translationApi || changes.targetLanguage || changes.LANGUAGE_DETECTION_PREFERENCES) {
-      logger.debug('[LanguageDetectionService] Provider/Settings changed, clearing detection cache.');
-      SESSION_CACHE.clear();
-    }
-  });
-}
 
 /**
  * Centralized Language Detection Service
- * Provides a multi-layered, context-aware detection flow for entire extension.
+ * Uses the browser's statistical language detector and compatible user preferences.
  */
 export class LanguageDetectionService {
-  /**
-   * Clears the session detection cache.
-   * Used by tests and when provider/preferences change.
-   */
-  static clearSessionCache() {
-    SESSION_CACHE.clear();
-  }
-
   /**
    * Checks if a language code or name is considered RTL (Right-to-Left).
    *
@@ -194,319 +236,51 @@ export class LanguageDetectionService {
   }
 
   /**
-   * Identifies general script family of text.
-   * Used to partition cache by script type within the same URL.
+   * Detailed native detection, with a script-compatible user preference fallback.
    *
    * @param {string} text - Text to analyze
-   * @returns {string} Script family code ('latin', 'arabic', 'cjk', 'devanagari', 'other')
-   */
-  static getScriptFamily(text) {
-    if (!text) return 'other';
-    if (isArabicScriptText(text)) return 'arabic';
-    if (isCjkScriptText(text)) return 'cjk';
-    if (isDevanagariScriptText(text)) return 'devanagari';
-    if (isLatinScriptText(text)) return 'latin';
-    return 'other';
-  }
-
-  /**
-   * Registers a verified detection result (Feedback Loop from Providers).
-   *
-   * @param {string} text - The original text
-   * @param {string} langCode - The verified language code
-   * @param {Object} context - Optional context (url, tabId)
-   */
-  static registerDetectionResult(text, langCode, context = {}) {
-    if (!text || !langCode || langCode === 'auto') return;
-
-    const sample = text.trim();
-    if (sample.length < 2) return;
-
-    // We cache based on (URL + ScriptFamily) for high-performance context inheritance,
-    // and also (TextHash) for exact matches in Popups/Sidepanels.
-    const scriptFamily = this.getScriptFamily(sample);
-    const lang = getCanonicalCode(langCode);
-
-    // 1. Text-specific cache (Short term, exact match)
-    if (sample.length < 500) {
-      SESSION_CACHE.set(`text:${sample}`, lang);
-    }
-
-    // 2. Contextual cache (URL-based inheritance)
-    if (context.url) {
-      const urlKey = `url:${context.url}:${scriptFamily}`;
-      SESSION_CACHE.set(urlKey, lang);
-    }
-
-    // Maintain cache size
-    if (SESSION_CACHE.size > MAX_CACHE_SIZE) {
-      const firstKey = SESSION_CACHE.keys().next().value;
-      SESSION_CACHE.delete(firstKey);
-    }
-
-    logger.debug(`[LanguageDetectionService] Registered feedback: "${sample.substring(0, 20)}..." -> ${lang}`);
-  }
-
-  /**
-   * Detailed detection entry point
-   * 0. Layer 0: Session Cache (Contextual & Exact)
-   * 1. Layer 1: Deterministic Layer (Unique Markers)
-   * 2. Layer 2: Statistical Layer (Browser API)
-   * 3. Layer 3: Heuristic Layer (Script Defaults & Preferences)
-   *
-   * @param {string} text - Text to analyze
-   * @param {Object} options - Detection options (url, tabId)
    * @returns {Promise<DetectionResult>} Detection metadata contract
    */
-  static async detectDetailed(text, options = {}) {
+  static async detectDetailed(text) {
     if (!text || typeof text !== 'string' || !text.trim()) return unknownDetection();
 
     try {
-      const sample = text.trim();
-
-      // --- LAYER 0: SESSION CACHE ---
-      // Check for exact text match first
-      const exactCached = SESSION_CACHE.get(`text:${sample}`);
-      if (exactCached) {
-        logger.debug(`[LanguageDetectionService] Layer 0: Exact match cache hit: ${exactCached}`);
-        return createDetection(
-          exactCached,
-          DETECTION_CONFIDENCE.HIGH,
-          DETECTION_PROVENANCE.EXACT_CACHE,
-          true,
-        );
+      const sample = sanitizeDetectionSample(text.trim());
+      if (!sample) return unknownDetection();
+      let result;
+      try {
+        result = await browser.i18n.detectLanguage(sample);
+      } catch (error) {
+        logger.debug('[LanguageDetectionService] Browser API error:', error);
       }
 
-      // Check for URL/Script-based inheritance
-      if (options.url) {
-        const scriptFamily = this.getScriptFamily(sample);
-        const contextualCached = SESSION_CACHE.get(`url:${options.url}:${scriptFamily}`);
-        if (contextualCached) {
-          logger.debug(`[LanguageDetectionService] Layer 0: Contextual cache hit (${scriptFamily}): ${contextualCached}`);
-          return createDetection(
-            contextualCached,
-            DETECTION_CONFIDENCE.MEDIUM,
-            DETECTION_PROVENANCE.CONTEXTUAL_CACHE,
-            false,
-          );
-        }
+      const scripts = getWritingScriptFamilies(sample);
+      const mixedLanguage = getMixedLanguage(result?.languages) || hasMixedScriptEvidence(scripts);
+      const primary = result?.languages?.[0];
+      const language = typeof primary?.language === 'string' ? getCanonicalCode(primary.language) : null;
+      const supported = language && LANGUAGE_CODE_TO_NAME_MAP[language];
+      const sampleScript = scripts.size === 1 ? [...scripts][0] : null;
+      const expectedScript = LANGUAGE_SCRIPT_FAMILIES[language];
+      const allowedScripts = Array.isArray(expectedScript) ? expectedScript : [expectedScript];
+      const incompatible = sampleScript && expectedScript
+        && !allowedScripts.includes(sampleScript)
+        && !(allowedScripts.includes('cjk') && ['han', 'hiragana', 'katakana'].includes(sampleScript));
+      const usableNative = supported && !incompatible;
+      if (result?.isReliable === true && supported && !incompatible) {
+        return createDetection(language, DETECTION_CONFIDENCE.HIGH, DETECTION_PROVENANCE.STATISTICAL, true,
+          Number.isFinite(primary.percentage) ? primary.percentage : null, mixedLanguage);
       }
-
-      const preferences = await getLanguageDetectionPreferencesAsync();
-      const textLength = sample.length;
-
-      // Threshold for when statistical detection (Browser API) becomes highly reliable
-      const STATISTICAL_RELIABILITY_THRESHOLD = 60;
-      const isLongText = textLength > STATISTICAL_RELIABILITY_THRESHOLD;
-
-      // --- LAYER 1: DETERMINISTIC (Unique Markers) ---
-      const getDeterministicResult = () => {
-        // Arabic Script family
-        const arabic = detectArabicScriptLanguage(sample, preferences, { useDefaults: false });
-        if (arabic) return arabic;
-
-        // Chinese Script family
-        const chinese = detectChineseScriptLanguage(sample, preferences, { useDefaults: false });
-        if (chinese) return chinese;
-
-        // Devanagari Script family
-        const devanagari = detectDevanagariScriptLanguage(sample, preferences, { useDefaults: false });
-        if (devanagari) return devanagari;
-
-        // Latin & Cyrillic Script markers (Enhanced European support)
-        const latinVariant = detectLatinScriptLanguage(sample, preferences, { useDefaults: false });
-        if (latinVariant) return latinVariant;
-
-        // Japanese/Korean specific ranges
-        if (/[぀-ゟ゠-ヿ]/.test(sample)) return 'ja';
-        if (/[가-힯]/.test(sample)) return 'ko';
-
-        return null;
-      };
-
-      // --- LAYER 2: STATISTICAL (Browser API) ---
-      const getStatisticalResult = async () => {
-        try {
-          // Remove internal V3 structural markers from the statistical detection sample.
-          // The original text remains unchanged for caching, deterministic detection,
-          // heuristics, translation payloads, and reconstruction.
-          const statisticalSample = sanitizeDetectionSample(sample);
-
-          const result = await browser.i18n.detectLanguage(statisticalSample);
-
-          if (result && result.languages && result.languages.length > 0) {
-            const top = result.languages[0];
-            // Only trust if reliable or very high percentage
-            if (result.isReliable || top.percentage > 50) {
-              const lang = getCanonicalCode(top.language);
-
-              // Validation 1: Script/Language consistency
-              const isTextArabic = isArabicScriptText(sample);
-              const isResultArabic = ARABIC_SCRIPT_LANGUAGES.includes(lang);
-
-              // Prevention of common false positives: Validate script consistency
-              if (lang === 'ko' && !/[가-힯]/.test(sample)) return null;
-              if (lang === 'ja' && !/[぀-ゟ゠-ヿ一-鿿]/.test(sample)) return null;
-              if (CHINESE_SCRIPT_LANGUAGES.includes(lang) && !/\p{Script=Han}/u.test(sample)) return null;
-
-              // FA/AR validation: Only reject if detected as FA/AR but text has no Arabic script characters
-              if ((lang === 'fa' || lang === 'ar') && !isTextArabic) {
-                logger.debug(`[LanguageDetectionService] Rejected FA/AR: text is not Arabic script (lang=${lang})`);
-                return null;
-              }
-
-              // Script consistency check: If text has Arabic script but detected as non-Arabic language, reject
-              if (isTextArabic && !isResultArabic) return null;
-
-              // Validation 3: Dynamic Trust Filter for Short Strings
-              // For short strings, the browser API often makes mistakes or detects obscure languages (like 'ca' for 'articles').
-              // We only trust these detections if they are 'reliable' AND in a trusted set, or if they are in the user's context.
-              if (textLength < 25) {
-                const uiLang = browser.i18n.getUILanguage().split('-')[0].toLowerCase();
-                const targetLang = preferences.targetLanguage ? getCanonicalCode(preferences.targetLanguage) : null;
-
-                const isInUserContext = uiLang === lang || targetLang === lang;
-                const isGloballyTrusted = GLOBAL_TRUSTED_SET.has(lang);
-
-                // For short strings, we apply extreme skepticism to obscure languages.
-                // An obscure language (not in GLOBAL_TRUSTED_SET) MUST be in the User Context to be accepted.
-                // A globally trusted language (like English) is accepted if it's high confidence or reliable.
-                let isTrustworthy = false;
-
-                if (isGloballyTrusted) {
-                  // If it's a major language (EN, FA, FR, etc.), trust it if it's reliable or high confidence
-                  isTrustworthy = result.isReliable || top.percentage > 85;
-                } else {
-                  // If it's an obscure language (like Catalan 'ca'), ONLY trust it if it's in user's active context (UI or Target)
-                  isTrustworthy = isInUserContext && (result.isReliable || top.percentage > 85);
-                }
-
-                if (!isTrustworthy) {
-                  logger.debug(`[LanguageDetectionService] Statistical guess '${lang}' rejected for short string (not globally trusted and not in user context).`);
-                  return null;
-                }
-              }
-
-              // Validation 4: Final SSOT Check
-              // Ensure the language is actually known to the extension constants.
-              if (!LANGUAGE_CODE_TO_NAME_MAP[lang]) {
-                logger.debug(`[LanguageDetectionService] Unrecognized language code '${lang}' rejected.`);
-                return null;
-              }
-
-              const percentage = typeof top.percentage === 'number' && Number.isFinite(top.percentage)
-                ? top.percentage
-                : null;
-              const reliable = result.isReliable === true || (percentage !== null && percentage > 85);
-
-              logger.debug(`[LanguageDetectionService] Statistical detection accepted: ${lang}`);
-              return createDetection(
-                lang,
-                reliable ? DETECTION_CONFIDENCE.HIGH : DETECTION_CONFIDENCE.MEDIUM,
-                DETECTION_PROVENANCE.STATISTICAL,
-                reliable,
-                percentage,
-              );
-            }
-          }
-        } catch (err) {
-          logger.debug('[LanguageDetectionService] Browser API error:', err);
-        }
-        return null;
-      };
-
-      // --- LAYER 3: HEURISTIC (Fallbacks & Defaults) ---
-      const getHeuristicResult = () => {
-        const arabic = detectArabicScriptLanguage(sample, preferences, { useDefaults: true });
-        if (arabic) {
-          logger.debug(`[LanguageDetectionService] Heuristic detected Arabic script: ${arabic}`);
-          return arabic;
-        }
-
-        const chinese = detectChineseScriptLanguage(sample, preferences, { useDefaults: true });
-        if (chinese) {
-          logger.debug(`[LanguageDetectionService] Heuristic detected Chinese script: ${chinese}`);
-          return chinese;
-        }
-
-        const devanagari = detectDevanagariScriptLanguage(sample, preferences, { useDefaults: true });
-        if (devanagari) {
-          logger.debug(`[LanguageDetectionService] Heuristic detected Devanagari script: ${devanagari}`);
-          return devanagari;
-        }
-
-        // Latin Script family (e.g. "articles" follow user preference)
-        if (isLatinScriptText(sample)) {
-          const latin = detectLatinScriptLanguage(sample, preferences, { useDefaults: true });
-          if (latin) {
-            logger.debug(`[LanguageDetectionService] Heuristic detected Latin script: ${latin}`);
-            return latin;
-          }
-        }
-
-        logger.debug(`[LanguageDetectionService] Heuristic layer - no detection found`);
-        return null;
-      };
-
-      // --- DYNAMIC FLOW EXECUTION ---
-      if (isLongText) {
-        // Long text: Statistical -> Deterministic -> Heuristic
-        const statistical = await getStatisticalResult();
-        if (statistical) return statistical;
-
-        const deterministic = getDeterministicResult();
-        if (deterministic) {
-          return createDetection(
-            deterministic,
-            DETECTION_CONFIDENCE.HIGH,
-            DETECTION_PROVENANCE.DETERMINISTIC_SCRIPT,
-            true,
-          );
-        }
-      } else {
-        // Short text: Deterministic -> (User Priority for Latin) -> Statistical -> Heuristic
-        const deterministic = getDeterministicResult();
-        if (deterministic) {
-          return createDetection(
-            deterministic,
-            DETECTION_CONFIDENCE.HIGH,
-            DETECTION_PROVENANCE.DETERMINISTIC_SCRIPT,
-            true,
-          );
-        }
-
-        // Special handling for Latin Script Priority:
-        // If it's Latin and the user has a specific priority (NOT 'none'), apply it BEFORE statistical detection.
-        // This solves the issue where Polish or Catalan is detected for short English strings.
-        if (isLatinScriptText(sample)) {
-          const userLatinPriority = preferences['latin-script'];
-          if (userLatinPriority && LATIN_SCRIPT_PRIORITY_LANGUAGES.includes(userLatinPriority)) {
-            logger.debug(`[LanguageDetectionService] Applying User Latin Priority: ${userLatinPriority}`);
-            return createDetection(
-              userLatinPriority,
-              DETECTION_CONFIDENCE.LOW,
-              DETECTION_PROVENANCE.USER_LANGUAGE,
-              false,
-            );
-          }
-        }
-
-        const statistical = await getStatisticalResult();
-        if (statistical) return statistical;
+      if (result?.isReliable !== true || !supported || incompatible) {
+        const mayUsePreference = result?.isReliable !== true || !primary
+          || (supported && incompatible);
+        const preferredLanguage = mayUsePreference ? await getCompatiblePreference(sample) : null;
+        if (preferredLanguage) return createPreferenceDetection(preferredLanguage, mixedLanguage);
       }
-
-      // Final fallback
-      const heuristic = getHeuristicResult();
-      if (heuristic) {
-        return createDetection(
-          heuristic,
-          DETECTION_CONFIDENCE.LOW,
-          DETECTION_PROVENANCE.HEURISTIC,
-          false,
-        );
+      if (usableNative) {
+        return createDetection(language, DETECTION_CONFIDENCE.LOW, DETECTION_PROVENANCE.STATISTICAL, false,
+          Number.isFinite(primary.percentage) ? primary.percentage : null, mixedLanguage);
       }
-
-      return unknownDetection();
+      return unknownDetection(mixedLanguage);
     } catch (error) {
       logger.error(`[LanguageDetectionService] Error in detection flow:`, error);
       return unknownDetection();

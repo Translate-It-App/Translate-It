@@ -2287,10 +2287,10 @@ describe('OptimizedJsonHandler', () => {
       const secondBatch = createDeferred();
       resolveOperationSourceLanguage.mockResolvedValueOnce({
         canBypassSequentialGate: true,
-        bypassReason: 'LANGUAGE_SPECIFIC_DETERMINISTIC',
+        bypassReason: 'HIGH_CONFIDENCE_STATISTICAL',
         effectiveSourceLanguage: 'fa',
         effectiveTargetLanguage: 'en',
-        detection: { confidence: 'high', provenance: 'deterministic-script' },
+        detection: { confidence: 'high', provenance: 'statistical', reliable: true },
       });
       mockProvider.translate
         .mockImplementationOnce(() => firstBatch.promise)
@@ -2351,7 +2351,7 @@ describe('OptimizedJsonHandler', () => {
     });
 
     it.each([
-      ['EXACT_CACHE_NOT_VERIFIED'],
+      ['LOW_CONFIDENCE'],
       ['MIXED_LANGUAGE_RISK'],
     ])('should retain first-batch fallback for denied AUTO resolution: %s', async (bypassReason) => {
       const firstBatch = createDeferred();
@@ -2385,7 +2385,7 @@ describe('OptimizedJsonHandler', () => {
       const secondBatch = createDeferred();
       resolveOperationSourceLanguage.mockResolvedValueOnce({
         canBypassSequentialGate: false,
-        bypassReason: 'HEURISTIC_RESULT',
+        bypassReason: 'LOW_CONFIDENCE',
       });
       mockProvider.translate
         .mockImplementationOnce(() => firstBatch.promise)

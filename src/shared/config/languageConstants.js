@@ -64,6 +64,7 @@ export const LANGUAGE_NAME_TO_CODE_MAP = {
   kazakh: "kk",
   khmer: "km",
   korean: "ko",
+  kurdish: "ku",
   lao: "lo",
   latvian: "lv",
   lithuanian: "lt",
@@ -363,8 +364,17 @@ const CANONICAL_CODE_MAP = {
   'zhtw': 'zh-tw',     // zh-TW normalized
   'zhans': 'zh-cn',    // zh-Hans normalized
   'zhant': 'zh-tw',    // zh-Hant normalized
+  'zhhanscn': 'zh-cn',
+  'zhhanssg': 'zh-cn',
+  'zhhanttw': 'zh-tw',
+  'zhhanthk': 'zh-tw',
+  'zhhantmo': 'zh-tw',
   'yue': 'yue',
   'lzh': 'lzh',
+
+  // Deprecated/variant language codes
+  'iw': 'he',
+  'nb': 'no',
 
   // Filipino/Tagalog variations
   'fil': 'fil',

@@ -13,8 +13,9 @@ vi.mock('@/shared/logging/logger.js', () => ({
 }));
 
 vi.mock("@/shared/services/LanguageDetectionService.js", () => ({
+  isTrustedSourceDetection: (detection) => detection?.provenance === 'statistical' && detection.confidence === 'high' && detection.reliable === true,
   LanguageDetectionService: {
-    detect: vi.fn()
+    detectDetailed: vi.fn()
   }
 }));
 
@@ -63,7 +64,7 @@ describe('LanguageSwappingService', () => {
       const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
 
       // Setup: Text is Farsi, Target is Farsi, Source is Auto
-      LanguageDetectionService.detect.mockResolvedValue('fa');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
       getCanonicalCode.mockImplementation(l => l === 'fa' ? 'fa' : l);
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
@@ -73,6 +74,17 @@ describe('LanguageSwappingService', () => {
       // Expected: Swap to Farsi -> English
       expect(src).toBe('fa');
       expect(tgt).toBe('en');
+    });
+
+    it('does not swap on an unreliable native guess', async () => {
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      LanguageDetectionService.detectDetailed.mockResolvedValue({
+        language: 'fa', confidence: 'low', provenance: 'statistical', reliable: false,
+      });
+
+      await expect(LanguageSwappingService.applyLanguageSwapping(
+        'سلام دنیا', AUTO_DETECT_VALUE, 'fa', 'en', { mode: 'selection' },
+      )).resolves.toEqual([AUTO_DETECT_VALUE, 'fa']);
     });
 
     it('should reuse supplied detection without performing a second detection pass', async () => {
@@ -90,14 +102,14 @@ describe('LanguageSwappingService', () => {
 
       expect(src).toBe('fa');
       expect(tgt).toBe('en');
-      expect(LanguageDetectionService.detect).not.toHaveBeenCalled();
+      expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
     });
 
     it('should NOT swap when detected does NOT match target', async () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       
       // Setup: Text is English, Target is Farsi, Source is Auto
-      LanguageDetectionService.detect.mockResolvedValue('en');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'en', confidence: 'high', provenance: 'statistical', reliable: true });
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
         'Hello World', AUTO_DETECT_VALUE, 'fa', 'en', { mode: 'selection' }
@@ -108,21 +120,13 @@ describe('LanguageSwappingService', () => {
       expect(tgt).toBe('fa');
     });
 
-    it('should swap when source is NOT auto if bilingual mode is active', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
-      
-      // Setup: Text is Farsi, Target is Farsi, BUT Source is explicitly English
-      LanguageDetectionService.detect.mockResolvedValue('fa');
-      getCanonicalCode.mockImplementation(l => l);
-
+    it('should preserve an explicit source even if text matches the target', async () => {
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
         'سلام', 'en', 'fa', 'en', { mode: 'selection' }
       );
 
-      // Expected: SWAP to Farsi -> English even if source was explicit
-      expect(src).toBe('fa');
-      expect(tgt).toBe('en');
+      expect(src).toBe('en');
+      expect(tgt).toBe('fa');
     });
 
     it('should handle legacy "field" mode key for backward compatibility', async () => {
@@ -131,7 +135,7 @@ describe('LanguageSwappingService', () => {
       
       // Setup: BILINGUAL_TRANSLATION_MODES only contains 'field' (legacy) but NOT 'content' (new)
       getBilingualTranslationModesAsync.mockResolvedValue({ 'field': true });
-      LanguageDetectionService.detect.mockResolvedValue('fa');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
         'سلام', 'auto', 'fa', 'en', { mode: 'content' } // TranslationMode.Field is 'content'
@@ -162,7 +166,7 @@ describe('LanguageSwappingService', () => {
       // Setup
       getBilingualTranslationEnabledAsync.mockResolvedValue(true);
       getBilingualTranslationModesAsync.mockResolvedValue({ selection: true });
-      LanguageDetectionService.detect.mockResolvedValue('fa');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
       getCanonicalCode.mockImplementation(l => l);
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
@@ -177,7 +181,7 @@ describe('LanguageSwappingService', () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
       
-      LanguageDetectionService.detect.mockResolvedValue('en');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'en', confidence: 'high', provenance: 'statistical', reliable: true });
       getCanonicalCode.mockImplementation(l => l);
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
@@ -189,26 +193,20 @@ describe('LanguageSwappingService', () => {
       expect(tgt).toBe('en');
     });
 
-    it('should respect user manual source language as the new target after swapping', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      
-      // Setup: User set Source=German (de), Target=Farsi (fa). 
-      // User types Farsi -> System should swap to Farsi -> German.
-      LanguageDetectionService.detect.mockResolvedValue('fa');
-
+    it('should not swap an explicitly selected manual source', async () => {
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
         'سلام', 'de', 'fa', 'de', { mode: 'selection' }
       );
 
-      expect(src).toBe('fa');
-      expect(tgt).toBe('de'); // Should use 'de' instead of default 'en'
+      expect(src).toBe('de');
+      expect(tgt).toBe('fa');
     });
 
     it('should use the original source language as the swap target in Select Element mode when available', async () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
 
-      LanguageDetectionService.detect.mockResolvedValue('fa');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
       getCanonicalCode.mockImplementation(l => l);
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
@@ -223,7 +221,7 @@ describe('LanguageSwappingService', () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
 
-      LanguageDetectionService.detect.mockResolvedValue('fa');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
       getCanonicalCode.mockImplementation(l => l);
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
@@ -240,7 +238,7 @@ describe('LanguageSwappingService', () => {
       
       // Setup: Bilingual is DISABLED for dictionary mode in settings
       getBilingualTranslationModesAsync.mockResolvedValue({ 'dictionary': false });
-      LanguageDetectionService.detect.mockResolvedValue('en');
+      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'en', confidence: 'high', provenance: 'statistical', reliable: true });
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
         'book', 'auto', 'en', 'en', { mode: 'dictionary' }
@@ -253,7 +251,7 @@ describe('LanguageSwappingService', () => {
 
     it('should return original languages if detection fails', async () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      LanguageDetectionService.detect.mockRejectedValue(new Error('Detection Error'));
+      LanguageDetectionService.detectDetailed.mockRejectedValue(new Error('Detection Error'));
 
       const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
         'test', AUTO_DETECT_VALUE, 'fa', 'en'

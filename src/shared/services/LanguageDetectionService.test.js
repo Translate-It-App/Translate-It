@@ -32,27 +32,13 @@ vi.mock('webextension-polyfill', () => ({
 }));
 
 vi.mock('@/shared/utils/text/textAnalysis.js', () => ({
-  isRTL: vi.fn(),
-  getDirection: vi.fn(),
-  getScriptFamily: vi.fn(),
   shouldApplyRtl: mockShouldApplyRtl,
-  detectArabicScriptLanguage: vi.fn(),
-  detectChineseScriptLanguage: vi.fn(),
-  detectDevanagariScriptLanguage: vi.fn(),
-  detectLatinScriptLanguage: vi.fn(),
+  ARABIC_SCRIPT_LANGUAGES: ['fa', 'ar', 'ur', 'ps', 'sd', 'ku', 'ckb', 'ug'],
+  CHINESE_SCRIPT_LANGUAGES: ['zh-cn', 'zh-tw', 'lzh', 'yue'],
+  DEVANAGARI_SCRIPT_LANGUAGES: ['hi', 'mr', 'ne'],
   isSingleWordOrShortPhrase: vi.fn(),
-  isPersianText: vi.fn(),
-  isArabicScriptText: vi.fn(),
-  isCjkScriptText: vi.fn(),
-  isLatinScriptText: vi.fn(),
-  isChineseScriptText: vi.fn(),
-  isDevanagariScriptText: vi.fn(),
   applyElementDirection: vi.fn(),
   correctTextDirection: vi.fn(),
-  ARABIC_SCRIPT_LANGUAGES: [],
-  CHINESE_SCRIPT_LANGUAGES: [],
-  DEVANAGARI_SCRIPT_LANGUAGES: [],
-  LATIN_SCRIPT_PRIORITY_LANGUAGES: [],
 }));
 
 vi.mock('@/shared/config/config.js', () => ({
@@ -69,10 +55,12 @@ import {
   DETECTION_CONFIDENCE,
   DETECTION_PROVENANCE,
   LanguageDetectionService,
+  isTrustedSourceDetection,
   sanitizeDetectionSample,
   SOURCE_V3_SEGMENT_MARKER_REGEX,
 } from './LanguageDetectionService.js';
 import * as textAnalysis from '@/shared/utils/text/textAnalysis.js';
+import * as config from '@/shared/config/config.js';
 
 // Canonical marker fixtures matching BlockGroupReconstructor.injectMarkers() output
 // Format: @@TI_SEG_<entropy>_<sessionId>_n<number>@@ or @@TI_SEG_<sessionId>_n<number>@@
@@ -242,7 +230,6 @@ describe('LanguageDetectionService - sanitizeDetectionSample', () => {
 describe('LanguageDetectionService - detect() V3 Sanitization Integration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    LanguageDetectionService.clearSessionCache();
   });
 
   it('should pass sanitized text (markers replaced with spaces) to browser.i18n.detectLanguage', async () => {
@@ -299,28 +286,6 @@ describe('LanguageDetectionService - detect() V3 Sanitization Integration', () =
     const original = input;
     await LanguageDetectionService.detect(input, { __auditCaller: 'test' });
     expect(input).toBe(original);
-  });
-
-  it('should use cache key based on original text (cache hit skips statistical)', async () => {
-    const input = `Cache me please${M1}long enough text for cache verification test`;
-
-    mockDetectLanguage.mockResolvedValue({
-      isReliable: true,
-      languages: [{ language: 'en', percentage: 100 }],
-    });
-
-    await LanguageDetectionService.detect(input, { __auditCaller: 'test' });
-    expect(mockDetectLanguage).toHaveBeenCalledTimes(1);
-
-    LanguageDetectionService.registerDetectionResult(input, 'en', { url: 'https://example.com' });
-
-    mockDetectLanguage.mockClear();
-    const cachedResult = await LanguageDetectionService.detect(input, {
-      __auditCaller: 'test',
-      url: 'https://example.com',
-    });
-    expect(mockDetectLanguage).not.toHaveBeenCalled();
-    expect(cachedResult).toBe('en');
   });
 
   it('should preserve ordinary @@ user text in detect() path (not stripped)', async () => {
@@ -482,14 +447,19 @@ describe('LanguageDetectionService - detailed detection contract', () => {
   const longEnglishText = 'This is a sufficiently long English sample used to exercise statistical language detection safely.';
 
   beforeEach(() => {
-    LanguageDetectionService.clearSessionCache();
     mockDetectLanguage.mockReset();
-    Object.values(textAnalysis).forEach((mock) => {
-      if (typeof mock?.mockReset === 'function') mock.mockReset();
+    mockShouldApplyRtl.mockReset();
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockClear();
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue({
+      'latin-script': 'none',
+      'arabic-script': 'fa',
+      'chinese-script': 'zh-cn',
+      'devanagari-script': 'hi',
+      targetLanguage: 'en',
     });
   });
 
-  it('returns high-confidence statistical metadata without exposing browser response details', async () => {
+  it('returns reliable native metadata and preserves native percentage', async () => {
     mockDetectLanguage.mockResolvedValue({
       isReliable: true,
       languages: [{ language: 'en', percentage: 92 }],
@@ -503,10 +473,11 @@ describe('LanguageDetectionService - detailed detection contract', () => {
       provenance: DETECTION_PROVENANCE.STATISTICAL,
       reliable: true,
       percentage: 92,
+      mixedLanguage: false,
     });
   });
 
-  it('classifies accepted statistical guesses below strong percentage as medium', async () => {
+  it('keeps unreliable native candidates as low-confidence even at 100 percent', async () => {
     mockDetectLanguage.mockResolvedValue({
       isReliable: false,
       languages: [{ language: 'en', percentage: 60 }],
@@ -516,70 +487,84 @@ describe('LanguageDetectionService - detailed detection contract', () => {
 
     expect(result).toMatchObject({
       language: 'en',
-      confidence: DETECTION_CONFIDENCE.MEDIUM,
+      confidence: DETECTION_CONFIDENCE.LOW,
       provenance: DETECTION_PROVENANCE.STATISTICAL,
       reliable: false,
       percentage: 60,
     });
   });
 
-  it('classifies unique script markers as deterministic and high confidence', async () => {
-    textAnalysis.detectLatinScriptLanguage.mockReturnValue('de');
+  it('uses a compatible preference for unreliable Arabic-script detection as advisory metadata', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [{ language: 'ar', percentage: 90 }] });
+    await expect(LanguageDetectionService.detectDetailed('سلام')).resolves.toMatchObject({
+      language: 'fa', confidence: 'low', provenance: 'user-language', reliable: false,
+    });
+  });
 
-    const result = await LanguageDetectionService.detectDetailed('Grüße');
+  it('does not promote a supported secondary candidate when primary is unsupported', async () => {
+    mockDetectLanguage.mockResolvedValue({
+      isReliable: true,
+      languages: [{ language: 'xx', percentage: 60 }, { language: 'en', percentage: 40 }],
+    });
+    await expect(LanguageDetectionService.detectDetailed(longEnglishText)).resolves.toMatchObject({ language: null });
+  });
 
-    expect(result).toMatchObject({
-      language: 'de',
-      confidence: DETECTION_CONFIDENCE.HIGH,
-      provenance: DETECTION_PROVENANCE.DETERMINISTIC_SCRIPT,
+  it('records same-script native language distribution as mixed-content evidence, not confidence', async () => {
+    mockDetectLanguage.mockResolvedValue({
+      isReliable: true,
+      languages: [{ language: 'en', percentage: 60 }, { language: 'fr', percentage: 40 }],
+    });
+    await expect(LanguageDetectionService.detectDetailed(longEnglishText)).resolves.toMatchObject({
+      language: 'en', confidence: 'high', mixedLanguage: true,
+    });
+  });
+
+  it.each([
+    'Latin text кириллица',
+    'Latin text ኢትዮጵያ',
+  ])('marks mixed-script native detections untrusted: %s', async (sample) => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'en', percentage: 100 }] });
+    const result = await LanguageDetectionService.detectDetailed(sample);
+    expect(result).toMatchObject({ language: 'en', mixedLanguage: true, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
+  it('treats Han and Kana as one CJK family for mixed-content trust', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ja', percentage: 100 }] });
+    const result = await LanguageDetectionService.detectDetailed('漢字ひらがなカタカナ');
+    expect(result).toMatchObject({ language: 'ja', mixedLanguage: false, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(true);
+  });
+
+  it.each([
+    ['Latin text against Arabic native result', 'Hello Latin text', 'ar'],
+    ['Cyrillic text against English native result', 'Текст кириллицей', 'en'],
+  ])('rejects incompatible script results: %s', async (_label, text, language) => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language, percentage: 100 }] });
+    await expect(LanguageDetectionService.detectDetailed(text)).resolves.toMatchObject({ language: null });
+  });
+
+  it.each([
+    ['sr', 'Latin Serbian text'],
+    ['sr', 'Српски текст'],
+    ['ku', 'Kurdî'],
+    ['ku', 'کوردی'],
+    ['ku', 'Kurdî کوردی'],
+  ])('accepts legitimate writing scripts for %s: %s', async (language, sample) => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language, percentage: 100 }] });
+    await expect(LanguageDetectionService.detectDetailed(sample)).resolves.toMatchObject({
+      language,
+      confidence: 'high',
       reliable: true,
     });
-    expect(mockDetectLanguage).not.toHaveBeenCalled();
   });
 
-  it('classifies exact verified cache hits separately and preserves language', async () => {
-    LanguageDetectionService.registerDetectionResult('cached sample', 'en');
-
-    const result = await LanguageDetectionService.detectDetailed('cached sample');
-
-    expect(result).toMatchObject({
-      language: 'en',
-      confidence: DETECTION_CONFIDENCE.HIGH,
-      provenance: DETECTION_PROVENANCE.EXACT_CACHE,
-      reliable: true,
-    });
-    expect(mockDetectLanguage).not.toHaveBeenCalled();
-  });
-
-  it('classifies contextual script-family cache hits conservatively', async () => {
-    textAnalysis.isLatinScriptText.mockReturnValue(true);
-    const cachedText = 'x'.repeat(600);
-    const queryText = 'y'.repeat(600);
-
-    LanguageDetectionService.registerDetectionResult(cachedText, 'en', { url: 'https://example.com' });
-    const result = await LanguageDetectionService.detectDetailed(queryText, { url: 'https://example.com' });
-
-    expect(result).toMatchObject({
-      language: 'en',
-      confidence: DETECTION_CONFIDENCE.MEDIUM,
-      provenance: DETECTION_PROVENANCE.CONTEXTUAL_CACHE,
-      reliable: false,
-    });
-  });
-
-  it('does not classify heuristic or user-default results as high confidence', async () => {
-    textAnalysis.isArabicScriptText.mockReturnValue(true);
-    textAnalysis.detectArabicScriptLanguage.mockImplementation((_text, _preferences, options) => (
-      options.useDefaults ? 'fa' : null
-    ));
-
-    const result = await LanguageDetectionService.detectDetailed('سلام');
-
-    expect(result).toMatchObject({
+  it('rejects only the incompatible native script while preserving valid advisory fallback', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'sr', percentage: 100 }] });
+    await expect(LanguageDetectionService.detectDetailed('العربية')).resolves.toMatchObject({
       language: 'fa',
-      confidence: DETECTION_CONFIDENCE.LOW,
-      provenance: DETECTION_PROVENANCE.HEURISTIC,
-      reliable: false,
+      confidence: 'low',
+      provenance: 'user-language',
     });
   });
 
@@ -597,6 +582,7 @@ describe('LanguageDetectionService - detailed detection contract', () => {
       provenance: DETECTION_PROVENANCE.UNKNOWN,
       reliable: false,
       percentage: null,
+      mixedLanguage: false,
     });
   });
 
@@ -622,5 +608,100 @@ describe('LanguageDetectionService - detailed detection contract', () => {
     await LanguageDetectionService.detect(longEnglishText);
 
     expect(mockDetectLanguage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['سلام', 'fa'],
+    ['مرحبا', 'ar'],
+    ['Bugün', 'tr'],
+    ['کوردی', 'ku'],
+  ])('uses native candidate for %s regardless of sample length', async (sample, language) => {
+    mockDetectLanguage.mockResolvedValue({
+      isReliable: true,
+      languages: [{ language, percentage: 100 }],
+    });
+    await expect(LanguageDetectionService.detectDetailed(sample)).resolves.toMatchObject({
+      language,
+      confidence: DETECTION_CONFIDENCE.HIGH,
+    });
+  });
+
+  it('skips invalid native codes and uses a compatible configured fallback only after native candidates', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [{ language: 'xx', percentage: 100 }] });
+    await expect(LanguageDetectionService.detectDetailed('سلام')).resolves.toMatchObject({
+      language: 'fa',
+      confidence: DETECTION_CONFIDENCE.LOW,
+      provenance: DETECTION_PROVENANCE.USER_LANGUAGE,
+    });
+  });
+
+  it('returns unknown when native detection fails or has no candidate and no compatible preference', async () => {
+    mockDetectLanguage.mockRejectedValue(new Error('unavailable'));
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue({
+      'latin-script': 'none', 'arabic-script': 'en', 'chinese-script': 'zh-cn', 'devanagari-script': 'hi',
+    });
+    await expect(LanguageDetectionService.detectDetailed('سلام')).resolves.toMatchObject({ language: null });
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [] });
+    await expect(LanguageDetectionService.detectDetailed('')).resolves.toMatchObject({ language: null });
+  });
+
+  it.each([
+    ['English and فارسی', { 'latin-script': 'en', 'arabic-script': 'fa' }],
+    ['漢字 and Latin', { 'latin-script': 'en', 'chinese-script': 'zh-tw' }],
+    ['हिन्दी and English', { 'latin-script': 'en', 'devanagari-script': 'hi' }],
+    ['Latin text кириллица', { 'latin-script': 'en' }],
+    ['Latin text ኢትዮጵያ', { 'latin-script': 'en' }],
+  ])('does not apply a preference to mixed scripts: %s', async (sample, prefs) => {
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue(prefs);
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [] });
+    await expect(LanguageDetectionService.detectDetailed(sample)).resolves.toMatchObject({
+      language: null,
+      confidence: DETECTION_CONFIDENCE.UNKNOWN,
+      provenance: DETECTION_PROVENANCE.UNKNOWN,
+    });
+  });
+
+  it.each([
+    ['سلام', { 'arabic-script': 'en', 'latin-script': 'none' }],
+    ['Hello there', { 'arabic-script': 'fa', 'latin-script': 'fa' }],
+  ])('rejects a configured preference outside its script language list: %s', async (sample, prefs) => {
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue(prefs);
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [] });
+    await expect(LanguageDetectionService.detectDetailed(sample)).resolves.toMatchObject({
+      language: null,
+      confidence: DETECTION_CONFIDENCE.UNKNOWN,
+    });
+  });
+
+  it.each(['en', 'fr', 'es', 'de', 'it', 'pt', 'tr', 'nl'])(
+    'preserves supported Latin preference %s as a low-confidence fallback',
+    async (language) => {
+      vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue({ 'latin-script': language });
+      mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [] });
+      await expect(LanguageDetectionService.detectDetailed('Latin text')).resolves.toMatchObject({
+        language,
+        confidence: DETECTION_CONFIDENCE.LOW,
+        provenance: DETECTION_PROVENANCE.USER_LANGUAGE,
+      });
+    },
+  );
+
+  it('allows a configured Chinese preference for pure Han text, not mixed Han and Latin', async () => {
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue({ 'chinese-script': 'zh-tw' });
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [] });
+    await expect(LanguageDetectionService.detectDetailed('漢字')).resolves.toMatchObject({
+      language: 'zh-tw',
+      confidence: DETECTION_CONFIDENCE.LOW,
+    });
+    await expect(LanguageDetectionService.detectDetailed('漢字 Latin')).resolves.toMatchObject({
+      language: null,
+      confidence: DETECTION_CONFIDENCE.UNKNOWN,
+    });
+  });
+
+  it('tries native detection before loading preferences', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'en', percentage: 20 }] });
+    await expect(LanguageDetectionService.detectDetailed('Native result')).resolves.toMatchObject({ language: 'en' });
+    expect(config.getLanguageDetectionPreferencesAsync).not.toHaveBeenCalled();
   });
 });

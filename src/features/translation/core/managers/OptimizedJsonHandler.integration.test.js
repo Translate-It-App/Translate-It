@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // LanguageDetectionService. The only stubs are the leaf boundaries that the
 // production system does not own deterministically:
 //   - OperationSourceLanguageResolver gate result (denied AUTO path)
-//   - LanguageDetectionService.detect return value (browser/statistical leaf)
+    //   - LanguageDetectionService.detectDetailed return value (browser/statistical leaf)
 // provider.translate and ProviderCoordinator.execute are NOT mocked, so the
 // swap/detect guard under test runs through its real control flow.
 
@@ -171,7 +171,9 @@ function buildHarness() {
 
   // Keep real implementations; only count and force a deterministic leaf result.
   const swapSpy = vi.spyOn(LanguageSwappingService, 'applyLanguageSwapping');
-  const detectSpy = vi.spyOn(LanguageDetectionService, 'detect').mockResolvedValue('en');
+  const detectSpy = vi.spyOn(LanguageDetectionService, 'detectDetailed').mockResolvedValue({
+    language: 'en', confidence: 'high', provenance: 'statistical', reliable: true, percentage: 100,
+  });
   const translateSpy = vi.spyOn(provider, 'translate');
 
   return {
@@ -209,17 +211,15 @@ describe('OptimizedJsonHandler → ProviderCoordinator integration', () => {
     vi.restoreAllMocks();
     resolveOperationSourceLanguage.mockResolvedValue({
       canBypassSequentialGate: false,
-      bypassReason: 'HEURISTIC_RESULT',
+      bypassReason: 'LOW_CONFIDENCE',
     });
     getBilingualTranslationEnabledAsync.mockResolvedValue(false);
     getBilingualTranslationModesAsync.mockResolvedValue({});
   });
 
-  it('runs LanguageSwappingService and its detection only on batch 1 when bilingual is enabled', async () => {
-    // Bilingual ON with the Select Element mode active: LanguageSwappingService
-    // performs its internal detection on batch 1 (detected 'en' != target 'fa',
-    // so no swap occurs and ProviderCoordinator's auto-detect fallback runs
-    // too). The flag then suppresses BOTH swap entry and detection on batch 2.
+  it('runs one trusted detection and one swap entry on batch 1 when bilingual is enabled', async () => {
+    // ProviderCoordinator shares its single trusted result with swapping and
+    // batch 2 inherits the resolved pair.
     getBilingualTranslationEnabledAsync.mockResolvedValue(true);
     getBilingualTranslationModesAsync.mockResolvedValue({ [SELECT_ELEMENT_MODE]: true });
 
@@ -240,11 +240,7 @@ describe('OptimizedJsonHandler → ProviderCoordinator integration', () => {
     // re-enter it (swapSpy === 2).
     expect(swapSpy).toHaveBeenCalledTimes(1);
 
-    // Batch 1 performs two detection entries with bilingual enabled: the swap's
-    // internal detect plus ProviderCoordinator's auto-detect fallback (source
-    // is still 'auto' after a no-swap). Both belong to batch 1 — the flag
-    // removed batch 2's repetition entirely. Pre-fix total is 4.
-    expect(detectSpy).toHaveBeenCalledTimes(2);
+    expect(detectSpy).toHaveBeenCalledTimes(1);
     expect(detectSpy.mock.invocationCallOrder.every((order) => order < translateSpy.mock.invocationCallOrder[1])).toBe(true);
 
     // Both provider executions ultimately received the resolved source/target.
@@ -292,7 +288,7 @@ describe('OptimizedJsonHandler physical abort propagation', () => {
     proxyManager.testConnection.mockReset();
     resolveOperationSourceLanguage.mockResolvedValue({
       canBypassSequentialGate: false,
-      bypassReason: 'HEURISTIC_RESULT',
+      bypassReason: 'LOW_CONFIDENCE',
     });
     getBilingualTranslationEnabledAsync.mockResolvedValue(false);
     getBilingualTranslationModesAsync.mockResolvedValue({});

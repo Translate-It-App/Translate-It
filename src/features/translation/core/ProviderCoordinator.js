@@ -9,7 +9,7 @@ import { findProviderById } from "@/features/translation/providers/ProviderManif
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { LanguageSwappingService } from "@/features/translation/providers/LanguageSwappingService.js";
-import { LanguageDetectionService } from "@/shared/services/LanguageDetectionService.js";
+import { LanguageDetectionService, isTrustedSourceDetection } from "@/shared/services/LanguageDetectionService.js";
 import { AIResponseParser } from "@/features/translation/providers/utils/AIResponseParser.js";
 import { TranslationMode } from "@/shared/config/config.js";
 import { getProviderConfiguration } from "@/features/translation/core/ProviderConfigurations.js";
@@ -53,7 +53,7 @@ export class ProviderCoordinator {
         });
         
         // Join and limit the sample size to prevent massive strings causing performance issues
-        // 500 characters is more than enough for reliable statistical/heuristic language detection
+        // 500 characters bounds the native language-detection sample.
         sampleText = extractedTexts.join(' ').substring(0, 500);
       } else if (typeof text === 'string') {
         sampleText = text.substring(0, 500);
@@ -66,8 +66,14 @@ export class ProviderCoordinator {
       const manifest = findProviderById(providerId);
       const supportsBilingual = manifest?.features?.includes('bilingual') ?? true;
 
+      // Explicit source selections are authoritative; only AUTO may use detection.
+      const detection = !languagePairResolved && sourceLang === AUTO_DETECT_VALUE
+        ? await LanguageDetectionService.detectDetailed(sampleText, { url: options.url })
+        : null;
+      const trustedDetectedLanguage = isTrustedSourceDetection(detection) ? detection.language : null;
+
       // 1a. Apply Language Swapping (Bilingual Logic)
-      if (supportsBilingual && !languagePairResolved) {
+      if (supportsBilingual && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE && !detection?.mixedLanguage) {
         const [swappedSource, swappedTarget] = await LanguageSwappingService.applyLanguageSwapping(
           sampleText,
           sourceLang,
@@ -76,7 +82,8 @@ export class ProviderCoordinator {
           { 
             providerName, 
             mode: translateMode,
-            originalMode: options.originalMode // Prioritize original interaction mode
+            originalMode: options.originalMode, // Prioritize original interaction mode
+            detectedLanguage: trustedDetectedLanguage,
           }
         );
 
@@ -88,7 +95,7 @@ export class ProviderCoordinator {
       // If we are still at 'auto' (meaning bilingual was disabled or didn't swap),
       // we must detect the language now to provide a concrete code to the provider.
       if (!languagePairResolved && processedSourceLang === AUTO_DETECT_VALUE) {
-        const detectedLanguage = await LanguageDetectionService.detect(sampleText, { url: options.url });
+        const detectedLanguage = trustedDetectedLanguage;
         if (detectedLanguage) {
           logger.debug(`[Coordinator] Using detected source language: ${detectedLanguage} (instead of auto)`);
 
