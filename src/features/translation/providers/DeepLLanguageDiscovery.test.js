@@ -119,6 +119,24 @@ describe('DeepL language discovery', () => {
     expect(matchDeepLFormality(catalog, 'zh-tw')).toBe('supported')
   })
 
+  it('matches canonical Norwegian to DeepL Bokmål in both directions and XML capability checks', () => {
+    const catalog = normalizeDeepLLanguageCatalog([
+      {
+        lang: 'nb', name: 'Norwegian Bokmål', usable_as_source: true, usable_as_target: true,
+        status: 'stable', features: { tag_handling: {} },
+      },
+      { lang: 'en-US', name: 'American English', usable_as_source: true, usable_as_target: true, status: 'stable', features: {} },
+    ])
+
+    expect(resolveDeepLLanguageTag('no', 'source')).toBe('nb')
+    expect(resolveDeepLLanguageTag('no', 'target')).toBe('nb')
+    expect(matchDeepLLanguage(catalog, 'no', 'source')).toBe('supported')
+    expect(matchDeepLLanguage(catalog, 'no', 'target')).toBe('supported')
+    expect(matchDeepLTagHandling(catalog, 'no', 'no')).toBe('supported')
+    expect(matchDeepLTagHandling(catalog, 'no', 'en-US')).toBe('unsupported')
+    expect(matchDeepLLanguage(catalog, 'en-GB', 'target')).toBe('unsupported')
+  })
+
   it('checks the resolved catalog entry direction and preserves non-alias variants', () => {
     const catalog = normalizeDeepLLanguageCatalog([
       { lang: 'zh', name: 'Chinese', usable_as_source: false, usable_as_target: true, status: 'stable', features: {} },

@@ -257,6 +257,7 @@ export class UnifiedModeCoordinator {
       state = {
         effectiveSourceLanguage: null,
         effectiveTargetLanguage: null,
+        mixedLanguageRisk: false,
         localResolutionAttempted: false,
         resolutionPromise: null,
         _resolveSource: null,
@@ -302,7 +303,7 @@ export class UnifiedModeCoordinator {
     // Late owner completion after a clear must not recreate removed state.
     if (this.pageSourceResolvers.get(sessionId) !== state) return;
 
-    const effectiveSourceLanguage = response?.sourceLanguage;
+    const effectiveSourceLanguage = state.mixedLanguageRisk ? AUTO_DETECT_VALUE : response?.sourceLanguage;
     const effectiveTargetLanguage = response?.targetLanguage;
     const hasConcretePair = typeof effectiveSourceLanguage === 'string'
       && effectiveSourceLanguage.trim() !== ''
@@ -510,7 +511,9 @@ export class UnifiedModeCoordinator {
             throw error;
           }
 
-          const pair = candidate?.canBypassSequentialGate
+          state.mixedLanguageRisk = state.mixedLanguageRisk || candidate?.mixedLanguageRisk === true;
+          const pair = !state.mixedLanguageRisk
+            && candidate?.canBypassSequentialGate
             && typeof candidate.effectiveSourceLanguage === 'string'
             && candidate.effectiveSourceLanguage.trim() !== ''
             && candidate.effectiveSourceLanguage !== AUTO_DETECT_VALUE
@@ -561,6 +564,7 @@ export class UnifiedModeCoordinator {
             ...(mode === TranslationMode.Page && (providerInstance.constructor.isAI
               || findProviderById(nameToRegistryId(provider) || provider)?.supportsPageParallelExecution === true) && { parallelExecution: true }),
             ...(languagePairResolved && { languagePairResolved: true }),
+            ...(sourceResolution?.state?.mixedLanguageRisk && { mixedLanguageRisk: true }),
         }),
         terminalPromise
       ]);

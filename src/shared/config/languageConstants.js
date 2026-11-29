@@ -64,6 +64,7 @@ export const LANGUAGE_NAME_TO_CODE_MAP = {
   kazakh: "kk",
   khmer: "km",
   korean: "ko",
+  kurdish: "ku",
   lao: "lo",
   latvian: "lv",
   lithuanian: "lt",
@@ -326,7 +327,7 @@ export const PROVIDER_LANGUAGE_MAPPINGS = {
     auto: '',
     'bg': 'BG', 'cs': 'CS', 'da': 'DA', 'de': 'DE', 'el': 'EL', 'en': 'EN', 'es': 'ES', 
     'et': 'ET', 'fi': 'FI', 'fr': 'FR', 'hu': 'HU', 'id': 'ID', 'it': 'IT', 'ja': 'JA', 
-    'ko': 'KO', 'lt': 'LT', 'lv': 'LV', 'nb': 'NB', 'nl': 'NL', 'pl': 'PL', 'pt': 'PT', 
+    'ko': 'KO', 'lt': 'LT', 'lv': 'LV', 'nb': 'NB', 'no': 'NB', 'nl': 'NL', 'pl': 'PL', 'pt': 'PT',
     'pt-br': 'PT-BR', 'ro': 'RO', 'ru': 'RU', 'sk': 'SK', 'sl': 'SL', 'sv': 'SV', 
     'tr': 'TR', 'uk': 'UK', 
     'zh': 'ZH', 
@@ -363,8 +364,17 @@ const CANONICAL_CODE_MAP = {
   'zhtw': 'zh-tw',     // zh-TW normalized
   'zhans': 'zh-cn',    // zh-Hans normalized
   'zhant': 'zh-tw',    // zh-Hant normalized
+  'zhhanscn': 'zh-cn',
+  'zhhanssg': 'zh-cn',
+  'zhhanttw': 'zh-tw',
+  'zhhanthk': 'zh-tw',
+  'zhhantmo': 'zh-tw',
   'yue': 'yue',
   'lzh': 'lzh',
+
+  // Deprecated/variant language codes
+  'iw': 'he',
+  'nb': 'no',
 
   // Filipino/Tagalog variations
   'fil': 'fil',

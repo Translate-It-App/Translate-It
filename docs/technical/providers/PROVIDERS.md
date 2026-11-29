@@ -138,6 +138,8 @@ Implement `convertLanguage(code)` in your provider class to map standard ISO cod
 ### DeepL language metadata and formality
 DeepL language choices are validated using the [v3 languages endpoint](https://developers.deepl.com/docs/languages/using-the-languages-api), requested with `resource=translate_text&include=beta` for either Free or Pro credentials. Its source/target capability flags and status distinguish supported directions and beta languages. In Options, this metadata applies only while DeepL is the global primary provider; unsupported or unverifiable selections are preserved but cannot be saved until metadata verifies them. Translation requests continue to use the [v2 translate endpoint](https://developers.deepl.com/api-reference/translate/request-translation) and do not send the deprecated `enable_beta_languages` parameter.
 
+Norwegian's canonical `no` code is sent to DeepL as `NB` and resolves against its `nb` catalog entry for source, target, and XML tag-handling capabilities. This explicit alias does not collapse unrelated language variants; other tags require exact matching.
+
 Formality preference values (`prefer_more` and `prefer_less`) can be sent without a catalog. Strict `more` or `less` values are sent only when fresh metadata verifies formality support for the selected target; otherwise they are omitted from the request, while the saved preference remains unchanged.
 
 ### 4. Segment Mapping (The "Split" Safety)

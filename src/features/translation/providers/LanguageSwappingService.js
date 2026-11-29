@@ -1,4 +1,4 @@
-import { LanguageDetectionService } from "@/shared/services/LanguageDetectionService.js";
+import { LanguageDetectionService, isTrustedSourceDetection } from "@/shared/services/LanguageDetectionService.js";
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
@@ -25,13 +25,16 @@ export class LanguageSwappingService {
    * Get detected language for a text using centralized service
    */
   static async getDetectedLanguage(text) {
-    return await LanguageDetectionService.detect(text);
+    const detection = await LanguageDetectionService.detectDetailed(text);
+    return isTrustedSourceDetection(detection) ? detection.language : null;
   }
 
   static async applyLanguageSwapping(text, sourceLang, targetLang, originalSourceLang = 'English', options = {}) {
     const { providerName = 'LanguageSwapping', mode, originalMode } = options;
 
     try {
+      if (this._normalizeLangValue(sourceLang) !== AUTO_DETECT_VALUE) return [sourceLang, targetLang];
+
       const bilingualEnabled = await getBilingualTranslationEnabledAsync();
       const bilingualModes = await getBilingualTranslationModesAsync();
 
@@ -75,7 +78,7 @@ export class LanguageSwappingService {
         // --- BILINGUAL & AUTO-SWAP LOGIC ---
         // BILINGUAL_TRANSLATION is the master switch.
         // We swap if detected language MATCHES target (meaning text is ALREADY in target language).
-        // This applies both to 'auto' source and manually set source languages.
+        // This path only runs for AUTO sources; explicit sources return unchanged above.
         const shouldSwap = bilingualEnabled && isModeEnabled && detectedLangCode === targetLangCode;
 
         if (shouldSwap || shouldSwapForDictionary) {

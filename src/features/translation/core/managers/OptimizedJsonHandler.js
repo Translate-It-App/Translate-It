@@ -179,6 +179,7 @@ export class OptimizedJsonHandler {
         : engine.createIntelligentBatches(segments, optimalSize, characterLimit);
 
       let bypassAutoSequentialGate = false;
+      let mixedLanguageRisk = false;
       if (!historyEnabled && sourceLanguage === 'auto' && batches.length > 0) {
         const providerId = nameToRegistryId(providerInstance.providerName) || providerInstance.providerName;
         const providerManifest = findProviderById(providerId);
@@ -199,7 +200,8 @@ export class OptimizedJsonHandler {
             tabId: options?.tabId ?? tabId,
           });
 
-          bypassAutoSequentialGate = operationResolution.canBypassSequentialGate === true;
+          mixedLanguageRisk = operationResolution.mixedLanguageRisk === true;
+          bypassAutoSequentialGate = operationResolution.canBypassSequentialGate === true && !mixedLanguageRisk;
           if (bypassAutoSequentialGate) {
             detectedSourceLanguage = operationResolution.effectiveSourceLanguage;
             targetLanguage = operationResolution.effectiveTargetLanguage;
@@ -423,7 +425,8 @@ export class OptimizedJsonHandler {
               parallelExecution,
               recoveryContext,
               TranslationCallPurpose.PARENT_RECOVERY,
-              languagePairResolved
+              languagePairResolved,
+              mixedLanguageRisk
             );
             const translated = response?.translatedText !== undefined ? response.translatedText : response;
             const sourceText = fragment.map(({ text }) => text).join('');
@@ -1082,7 +1085,8 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
                parallelExecution,
                 batchExecutionContext,
                 null,
-                languagePairResolved
+                languagePairResolved,
+                mixedLanguageRisk
             );
 
           // Guard provider promise so late rejection after timeout cannot become
@@ -1113,7 +1117,7 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
           checkCancellation();
 
           // Capture detected language from the first successful batch if it's currently 'auto'
-          if (!bypassAutoSequentialGate && detectedSourceLanguage === 'auto' && translatedBatchResponse?.detectedLanguage) {
+          if (!mixedLanguageRisk && !bypassAutoSequentialGate && detectedSourceLanguage === 'auto' && translatedBatchResponse?.detectedLanguage) {
             detectedSourceLanguage = translatedBatchResponse.detectedLanguage;
             logger.debug(`[JsonHandler] Captured detected source language: ${detectedSourceLanguage}`);
 
@@ -1340,7 +1344,7 @@ hasErrors = true;
     }
   }
 
-  async _performBatchCall(providerInstance, batch, source, target, mode, abortController, messageId, sessionId, contextMetadata, contextSummary, engine, sender, originalSourceLang = null, originalTargetLang = null, parallelExecution = false, executionContext = null, callPurpose = null, languagePairResolved = false) {
+  async _performBatchCall(providerInstance, batch, source, target, mode, abortController, messageId, sessionId, contextMetadata, contextSummary, engine, sender, originalSourceLang = null, originalTargetLang = null, parallelExecution = false, executionContext = null, callPurpose = null, languagePairResolved = false, mixedLanguageRisk = false) {
     const isArrayInput = Array.isArray(batch);
     const textsToTranslate = isArrayInput
       ? (contextMetadata?.preserveBatchUnitObjects
@@ -1360,7 +1364,8 @@ hasErrors = true;
         mode, abortController, messageId, sessionId, contextMetadata, contextSummary,
         engine, sender, priority: 'high', rawJsonPayload: true, parallelExecution,
          originalSourceLang, originalTargetLang,
-         ...(languagePairResolved && { languagePairResolved: true }),
+          ...(languagePairResolved && { languagePairResolved: true }),
+          ...(mixedLanguageRisk && { mixedLanguageRisk: true }),
          expectedFormat,
          ...(callPurpose && { callPurpose }),
          executionContext

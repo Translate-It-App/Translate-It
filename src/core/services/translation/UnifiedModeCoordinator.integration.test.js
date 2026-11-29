@@ -93,7 +93,6 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     settings.bilingualModes = { [TranslationMode.Page]: false };
     settings.detectionResult = null;
     settings.responseDelay = null;
-    LanguageDetectionService.clearSessionCache();
     await rateLimitManager.reloadConfigurations();
     state = rateLimitManager.providerStates.get('Custom');
     clearCustomResponseFormatSupportCache();
@@ -480,9 +479,9 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     expect(calls.mock.calls[0].slice(1, 3)).toEqual(['auto', 'ja']);
     const detection = await detections.mock.results[0].value;
     if (reason === 'unreliable browser detection') {
-      expect(detection).toMatchObject({ language: 'en', confidence: 'medium', reliable: false, provenance: 'statistical' });
+      expect(detection).toMatchObject({ language: 'en', confidence: 'low', reliable: false, provenance: 'statistical' });
     } else if (reason === 'ambiguous browser detection') {
-      expect(detection).toMatchObject({ language: 'en', confidence: 'medium', reliable: false, provenance: 'statistical' });
+      expect(detection).toMatchObject({ language: 'en', confidence: 'low', reliable: false, provenance: 'statistical' });
     } else if (reason === 'mixed-script text') {
       expect(detection).toMatchObject({ language: 'ja', provenance: 'statistical', confidence: 'high', reliable: true });
     }
@@ -623,7 +622,6 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     settings.bilingual = false;
     settings.bilingualModes = { [TranslationMode.Page]: false };
     settings.detectionResult = null;
-    LanguageDetectionService.clearSessionCache();
     await rateLimitManager.reloadConfigurations();
     coordinator = new UnifiedModeCoordinator();
     const provider = new MicrosoftEdgeProvider();
@@ -832,7 +830,6 @@ describe('Page → Google Classic bounded physical concurrency', () => {
     settings.bilingual = false;
     settings.bilingualModes = { [TranslationMode.Page]: false };
     settings.detectionResult = null;
-    LanguageDetectionService.clearSessionCache();
     await rateLimitManager.reloadConfigurations();
     coordinator = new UnifiedModeCoordinator();
     const provider = new GoogleTranslateProvider();
@@ -1114,7 +1111,6 @@ describe('Page → YandexTranslateProvider bounded physical concurrency', () => 
     settings.bilingual = false;
     settings.bilingualModes = { [TranslationMode.Page]: false };
     settings.detectionResult = null;
-    LanguageDetectionService.clearSessionCache();
     await rateLimitManager.reloadConfigurations();
     coordinator = new UnifiedModeCoordinator();
     const provider = new YandexTranslateProvider();
@@ -1481,7 +1477,6 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
     settings.bilingualModes = { [TranslationMode.Page]: false };
     settings.detectionResult = null;
     settings.responseDelay = null;
-    LanguageDetectionService.clearSessionCache();
     await rateLimitManager.reloadConfigurations();
     coordinator = new UnifiedModeCoordinator();
     const provider = new GoogleTranslateV2Provider();
@@ -1774,7 +1769,6 @@ describe('Page → DeepLTranslateProvider bounded physical concurrency', () => {
     settings.detectionResult = null;
     settings.bilingual = false;
     settings.bilingualModes = { [TranslationMode.Page]: false };
-    LanguageDetectionService.clearSessionCache();
     await rateLimitManager.reloadConfigurations();
     coordinator = new UnifiedModeCoordinator();
     const provider = new DeepLTranslateProvider();

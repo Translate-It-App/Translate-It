@@ -2,7 +2,9 @@ import { AUTO_DETECT_VALUE } from '@/shared/constants/core.js';
 import {
   DETECTION_CONFIDENCE,
   DETECTION_PROVENANCE,
+  getWritingScriptFamilies,
   LanguageDetectionService,
+  isTrustedSourceDetection,
   sanitizeDetectionSample,
 } from '@/shared/services/LanguageDetectionService.js';
 import { LanguageSwappingService } from '@/features/translation/providers/LanguageSwappingService.js';
@@ -15,26 +17,13 @@ const MAX_SAMPLE_CHARS = MAX_SAMPLE_ITEMS * MAX_CHARS_PER_ITEM;
 export const SOURCE_RESOLUTION_BYPASS_REASONS = Object.freeze({
   EXPLICIT_SOURCE: 'EXPLICIT_SOURCE',
   HIGH_CONFIDENCE_STATISTICAL: 'HIGH_CONFIDENCE_STATISTICAL',
-  LANGUAGE_SPECIFIC_DETERMINISTIC: 'LANGUAGE_SPECIFIC_DETERMINISTIC',
   UNKNOWN_LANGUAGE: 'UNKNOWN_LANGUAGE',
   LOW_CONFIDENCE: 'LOW_CONFIDENCE',
-  CONTEXTUAL_CACHE: 'CONTEXTUAL_CACHE',
-  EXACT_CACHE_NOT_VERIFIED: 'EXACT_CACHE_NOT_VERIFIED',
-  HEURISTIC_RESULT: 'HEURISTIC_RESULT',
-  USER_LANGUAGE_RESULT: 'USER_LANGUAGE_RESULT',
-  AMBIGUOUS_DETERMINISTIC: 'AMBIGUOUS_DETERMINISTIC',
   SWAP_UNRESOLVED: 'SWAP_UNRESOLVED',
   MIXED_LANGUAGE_RISK: 'MIXED_LANGUAGE_RISK',
   INSUFFICIENT_SAMPLE: 'INSUFFICIENT_SAMPLE',
   HISTORY_ORDERING_REQUIRED: 'HISTORY_ORDERING_REQUIRED',
 });
-
-// General Cyrillic currently maps to Russian, although script alone cannot
-// distinguish Russian from several other Cyrillic languages.
-const LANGUAGE_SPECIFIC_DETERMINISTIC_LANGUAGES = new Set([
-  'ar', 'de', 'es', 'fa', 'fr', 'it', 'ja', 'ko', 'mr', 'no', 'ps', 'pt', 'tr', 'uk', 'ur',
-  'zh-cn', 'zh-tw',
-]);
 
 const getItemText = (item) => {
   if (typeof item === 'string') return item;
@@ -48,6 +37,7 @@ const noDetection = () => ({
   provenance: DETECTION_PROVENANCE.UNKNOWN,
   reliable: false,
   percentage: null,
+  mixedLanguage: false,
 });
 
 const pickRepresentativeItems = (items) => {
@@ -77,17 +67,24 @@ export const buildOperationDetectionSample = (input) => {
   return sanitizeDetectionSample(sample);
 };
 
-const getRepresentativeScriptFamilies = (input) => {
+const getRepresentativeScriptFamilies = (input, language) => {
   const items = Array.isArray(input) ? input : [input];
   const families = new Set();
 
   for (const item of pickRepresentativeItems(items)) {
     const text = sanitizeDetectionSample(getItemText(item));
     if (!text) continue;
-    const family = LanguageDetectionService.getScriptFamily(text);
-    if (family !== 'other') families.add(family);
+    for (const script of getWritingScriptFamilies(text)) {
+      const family = language !== 'ko' && ['han', 'hiragana', 'katakana'].includes(script)
+        ? 'cjk'
+        : script;
+      families.add(family);
+    }
   }
 
+  if (language === 'ko' && families.size === 2 && families.has('han') && families.has('hangul')) {
+    return new Set(['ko-cjk']);
+  }
   return families;
 };
 
@@ -99,56 +96,10 @@ const getDetectionBypassDecision = (detection) => {
     };
   }
 
-  if (detection.provenance === DETECTION_PROVENANCE.STATISTICAL
-      && detection.confidence === DETECTION_CONFIDENCE.HIGH
-      && detection.reliable === true) {
+  if (isTrustedSourceDetection(detection)) {
     return {
       canBypass: true,
       reason: SOURCE_RESOLUTION_BYPASS_REASONS.HIGH_CONFIDENCE_STATISTICAL,
-    };
-  }
-
-  if (detection.provenance === DETECTION_PROVENANCE.DETERMINISTIC_SCRIPT) {
-    if (!LANGUAGE_SPECIFIC_DETERMINISTIC_LANGUAGES.has(detection.language)) {
-      return {
-        canBypass: false,
-        reason: SOURCE_RESOLUTION_BYPASS_REASONS.AMBIGUOUS_DETERMINISTIC,
-      };
-    }
-
-    if (detection.confidence === DETECTION_CONFIDENCE.HIGH && detection.reliable === true) {
-      return {
-        canBypass: true,
-        reason: SOURCE_RESOLUTION_BYPASS_REASONS.LANGUAGE_SPECIFIC_DETERMINISTIC,
-      };
-    }
-  }
-
-  if (detection.provenance === DETECTION_PROVENANCE.EXACT_CACHE) {
-    return {
-      canBypass: false,
-      reason: SOURCE_RESOLUTION_BYPASS_REASONS.EXACT_CACHE_NOT_VERIFIED,
-    };
-  }
-
-  if (detection.provenance === DETECTION_PROVENANCE.CONTEXTUAL_CACHE) {
-    return {
-      canBypass: false,
-      reason: SOURCE_RESOLUTION_BYPASS_REASONS.CONTEXTUAL_CACHE,
-    };
-  }
-
-  if (detection.provenance === DETECTION_PROVENANCE.HEURISTIC) {
-    return {
-      canBypass: false,
-      reason: SOURCE_RESOLUTION_BYPASS_REASONS.HEURISTIC_RESULT,
-    };
-  }
-
-  if (detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE) {
-    return {
-      canBypass: false,
-      reason: SOURCE_RESOLUTION_BYPASS_REASONS.USER_LANGUAGE_RESULT,
     };
   }
 
@@ -219,7 +170,12 @@ export const resolveOperationSourceLanguage = async ({
   }
 
   const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
-  const swapResult = supportsBilingual
+  const mixedLanguageRisk = detection.mixedLanguage === true
+    || getRepresentativeScriptFamilies(
+      operationInput,
+      isTrustedSourceDetection(detection) ? detection.language : null,
+    ).size > 1;
+  const swapResult = supportsBilingual && !mixedLanguageRisk
     ? await LanguageSwappingService.applyLanguageSwapping(
       sample,
       requestedSourceLanguage,
@@ -229,13 +185,14 @@ export const resolveOperationSourceLanguage = async ({
         providerName,
         mode,
         originalMode,
-        detectedLanguage: detection.language,
+          detectedLanguage: isTrustedSourceDetection(detection) && !detection.mixedLanguage ? detection.language : null,
       },
     )
     : [requestedSourceLanguage, targetLanguage];
 
   let [effectiveSourceLanguage, effectiveTargetLanguage] = swapResult;
-  if (effectiveSourceLanguage === AUTO_DETECT_VALUE && detection.language) {
+  if (mixedLanguageRisk) effectiveSourceLanguage = AUTO_DETECT_VALUE;
+  if (effectiveSourceLanguage === AUTO_DETECT_VALUE && isTrustedSourceDetection(detection) && !mixedLanguageRisk) {
     const sameLanguageStructuredMode = [
       TranslationMode.Page,
       TranslationMode.Select_Element,
@@ -245,7 +202,6 @@ export const resolveOperationSourceLanguage = async ({
     if (!sameLanguageStructuredMode) effectiveSourceLanguage = detection.language;
   }
 
-  const mixedLanguageRisk = getRepresentativeScriptFamilies(operationInput).size > 1;
   const detectionDecision = getDetectionBypassDecision(detection);
   let canBypassSequentialGate = detectionDecision.canBypass;
   let bypassReason = detectionDecision.reason;
