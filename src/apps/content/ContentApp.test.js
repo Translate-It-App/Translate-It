@@ -42,5 +42,6 @@ describe('ContentApp translation window history props', () => {
     const source = readFileSync('src/apps/content/ContentApp.vue', 'utf8');
     expect(source).toContain(':history-index="window.historyIndex"');
     expect(source).toContain(':history-length="window.historyLength"');
+    expect(source).toContain(':requested-target-language="window.requestedTargetLanguage || window.targetLanguage || \'auto\'"');
   });
 });

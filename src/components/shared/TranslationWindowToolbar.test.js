@@ -73,6 +73,23 @@ vi.mock('@/components/shared/TTSButton.vue', () => ({
   },
 }));
 
+vi.mock('@/components/shared/LanguageSelector.vue', () => ({
+  default: {
+    name: 'LanguageSelector',
+    props: ['sourceLanguage', 'targetLanguage', 'showLabels'],
+    emits: ['update:sourceLanguage', 'update:targetLanguage'],
+    template: `<div><label>Source Language<select aria-label="Source Language" :value="sourceLanguage" @change="$emit('update:sourceLanguage', $event.target.value)"><option value="auto">Auto</option><option value="en">English</option><option value="de">German</option></select></label><label>Target Language<select aria-label="Target Language" :value="targetLanguage" @change="$emit('update:targetLanguage', $event.target.value)"><option value="fa">Persian</option><option value="en">English</option></select></label></div>`,
+  },
+}));
+
+vi.mock('@/composables/shared/useUnifiedI18n.js', () => ({
+  useUnifiedI18n: () => ({ t: (key) => ({
+    source_language_label: 'Source Language',
+    target_language_label: 'Target Language',
+    popup_translate_button_text: 'Translate',
+  }[key] || key) }),
+}));
+
 vi.mock('@/components/shared/IconButton.vue', () => ({
   default: {
     name: 'IconButton',
@@ -130,6 +147,142 @@ describe('TranslationWindowToolbar.vue', () => {
     expect(wrapper.find('.ti-action-btn[title*="dock"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="translation-window-history-previous"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="translation-window-history-next"]').exists()).toBe(false);
+  });
+
+  it('localizes the language dialog and labels, closes on Escape, and restores trigger focus', async () => {
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      attrs: { dir: 'rtl' },
+      props: {
+        ...baseProps,
+        languageSelectionEnabled: true,
+        sourceLanguage: 'en',
+        requestedSourceLanguage: 'auto',
+        targetLanguage: 'fa',
+        requestedTargetLanguage: 'it',
+      },
+    });
+    const trigger = wrapper.get('[data-testid="translation-window-language-pair"]')
+    expect(trigger.attributes('dir')).toBe('ltr')
+    await trigger.trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.attributes('aria-label')).toBe('Source Language / Target Language')
+    expect(dialog.find('select[aria-label="Source Language"]').exists()).toBe(true)
+    expect(dialog.find('select[aria-label="Target Language"]').exists()).toBe(true)
+    expect(dialog.get('[data-testid="translation-window-language-translate"]').text()).toBe('Translate')
+
+    await dialog.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
+  });
+
+  it('discards an unsubmitted language draft and uses the latest requested pair on reopen', async () => {
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      props: {
+        ...baseProps,
+        languageSelectionEnabled: true,
+        requestedSourceLanguage: 'auto',
+        requestedTargetLanguage: 'fa',
+        targetLanguage: 'fa',
+      },
+    });
+    const trigger = wrapper.get('[data-testid="translation-window-language-pair"]');
+    await trigger.trigger('click');
+    const dialog = wrapper.get('[role="dialog"]');
+    await dialog.find('select[aria-label="Target Language"]').setValue('en');
+    await dialog.trigger('keydown', { key: 'Escape' });
+    await wrapper.setProps({ requestedSourceLanguage: 'auto', requestedTargetLanguage: 'fa', targetLanguage: 'fa' });
+    await trigger.trigger('click');
+    expect(wrapper.get('[role="dialog"] select[aria-label="Source Language"]').element.value).toBe('auto');
+    expect(wrapper.get('[role="dialog"] select[aria-label="Target Language"]').element.value).toBe('fa');
+    wrapper.unmount();
+  });
+
+  it('closes and resets drafts when the owner context changes', async () => {
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      props: {
+        ...baseProps,
+        languageSelectionEnabled: true,
+        ownerContextKey: 'selection-1',
+        requestedSourceLanguage: 'auto',
+        requestedTargetLanguage: 'fa',
+        targetLanguage: 'en',
+      },
+    });
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    await wrapper.get('[role="dialog"] select[aria-label="Target Language"]').setValue('en');
+    await wrapper.setProps({ ownerContextKey: 'selection-2', requestedTargetLanguage: 'en' });
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    expect(wrapper.get('[role="dialog"] select[aria-label="Target Language"]').element.value).toBe('en');
+    wrapper.unmount();
+  });
+
+  it('closes an open popover and removes positioning listeners when provider disables language selection', async () => {
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      props: {
+        ...baseProps,
+        languageSelectionEnabled: true,
+        requestedSourceLanguage: 'auto',
+        requestedTargetLanguage: 'fa',
+      },
+    });
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    await wrapper.setProps({ provider: 'vajehyab' });
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(removeSpy).toHaveBeenCalledWith('resize', expect.any(Function));
+    expect(removeSpy).toHaveBeenCalledWith('scroll', expect.any(Function), true);
+    wrapper.unmount();
+  });
+
+  it('clamps the RTL popover to a narrow viewport and flips above a low trigger', async () => {
+    vi.stubGlobal('innerWidth', 240);
+    vi.stubGlobal('innerHeight', 720);
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      attrs: { dir: 'rtl' },
+      props: { ...baseProps, languageSelectionEnabled: true },
+    });
+    const trigger = wrapper.get('[data-testid="translation-window-language-pair"]');
+    vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue({
+      left: 190, right: 230, top: 690, bottom: 710, width: 40, height: 20,
+    });
+    await trigger.trigger('click');
+    const popover = wrapper.get('.ti-window-language-popover');
+    expect(popover.element.style.position).toBe('fixed');
+    expect(Number.parseFloat(popover.element.style.left)).toBeGreaterThanOrEqual(12);
+    expect(Number.parseFloat(popover.element.style.left) + Number.parseFloat(popover.element.style.width))
+      .toBeLessThanOrEqual(228);
+    expect(Number.parseFloat(popover.element.style.top)).toBeLessThan(690);
+    expect(Number.parseFloat(popover.element.style.maxHeight)).toBeLessThanOrEqual(696);
+    wrapper.unmount();
+  });
+
+  it('aligns the popover to logical end in RTL and LTR while keeping trigger text LTR', async () => {
+    vi.stubGlobal('innerWidth', 400);
+    vi.stubGlobal('innerHeight', 720);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100);
+    for (const [direction, expectedLeft] of [['rtl', 280], ['ltr', 288]]) {
+      const wrapper = mount(TranslationWindowToolbar, {
+        attachTo: document.body,
+        attrs: { dir: direction },
+        props: { ...baseProps, languageSelectionEnabled: true },
+      });
+      const trigger = wrapper.get('[data-testid="translation-window-language-pair"]');
+      vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue({
+        left: 340, right: 380, top: 100, bottom: 120, width: 40, height: 20,
+      });
+      await trigger.trigger('click');
+      expect(trigger.attributes('dir')).toBe('ltr');
+      expect(Number.parseFloat(wrapper.get('.ti-window-language-popover').element.style.left)).toBe(expectedLeft);
+      wrapper.unmount();
+    }
   });
 
   it('keeps long language labels constrained beside fixed controls in RTL and narrow layouts', () => {

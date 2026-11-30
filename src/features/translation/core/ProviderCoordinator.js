@@ -74,7 +74,7 @@ export class ProviderCoordinator {
       const trustedDetectedLanguage = isTrustedSourceDetection(detection) ? detection.language : null;
 
       // 1a. Apply Language Swapping (Bilingual Logic)
-      if (!mixedLanguageRisk && supportsBilingual && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE && !detection?.mixedLanguage) {
+      if (!options.explicitWindowTarget && !mixedLanguageRisk && supportsBilingual && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE && !detection?.mixedLanguage) {
         const [swappedSource, swappedTarget] = await LanguageSwappingService.applyLanguageSwapping(
           sampleText,
           sourceLang,

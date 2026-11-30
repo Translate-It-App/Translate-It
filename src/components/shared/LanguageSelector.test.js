@@ -62,7 +62,10 @@ vi.mock('@/composables/shared/useErrorHandler.js', () => ({
 
 vi.mock('@/composables/shared/useUnifiedI18n.js', () => ({
   useUnifiedI18n: () => ({
-    t: (key, fallback) => fallback || key
+    t: (key, fallback) => ({
+      source_language_label: 'Source Language',
+      target_language_label: 'Target Language'
+    }[key] || fallback || key)
   })
 }))
 
@@ -144,6 +147,15 @@ describe('LanguageSelector', () => {
   it('hides stars by default', () => {
     const wrapper = mountSelector()
     expect(wrapper.findAll('.ti-default-action-button')).toHaveLength(0)
+  })
+
+  it('shows localized source and target labels only when explicitly requested', () => {
+    const wrapper = mountSelector({ showLabels: true })
+    const labels = wrapper.findAll('.ti-language-control-label')
+    expect(labels.map(label => label.text())).toEqual(['Source Language', 'Target Language'])
+    labels.forEach(label => {
+      expect(wrapper.get(`#${label.attributes('for')}`).exists()).toBe(true)
+    })
   })
 
   it('shows stars when enabled', () => {

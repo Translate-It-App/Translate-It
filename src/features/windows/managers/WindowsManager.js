@@ -183,6 +183,13 @@ export class WindowsManager extends ResourceTracker {
     const requestId = (this.state.translationGeneration || 0) + 1;
     this.state.translationGeneration = requestId;
     this.translationHandler.cancelAllTranslations?.();
+    if (windowId && options.sourceLanguage && options.targetLanguage) {
+      this.state.setWindowLanguagePair({
+        sourceLanguage: options.sourceLanguage,
+        targetLanguage: options.targetLanguage,
+        explicitTarget: options.explicitWindowTarget === true,
+      });
+    }
     const isCurrent = () => this.state.translationGeneration === requestId;
     try {
       const translationOptions = { ...options, windowId };
@@ -197,7 +204,12 @@ export class WindowsManager extends ResourceTracker {
         error.type = ErrorTypes.API_RESPONSE_INVALID;
         throw error;
       }
-      if (windowId) this.state.commitTranslation?.(selectedText, result, options);
+      if (windowId) this.state.commitTranslation?.(selectedText, result, {
+        ...options,
+        ...(options.sourceLanguage ? { requestedSourceLanguage: options.sourceLanguage } : {}),
+        ...(options.targetLanguage ? { targetLanguage: options.targetLanguage } : {}),
+        ...(options.explicitWindowTarget === true ? { explicitTarget: true } : {}),
+      });
       return { ...result, _requestId: requestId };
     } catch (error) {
       if (!isCurrent() || this.state.isTranslationCancelled || error.message === 'Translation cancelled') {
@@ -229,6 +241,11 @@ export class WindowsManager extends ResourceTracker {
     if (!entry) return;
     ++this.state.translationGeneration;
     this.translationHandler.cancelAllTranslations?.();
+    this.state.setWindowLanguagePair({
+      sourceLanguage: entry.requestedSourceLanguage || 'auto',
+      targetLanguage: entry.requestedTargetLanguage || entry.targetLanguage,
+      explicitTarget: entry.explicitTarget === true,
+    });
     WindowsManagerEvents.updateWindow(id, {
       isLoading: false, isStreaming: false, isError: false,
       initialTranslatedText: entry.translatedText,
@@ -238,6 +255,8 @@ export class WindowsManager extends ResourceTracker {
       detectedSourceLanguage: entry.detectedSourceLanguage,
       providerDetectedSourceLanguage: entry.providerDetectedSourceLanguage,
       targetLanguage: entry.targetLanguage,
+      requestedTargetLanguage: entry.requestedTargetLanguage || entry.targetLanguage,
+      languagePair: { sourceLanguage: entry.requestedSourceLanguage || 'auto', targetLanguage: entry.requestedTargetLanguage || entry.targetLanguage, explicitTarget: entry.explicitTarget === true },
       mode: entry.mode,
       ...this._historyUpdate(entry),
     });

@@ -347,12 +347,23 @@ export class DisplayManager {
     });
 
     this.state.setOriginalText(selectedText);
+    const requestedSourceLanguage = options.sourceLanguage || "auto";
+    const requestedTargetLanguage = options.targetLanguage || settingsManager.get("TARGET_LANGUAGE", "fa");
+    this.state.setWindowLanguagePair?.({
+      sourceLanguage: requestedSourceLanguage,
+      targetLanguage: requestedTargetLanguage,
+      explicitTarget: options.explicitWindowTarget === true,
+    });
     this.state.setProcessing(true);
 
     WindowsManagerEvents.updateWindow(windowId, {
       isLoading: true,
       isError: false,
       initialTranslatedText: "",
+      sourceLanguage: requestedSourceLanguage,
+      requestedSourceLanguage,
+      targetLanguage: requestedTargetLanguage,
+      requestedTargetLanguage,
       detectedSourceLanguage: null,
       providerDetectedSourceLanguage: null,
       selectedText,
@@ -381,6 +392,7 @@ export class DisplayManager {
         detectedSourceLanguage: translationResult.providerDetectedSourceLanguage || translationResult.sourceLanguage,
         providerDetectedSourceLanguage: translationResult.providerDetectedSourceLanguage || null,
         targetLanguage: translationResult.targetLanguage,
+        requestedTargetLanguage: translationResult.requestedTargetLanguage || translationResult.targetLanguage,
         provider: translationResult.provider,
         mode: translationResult.mode,
         ...this.facade._historyUpdate(this.state.translationHistory[this.state.historyIndex]),
@@ -422,6 +434,12 @@ export class DisplayManager {
         needsSettings: errorInfo.needsSettings,
         initialTranslatedText: errorInfo.message,
         provider: fallbackProvider,
+        sourceLanguage: requestedSourceLanguage,
+        requestedSourceLanguage,
+        targetLanguage: requestedTargetLanguage,
+        requestedTargetLanguage,
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
       });
       if (isInitialLoadingWindow) this.state.clearInitialLoadingWindow?.(windowId);
     } finally {
@@ -470,6 +488,7 @@ export class DisplayManager {
         sourceLanguage: translationResult.sourceLanguage || "auto",
         requestedSourceLanguage: translationResult.requestedSourceLanguage || "auto",
         targetLanguage: translationResult.targetLanguage,
+        requestedTargetLanguage: translationResult.requestedTargetLanguage || translationResult.targetLanguage,
         isLoading: false,
         mode: options.mode || null,
       });
@@ -605,6 +624,13 @@ export class DisplayManager {
     const windowId = `translation-window-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
     this.state.clearTranslationHistory();
+    const requestedSourceLanguage = options.sourceLanguage || "auto";
+    const requestedTargetLanguage = options.targetLanguage || settingsManager.get("TARGET_LANGUAGE", "fa");
+    this.state.setWindowLanguagePair?.({
+      sourceLanguage: requestedSourceLanguage,
+      targetLanguage: requestedTargetLanguage,
+      explicitTarget: options.explicitWindowTarget === true,
+    });
     this.state.setInitialLoadingWindow?.(windowId);
 
     WindowsManagerEvents.showWindow({
@@ -614,6 +640,12 @@ export class DisplayManager {
       mode: "window",
       initialSize: "small",
       isLoading: true,
+      sourceLanguage: requestedSourceLanguage,
+      requestedSourceLanguage,
+      targetLanguage: requestedTargetLanguage,
+      requestedTargetLanguage,
+      detectedSourceLanguage: null,
+      providerDetectedSourceLanguage: null,
       frameId: this.crossFrameManager.frameId,
       historyIndex: this.state.historyIndex,
       historyLength: this.state.translationHistory?.length || 0,
@@ -655,6 +687,7 @@ export class DisplayManager {
         detectedSourceLanguage: translationResult.providerDetectedSourceLanguage || translationResult.sourceLanguage,
         providerDetectedSourceLanguage: translationResult.providerDetectedSourceLanguage || null,
         targetLanguage: translationResult.targetLanguage,
+        requestedTargetLanguage: translationResult.requestedTargetLanguage || translationResult.targetLanguage,
         provider: translationResult.provider,
         mode: translationResult.mode,
         ...this.facade._historyUpdate(this.state.translationHistory[this.state.historyIndex]),
@@ -689,6 +722,12 @@ export class DisplayManager {
         needsSettings: errorInfo.needsSettings,
         initialTranslatedText: errorInfo.message,
         provider: fallbackProvider,
+        sourceLanguage: requestedSourceLanguage,
+        requestedSourceLanguage,
+        targetLanguage: requestedTargetLanguage,
+        requestedTargetLanguage,
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
       });
       this.state.clearInitialLoadingWindow?.(windowId);
     }
@@ -734,6 +773,7 @@ export class DisplayManager {
         theme: theme,
         isLoading: false,
         targetLanguage: result.targetLanguage || "auto",
+        requestedTargetLanguage: result.requestedTargetLanguage || result.targetLanguage || "auto",
         provider: result.provider,
       });
     } catch (error) {

@@ -623,6 +623,14 @@ describe("DisplayManager Selection Window error boundary", () => {
     const windowId = mocks.events.showWindow.mock.calls[0][0].id;
     expect(state.initialLoadingWindowId).toBeNull();
     expect(mocks.events.showWindow.mock.calls[0][0]).toMatchObject({ initialSize: "small", isLoading: true });
+    expect(mocks.events.showWindow.mock.calls[0][0]).toMatchObject({
+      sourceLanguage: "auto",
+      requestedSourceLanguage: "auto",
+      targetLanguage: "fa",
+      requestedTargetLanguage: "fa",
+      detectedSourceLanguage: null,
+      providerDetectedSourceLanguage: null,
+    });
     expect(state.setInitialLoadingWindow).toHaveBeenCalledWith(windowId);
     expect(state.clearInitialLoadingWindow).toHaveBeenCalledWith(windowId);
     expect(mocks.getPresentation).toHaveBeenCalledWith(
@@ -642,6 +650,12 @@ describe("DisplayManager Selection Window error boundary", () => {
         canRetry: true,
         needsSettings: true,
         provider: "fallback-provider",
+        sourceLanguage: "auto",
+        requestedSourceLanguage: "auto",
+        targetLanguage: "fa",
+        requestedTargetLanguage: "fa",
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
       }),
     );
     expect(
@@ -823,10 +837,15 @@ describe("DisplayManager Selection Window error boundary", () => {
   it("uses safe presentation for existing-window update and preserves action fields", async () => {
     state.activeWindowId = "existing-window";
     state.originalText = "old text";
+    state.isPinned = true;
     const error = canonicalError(ErrorTypes.API_RESPONSE_INVALID);
     facade._startTranslationProcess.mockRejectedValue(error);
 
-    await manager._updateExistingWindow("new text");
+    await manager._updateExistingWindow("new text", {
+      sourceLanguage: "de",
+      targetLanguage: "it",
+      explicitWindowTarget: true,
+    });
 
     expect(mocks.getPresentation).toHaveBeenCalledWith(
       error,
@@ -834,6 +853,15 @@ describe("DisplayManager Selection Window error boundary", () => {
       errorHandler,
     );
     expect(mocks.events.updateWindow).toHaveBeenCalledTimes(2);
+    expect(mocks.events.updateWindow.mock.calls[0][1]).toMatchObject({
+      isLoading: true,
+      sourceLanguage: "de",
+      requestedSourceLanguage: "de",
+      targetLanguage: "it",
+      requestedTargetLanguage: "it",
+      detectedSourceLanguage: null,
+      providerDetectedSourceLanguage: null,
+    });
     expect(mocks.events.updateWindow.mock.calls[1]).toEqual([
       "existing-window",
       expect.objectContaining({
@@ -841,6 +869,12 @@ describe("DisplayManager Selection Window error boundary", () => {
         errorType: ErrorTypes.API_ERROR,
         canRetry: true,
         needsSettings: true,
+        sourceLanguage: "de",
+        requestedSourceLanguage: "de",
+        targetLanguage: "it",
+        requestedTargetLanguage: "it",
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
       }),
     ]);
     expect(

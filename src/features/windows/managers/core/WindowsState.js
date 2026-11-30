@@ -44,6 +44,7 @@ export class WindowsState {
     this.initialLoadingWindowId = null;
     this.isProcessing = false;
     this.provider = null;
+    this.windowLanguagePair = null;
     this.translationHistory = [];
     this.historyIndex = -1;
     this.translationGeneration = (this.translationGeneration || 0) + 1;
@@ -95,6 +96,14 @@ export class WindowsState {
     this.provider = provider;
   }
 
+  setWindowLanguagePair(pair) {
+    this.windowLanguagePair = pair ? {
+      sourceLanguage: pair.sourceLanguage || 'auto',
+      targetLanguage: pair.targetLanguage || 'fa',
+      explicitTarget: pair.explicitTarget === true,
+    } : null;
+  }
+
   clearTranslationHistory() {
     this.translationHistory = [];
     this.historyIndex = -1;
@@ -109,13 +118,15 @@ export class WindowsState {
       provider: result.provider || null,
       sourceLanguage: result.sourceLanguage || 'auto',
       requestedSourceLanguage: result.requestedSourceLanguage || metadata.requestedSourceLanguage || 'auto',
+      requestedTargetLanguage: result.requestedTargetLanguage || metadata.targetLanguage || result.targetLanguage || 'auto',
+      explicitTarget: metadata.explicitTarget === true,
       detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage || null,
       providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
       targetLanguage: result.targetLanguage || 'auto',
       mode: result.mode || metadata.mode || null,
     };
     const current = this.translationHistory[this.historyIndex];
-    if (current && ['sourceText', 'translatedText', 'provider', 'sourceLanguage', 'requestedSourceLanguage', 'detectedSourceLanguage', 'providerDetectedSourceLanguage', 'targetLanguage', 'mode']
+    if (current && ['sourceText', 'translatedText', 'provider', 'sourceLanguage', 'requestedSourceLanguage', 'requestedTargetLanguage', 'explicitTarget', 'detectedSourceLanguage', 'providerDetectedSourceLanguage', 'targetLanguage', 'mode']
       .every(key => current[key] === entry[key])) return current;
     this.translationHistory = this.translationHistory.slice(0, this.historyIndex + 1);
     this.translationHistory.push(entry);

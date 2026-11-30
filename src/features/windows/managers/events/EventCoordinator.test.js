@@ -5,6 +5,7 @@ const {
   mockShowWindow,
   mockUpdateWindow,
   mockPageEventBus,
+  mockSettingsGet,
 } = vi.hoisted(() => {
   const listeners = new Map();
   const pageEventBus = {
@@ -28,6 +29,7 @@ const {
     mockGetPresentation: vi.fn(),
     mockShowWindow: vi.fn(),
     mockUpdateWindow: vi.fn(),
+    mockSettingsGet: vi.fn((_key, fallback) => fallback),
     mockPageEventBus: pageEventBus,
   };
 });
@@ -47,6 +49,10 @@ vi.mock("@/shared/logging/logger.js", () => ({
 
 vi.mock("@/shared/config/config.js", () => ({
   state: {},
+}));
+
+vi.mock("@/shared/managers/SettingsManager.js", () => ({
+  default: { get: (...args) => mockSettingsGet(...args) },
 }));
 
 vi.mock("@/core/PageEventBus.js", () => ({
@@ -95,6 +101,7 @@ describe("EventCoordinator cross-frame coordinate adjustment", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSettingsGet.mockReset().mockImplementation((_key, fallback) => fallback);
     mockPageEventBus.reset();
     facade = { show: vi.fn() };
     coordinator = new EventCoordinator(facade, {
@@ -898,6 +905,7 @@ describe("EventCoordinator PageEventBus listener ownership", () => {
       ["translation-window-change-provider", facade._changeProviderRequestHandler],
       ["translation-window-history-navigate", facade._historyNavigateHandler],
       ["translation-window-confirm-source", facade._confirmSourceHandler],
+      ["translation-window-language-pair", facade._languagePairHandler],
       [WINDOWS_MANAGER_EVENTS.DISMISS_WINDOW, facade._dismissRequestHandler],
       [WINDOWS_MANAGER_EVENTS.DISMISS_ICON, facade._dismissRequestHandler],
       [SELECTION_EVENTS.GLOBAL_SELECTION_TRIGGER, facade._selectionTriggerHandler],
@@ -1100,6 +1108,7 @@ describe("EventCoordinator iframe window creation error boundary", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSettingsGet.mockReset().mockImplementation((_key, fallback) => fallback);
     errorHandler = { getErrorForUI: vi.fn() };
     state = {
       setOriginalText: vi.fn(),
@@ -1107,6 +1116,7 @@ describe("EventCoordinator iframe window creation error boundary", () => {
       setIconMode: vi.fn(),
       setVisible: vi.fn(),
       clearTranslationHistory: vi.fn(),
+      setWindowLanguagePair: vi.fn(),
       setActiveWindowId: vi.fn(),
     };
     crossFrameManager = {
@@ -1132,6 +1142,23 @@ describe("EventCoordinator iframe window creation error boundary", () => {
       clickManager: { setHandlers: vi.fn() },
       themeManager: {},
       positionCalculator: {},
+    });
+  });
+
+  it("uses the configured target as the fresh iframe selection default", async () => {
+    mockSettingsGet.mockImplementation((key, fallback) => key === "TARGET_LANGUAGE" ? "it" : fallback);
+    facade._startTranslationProcess.mockResolvedValue(null);
+
+    await coordinator._handleWindowCreationRequest({
+      selectedText: "iframe selection",
+      position: { x: 10, y: 20 },
+      frameId: "frame-1",
+    });
+
+    expect(state.setWindowLanguagePair).toHaveBeenCalledWith({
+      sourceLanguage: "auto",
+      targetLanguage: "it",
+      explicitTarget: false,
     });
   });
 
@@ -1312,6 +1339,7 @@ describe("EventCoordinator retry error boundary", () => {
       {
         isLoading: true, isError: false, initialTranslatedText: "",
         detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
+        sourceLanguage: "auto", requestedSourceLanguage: "auto",
       },
     ]);
     expect(mockShowWindow).not.toHaveBeenCalled();
@@ -1345,6 +1373,58 @@ describe("EventCoordinator retry error boundary", () => {
         provider: "fallback-provider",
       }),
     ]);
+  });
+
+  it("retains the submitted pair through pair failure, retry, and provider-change loading/error updates", async () => {
+    state.setWindowLanguagePair = vi.fn((pair) => {
+      state.windowLanguagePair = pair;
+    });
+    facade._startTranslationProcess.mockRejectedValue(new Error("failed"));
+    mockGetPresentation.mockResolvedValue({
+      errorInfo: { message: "safe failure", type: "TRANSLATION_FAILED", canRetry: true, needsSettings: false },
+    });
+
+    await coordinator._handleLanguagePair({ id: "window-1", sourceLanguage: "de", targetLanguage: "it" });
+    expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
+      "original text", "window-1",
+      { sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true },
+    );
+    for (const [, update] of mockUpdateWindow.mock.calls) {
+      expect(update).toMatchObject({
+        sourceLanguage: "de", requestedSourceLanguage: "de",
+        targetLanguage: "it", requestedTargetLanguage: "it",
+        detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
+      });
+    }
+
+    mockUpdateWindow.mockClear();
+    await coordinator._handleRetryRequest({ id: "window-1" });
+    expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
+      "original text", "window-1",
+      { sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true },
+    );
+    expect(mockUpdateWindow.mock.calls[0][1]).toMatchObject({
+      sourceLanguage: "de", requestedSourceLanguage: "de",
+      targetLanguage: "it", requestedTargetLanguage: "it",
+    });
+    expect(mockUpdateWindow.mock.calls[1][1]).toMatchObject({
+      sourceLanguage: "de", requestedSourceLanguage: "de",
+      targetLanguage: "it", requestedTargetLanguage: "it",
+      detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
+    });
+
+    mockUpdateWindow.mockClear();
+    await coordinator._handleChangeProviderRequest({ id: "window-1", provider: "new-provider" });
+    expect(mockUpdateWindow.mock.calls[0][1]).toMatchObject({
+      sourceLanguage: "de", requestedSourceLanguage: "de",
+      targetLanguage: "it", requestedTargetLanguage: "it",
+      detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
+    });
+    expect(mockUpdateWindow.mock.calls[1][1]).toMatchObject({
+      sourceLanguage: "de", requestedSourceLanguage: "de",
+      targetLanguage: "it", requestedTargetLanguage: "it",
+      detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
+    });
   });
 
   it("publishes current history navigation metadata on retry success", async () => {
@@ -1528,11 +1608,11 @@ describe("EventCoordinator committed source", () => {
     const edited = " meaningful text\n";
     await coordinator._handleConfirmSource({ id: "window-1", text: edited });
     expect(state.originalText).toBe(edited);
-    expect(facade._startTranslationProcess).toHaveBeenCalledWith(edited, "window-1");
+    expect(facade._startTranslationProcess).toHaveBeenCalledWith(edited, "window-1", {});
 
     facade._startTranslationProcess.mockClear();
     await coordinator._handleRetryRequest({ id: "window-1", text: "stale UI text" });
-    expect(facade._startTranslationProcess).toHaveBeenCalledWith(edited, "window-1");
+    expect(facade._startTranslationProcess).toHaveBeenCalledWith(edited, "window-1", {});
   });
 
   it("ignores empty and whitespace-only source confirmations", async () => {

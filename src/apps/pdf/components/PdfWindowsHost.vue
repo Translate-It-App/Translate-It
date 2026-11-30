@@ -69,6 +69,14 @@
         :is-pinned="isPinned"
         :show-original="showOriginal"
         :is-dictionary="isDictionaryResult"
+        :detected-language-label="detectedLanguageName"
+        :target-language-label="targetLanguageName"
+        :language-selection-enabled="isProviderReady"
+        :source-language="effectiveSourceLanguage"
+        :requested-source-language="requestedSourceLanguage"
+        :target-language="translationTargetLanguage"
+        :requested-target-language="requestedTargetLanguage"
+        :owner-context-key="selectionSessionId"
         :tts-text="speakableText"
         tts-language="auto"
         :pin-title="isPinned ? t('window_unpin') : t('window_pin')"
@@ -91,6 +99,7 @@
         @pointercancel.stop="handleHostPointerCancel"
         @mouseup.stop="handleHostPointerUp"
         @provider-change="handleProviderChange"
+        @language-pair-submit="handleLanguagePairSubmit"
         @toggle-pin="handlePinToggle"
         @copy="copyTranslation"
         @toggle-original="toggleShowOriginal"
@@ -198,10 +207,6 @@
 
     <TranslationWindowFooter
       class="pdf-windows-host__footer"
-      :detected-language-label="detectedLanguageName"
-      :show-detected-language="!!detectedLanguageName"
-      :target-language-label="targetLanguageName"
-      :show-target-language="!!targetLanguageName"
       :show-retry="hasTranslatedResult || (hasError && translationCanRetry)"
       :retry-disabled="isTranslating || !selectedText"
       :retry-title="t('action_retry')"
@@ -271,6 +276,10 @@ const {
   showOriginal,
   detectedLanguageName,
   targetLanguageName,
+  requestedSourceLanguage,
+  requestedTargetLanguage,
+  selectionSessionId,
+  effectiveSourceLanguage,
   translationError,
   translationCanRetry,
   isTranslating,
@@ -298,6 +307,7 @@ const {
   handleHostPointerUp,
   handleHostPointerCancel,
   handleProviderChange,
+  handleLanguagePairSubmit,
   handlePinToggle,
   handleDockResize,
   startDrag

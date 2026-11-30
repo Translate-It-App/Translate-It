@@ -60,6 +60,69 @@
     overflow: visible !important;
   }
 
+  .ti-window-language-pair-wrap {
+    position: relative;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .ti-window-language-pair {
+    border: 0;
+    border-radius: 10px;
+    padding: 3px 7px;
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    color: inherit;
+    direction: ltr;
+    unicode-bidi: isolate;
+    background: rgb(127 127 127 / 16%);
+  }
+
+  .ti-window-language-popover {
+    position: absolute;
+    z-index: 3000;
+    top: calc(100% + 7px);
+    inset-inline-end: 0;
+    width: min(290px, calc(100vw - 24px));
+    padding: 12px;
+    border-radius: 9px;
+    background: #fff;
+    color: #202124;
+    box-shadow: 0 4px 18px rgb(0 0 0 / 20%);
+    display: grid;
+    gap: 10px;
+    direction: inherit;
+
+    .ti-language-control-group {
+      flex-direction: column;
+    }
+
+    .ti-language-control-label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .ti-swap-button {
+      display: none;
+    }
+
+  }
+
+  &[class~="dark"] .ti-window-language-popover {
+    background: #292a2d;
+    color: #f1f3f4;
+  }
+
+  .ti-window-language-translate {
+    border: 0;
+    border-radius: 5px;
+    padding: 7px 10px;
+    cursor: pointer;
+  }
+
   .ti-target-language-label,
   .ti-detected-language-label {
     font-size: 10px !important;

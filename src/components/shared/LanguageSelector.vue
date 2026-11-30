@@ -20,8 +20,14 @@
               showDefaultActions,
           }"
         >
+          <label
+            v-if="showLabels"
+            class="ti-language-control-label"
+            :for="sourceSelectId"
+          >{{ t("source_language_label") || "Source Language" }}</label>
           <div class="ti-language-control-shell">
             <select
+              :id="sourceSelectId"
               v-model="sourceLanguage"
               class="ti-language-select"
               :title="sourceTitle"
@@ -85,15 +91,20 @@
       </template>
 
       <!-- Target Language Dropdown -->
-      <div
+        <div
         class="ti-language-control-group ti-language-control-group--target"
         :class="{
           'ti-language-control-group--with-default-action': showDefaultActions,
         }"
-      >
-        <div class="ti-language-control-shell">
-          <select
-            :id="targetSelectId || undefined"
+        >
+          <label
+            v-if="showLabels"
+            class="ti-language-control-label"
+            :for="resolvedTargetSelectId"
+          >{{ t("target_language_label") || "Target Language" }}</label>
+          <div class="ti-language-control-shell">
+            <select
+              :id="resolvedTargetSelectId"
             v-model="targetLanguage"
             class="ti-language-select"
             :title="targetTitle"
@@ -161,7 +172,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, useId, watch } from "vue";
 import { useLanguages } from "@/composables/shared/useLanguages.js";
 import { useErrorHandler } from "@/composables/shared/useErrorHandler.js";
 import { useUnifiedI18n } from "@/composables/shared/useUnifiedI18n.js";
@@ -289,6 +300,10 @@ const props = defineProps({
     type: String,
     default: "",
   },
+  showLabels: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 // Emits
@@ -320,6 +335,9 @@ const sourceLanguage = computed({
   get: () => props.sourceLanguage,
   set: (value) => emit("update:sourceLanguage", value),
 });
+const controlId = useId();
+const sourceSelectId = props.showLabels ? `${controlId}-source` : undefined;
+const resolvedTargetSelectId = computed(() => props.targetSelectId || (props.showLabels ? `${controlId}-target` : undefined));
 
 const targetLanguage = computed({
   get: () => props.targetLanguage,

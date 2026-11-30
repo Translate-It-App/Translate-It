@@ -85,8 +85,8 @@ export class TranslationHandler {
       // Prepare payload
       const payload = {
         text: selectedText,
-        from: AUTO_DETECT_VALUE,
-        to: settings.TARGET_LANGUAGE || 'fa',
+        from: translationOptions.sourceLanguage ?? AUTO_DETECT_VALUE,
+        to: translationOptions.targetLanguage ?? settings.TARGET_LANGUAGE ?? 'fa',
         provider: finalProvider,
         isExplicitProvider: isExplicitProvider,
         messageId: messageId,
@@ -156,6 +156,7 @@ export class TranslationHandler {
               translatedText: finalText,
               sourceLanguage: data.sourceLanguage || data.detectedSourceLanguage,
               requestedSourceLanguage: payload.from,
+              requestedTargetLanguage: payload.to,
               providerDetectedSourceLanguage: data.providerDetectedSourceLanguage,
               targetLanguage: data.targetLanguage,
               provider: data.provider,
@@ -223,7 +224,7 @@ export class TranslationHandler {
             targetLanguage: payload.to,
             mode: payload.mode,
             contextMetadata: payload.contextMetadata,
-            options: payload.options
+            options: { ...payload.options, explicitWindowTarget: translationOptions.explicitWindowTarget === true },
           }
         });
 
@@ -252,6 +253,7 @@ export class TranslationHandler {
             translatedText: response.translatedText,
             sourceLanguage: response.sourceLanguage || response.detectedSourceLanguage || payload.from,
             requestedSourceLanguage: payload.from,
+            requestedTargetLanguage: payload.to,
             providerDetectedSourceLanguage: response.providerDetectedSourceLanguage,
             targetLanguage: response.targetLanguage || payload.to,
             provider: response.provider || payload.provider,
