@@ -155,6 +155,8 @@ export class TranslationHandler {
             resolve({
               translatedText: finalText,
               sourceLanguage: data.sourceLanguage || data.detectedSourceLanguage,
+              requestedSourceLanguage: payload.from,
+              providerDetectedSourceLanguage: data.providerDetectedSourceLanguage,
               targetLanguage: data.targetLanguage,
               provider: data.provider,
               mode: data.mode,
@@ -249,6 +251,8 @@ export class TranslationHandler {
           return {
             translatedText: response.translatedText,
             sourceLanguage: response.sourceLanguage || response.detectedSourceLanguage || payload.from,
+            requestedSourceLanguage: payload.from,
+            providerDetectedSourceLanguage: response.providerDetectedSourceLanguage,
             targetLanguage: response.targetLanguage || payload.to,
             provider: response.provider || payload.provider,
             mode: response.mode || payload.mode
@@ -331,6 +335,7 @@ export class TranslationHandler {
       request.resolve({
         translatedText: message.data.translatedText,
         sourceLanguage: message.data.sourceLanguage || message.data.detectedSourceLanguage,
+        providerDetectedSourceLanguage: message.data.providerDetectedSourceLanguage,
         targetLanguage: message.data.targetLanguage,
         provider: message.data.provider,
         mode: message.data.mode

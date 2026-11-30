@@ -291,6 +291,8 @@ export class EventCoordinator {
       isLoading: true,
       isError: false,
       initialTranslatedText: "",
+      detectedSourceLanguage: null,
+      providerDetectedSourceLanguage: null,
     });
 
     try {
@@ -306,7 +308,9 @@ export class EventCoordinator {
         isError: false,
         initialTranslatedText: translationResult.translatedText,
         sourceLanguage: translationResult.sourceLanguage || "auto",
-        detectedSourceLanguage: translationResult.sourceLanguage,
+        requestedSourceLanguage: translationResult.requestedSourceLanguage || "auto",
+        detectedSourceLanguage: translationResult.providerDetectedSourceLanguage || translationResult.sourceLanguage,
+        providerDetectedSourceLanguage: translationResult.providerDetectedSourceLanguage || null,
         targetLanguage: translationResult.targetLanguage,
         mode: translationResult.mode,
         provider: translationResult.provider,
@@ -355,6 +359,8 @@ export class EventCoordinator {
       isError: false,
       initialTranslatedText: "",
       provider: newProvider,
+      detectedSourceLanguage: null,
+      providerDetectedSourceLanguage: null,
     });
 
     try {
@@ -371,7 +377,9 @@ export class EventCoordinator {
         isError: false,
         initialTranslatedText: translationResult.translatedText,
         sourceLanguage: translationResult.sourceLanguage || "auto",
-        detectedSourceLanguage: translationResult.sourceLanguage,
+        requestedSourceLanguage: translationResult.requestedSourceLanguage || "auto",
+        detectedSourceLanguage: translationResult.providerDetectedSourceLanguage || translationResult.sourceLanguage,
+        providerDetectedSourceLanguage: translationResult.providerDetectedSourceLanguage || null,
         targetLanguage: translationResult.targetLanguage,
         mode: translationResult.mode,
         provider: translationResult.provider,
@@ -414,6 +422,8 @@ export class EventCoordinator {
     this.state.setOriginalText(text);
     WindowsManagerEvents.updateWindow(windowId, {
       isLoading: true, isError: false, initialTranslatedText: '', selectedText: text,
+      detectedSourceLanguage: null,
+      providerDetectedSourceLanguage: null,
     });
     try {
       const result = await this.facade._startTranslationProcess(text, windowId);
@@ -422,7 +432,9 @@ export class EventCoordinator {
         isLoading: false, isStreaming: false, isError: false,
         initialTranslatedText: result.translatedText,
         sourceLanguage: result.sourceLanguage || 'auto',
-        detectedSourceLanguage: result.sourceLanguage,
+        requestedSourceLanguage: result.requestedSourceLanguage || "auto",
+        detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage,
+        providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
         targetLanguage: result.targetLanguage,
         provider: result.provider,
         mode: result.mode,
@@ -646,7 +658,9 @@ export class EventCoordinator {
               isLoading: false,
               initialTranslatedText: result.translatedText,
               sourceLanguage: result.sourceLanguage || "auto",
-              detectedSourceLanguage: result.sourceLanguage,
+              requestedSourceLanguage: result.requestedSourceLanguage || "auto",
+              detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage,
+              providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
               targetLanguage: result.targetLanguage,
               provider: result.provider,
               ...this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]),

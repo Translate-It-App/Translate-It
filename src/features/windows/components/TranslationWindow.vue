@@ -206,7 +206,7 @@ import { useMobileStore } from '@/store/modules/mobile.js';
 import { useSettingsStore } from '@/features/settings/stores/settings.js';
 import { TranslationMode } from '@/shared/config/config.js';
 import { SimpleMarkdown, ExtractionStrategy } from '@/shared/utils/text/markdown.js';
-import { getLanguageNameFromCode } from '@/shared/config/languageConstants.js';
+import { getCanonicalCode, getLanguageNameFromCode, LANGUAGE_CODE_TO_NAME_MAP } from '@/shared/config/languageConstants.js';
 import { LanguageDetectionService } from '@/shared/services/LanguageDetectionService.js';
 import { isLTRStrongCharacter, isRTLStrongCharacter, shouldApplyRtl } from '@/shared/utils/text/textAnalysis.js';
 import { getProviderById } from '@/core/provider-registry.js';
@@ -234,6 +234,7 @@ const props = defineProps({
   initialSize: { type: String, default: 'normal' }, 
   targetLanguage: { type: String, default: 'auto' }, 
   sourceLanguage: { type: String, default: 'auto' },
+  requestedSourceLanguage: { type: String, default: 'auto' },
   historyIndex: { type: Number, default: -1 },
   historyLength: { type: Number, default: 0 },
   historyProvider: { type: String, default: '' },
@@ -417,10 +418,29 @@ const isDictionary = computed(() => {
 });
 
 const detectedLanguageName = computed(() => {
-  const code = props.detectedSourceLanguage;
-  if (!code || code === 'auto') return '';
-  const name = getLanguageNameFromCode(code);
-  return name ? name.charAt(0).toUpperCase() + name.slice(1) : '';
+  // Explicit source selections may be provider-specific variants absent from
+  // the detection catalog; only provider-reported detection needs that filter.
+  const hasExplicitSource = props.requestedSourceLanguage && props.requestedSourceLanguage !== 'auto';
+  const candidates = hasExplicitSource
+    ? [props.requestedSourceLanguage]
+    : [props.detectedSourceLanguage, props.sourceLanguage];
+  let displayCode = null;
+  for (const code of candidates) {
+    if (typeof code !== 'string' || !code || code === 'auto') continue;
+    const canonicalCode = getCanonicalCode(code.toLowerCase().trim());
+    const candidate = hasExplicitSource && !Object.prototype.hasOwnProperty.call(LANGUAGE_CODE_TO_NAME_MAP, canonicalCode)
+      ? canonicalCode.split(/[-_]/)[0]
+      : canonicalCode;
+    if (Object.prototype.hasOwnProperty.call(LANGUAGE_CODE_TO_NAME_MAP, candidate)) {
+      displayCode = candidate;
+      break;
+    }
+  }
+  if (!displayCode) {
+    return t('auto_detect', 'Auto-Detect');
+  }
+  const name = getLanguageNameFromCode(displayCode);
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : t('auto_detect', 'Auto-Detect');
 });
 
 // Watch for prop changes to sync internal state

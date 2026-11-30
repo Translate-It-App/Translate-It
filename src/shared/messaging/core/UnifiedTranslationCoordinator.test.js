@@ -143,6 +143,44 @@ describe('UnifiedTranslationCoordinator', () => {
       expect(result).toEqual({ ...streamingResult, conversationAcceptance: true });
     });
 
+    it('prefers complete translatedText from the initial response after stream completion', async () => {
+      const message = {
+        action: MessageActions.TRANSLATE,
+        messageId: 'stream-complete-text',
+        context: 'select-element',
+        data: { text: 'a'.repeat(300), mode: 'select-element' },
+      };
+      sendRegularMessage.mockResolvedValue({
+        success: true,
+        streaming: true,
+        translatedText: 'complete translation',
+        sourceLanguage: 'en',
+        targetLanguage: 'fa',
+      });
+      streamingTimeoutManager.registerStreamingOperation.mockResolvedValue({
+        success: true,
+        type: 'stream_end',
+        sourceLanguage: 'en',
+        targetLanguage: 'fa',
+        data: {
+          success: true,
+          sourceLanguage: 'en',
+          targetLanguage: 'fa',
+          providerDetectedSourceLanguage: 'fr',
+        },
+      });
+
+      const result = await coordinator.coordinateTranslation(message);
+
+      expect(result).toMatchObject({
+        translatedText: 'complete translation',
+        sourceLanguage: 'en',
+        targetLanguage: 'fa',
+        type: 'stream_end',
+        data: { providerDetectedSourceLanguage: 'fr' },
+      });
+    });
+
     it('should fallback to regular translation if streaming is not initiated', async () => {
       const longText = 'a'.repeat(300);
       const message = { 

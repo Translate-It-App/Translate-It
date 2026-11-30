@@ -698,6 +698,9 @@
   "tts_fallback_desc": {
     "message": "選択したエンジンが言語をサポートしていない場合、自動的に代替エンジンまたは類似の言語に切り替えます。"
   },
+  "auto_detect": {
+    "message": "自動検出"
+  },
   "tts_autodetect_label": {
     "message": "スマート言語検出"
   },

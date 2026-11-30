@@ -1197,6 +1197,7 @@ describe("EventCoordinator iframe window creation error boundary", () => {
   it("does not display a stale cross-frame translation result", async () => {
     facade._startTranslationProcess.mockResolvedValue({
       _requestId: 1, translatedText: "stale", provider: "provider",
+      providerDetectedSourceLanguage: "fr",
     });
     facade._isCurrentTranslation = vi.fn(() => false);
 
@@ -1308,7 +1309,10 @@ describe("EventCoordinator retry error boundary", () => {
     expect(mockUpdateWindow).toHaveBeenCalledTimes(1);
     expect(mockUpdateWindow.mock.calls[0]).toEqual([
       "window-1",
-      { isLoading: true, isError: false, initialTranslatedText: "" },
+      {
+        isLoading: true, isError: false, initialTranslatedText: "",
+        detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
+      },
     ]);
     expect(mockShowWindow).not.toHaveBeenCalled();
   });
@@ -1317,6 +1321,7 @@ describe("EventCoordinator retry error boundary", () => {
     facade._startTranslationProcess.mockResolvedValue({
       translatedText: "translated text",
       sourceLanguage: "en",
+      providerDetectedSourceLanguage: "fr",
       targetLanguage: "it",
       mode: "selection",
       provider: "fallback-provider",
@@ -1333,6 +1338,8 @@ describe("EventCoordinator retry error boundary", () => {
         isStreaming: false,
         isError: false,
         initialTranslatedText: "translated text",
+        detectedSourceLanguage: "fr",
+        providerDetectedSourceLanguage: "fr",
         targetLanguage: "it",
         mode: "selection",
         provider: "fallback-provider",
@@ -1467,6 +1474,8 @@ describe("EventCoordinator provider-change error boundary", () => {
     facade._startTranslationProcess.mockResolvedValue({
       translatedText: "translated with new provider",
       sourceLanguage: "en",
+      detectedSourceLanguage: "fr",
+      providerDetectedSourceLanguage: "fr",
       targetLanguage: "fa",
       provider: "new-provider",
     });
@@ -1485,6 +1494,8 @@ describe("EventCoordinator provider-change error boundary", () => {
         isStreaming: false,
         isError: false,
         initialTranslatedText: "translated with new provider",
+        detectedSourceLanguage: "fr",
+        providerDetectedSourceLanguage: "fr",
         provider: "new-provider",
       }),
     ]);

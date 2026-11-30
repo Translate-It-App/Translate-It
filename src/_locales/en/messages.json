@@ -698,6 +698,9 @@
   "tts_fallback_desc": {
     "message": "Automatically switch to an alternative engine or similar language if the primary selection is unsupported."
   },
+  "auto_detect": {
+    "message": "Auto-Detect"
+  },
   "tts_autodetect_label": {
     "message": "Smart Language Detection"
   },

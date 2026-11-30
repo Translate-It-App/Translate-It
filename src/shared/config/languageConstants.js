@@ -364,6 +364,8 @@ const CANONICAL_CODE_MAP = {
   'zhtw': 'zh-tw',     // zh-TW normalized
   'zhans': 'zh-cn',    // zh-Hans normalized
   'zhant': 'zh-tw',    // zh-Hant normalized
+  'zhhans': 'zh-cn',
+  'zhhant': 'zh-tw',
   'zhhanscn': 'zh-cn',
   'zhhanssg': 'zh-cn',
   'zhhanttw': 'zh-tw',

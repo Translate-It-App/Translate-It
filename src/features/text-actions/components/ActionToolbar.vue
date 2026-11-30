@@ -230,7 +230,7 @@ const showLanguageLabel = computed(() => {
 
   // Input mode: Show detected language
   if (props.mode === 'input') {
-    return props.detectedLanguage && props.detectedLanguage !== 'auto';
+    return Boolean(props.detectedLanguage);
   }
   
   // Output mode & Sidepanel: Show target language
@@ -243,7 +243,8 @@ const showLanguageLabel = computed(() => {
 
 const languageLabelText = computed(() => {
   const code = (props.mode === 'input') ? props.detectedLanguage : props.language;
-  if (!code || code === 'auto') return '';
+  if (!code) return '';
+  if (code === 'auto') return t('auto_detect');
   
   const name = getLanguageNameFromCode(code);
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : '';

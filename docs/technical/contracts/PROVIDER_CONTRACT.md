@@ -280,6 +280,8 @@ Consumers may assume:
 - structured recovery already resolved where applicable;
 - final accepted provider results after any recovery/merge, not the rejected primary candidate.
 
+Successful AUTO translation results may also carry optional `providerDetectedSourceLanguage` presentation metadata. It is emitted only when primary provider detections agree on a catalog-valid language code. Consumers display it only for AUTO requests; it never changes `sourceLanguage`, `targetLanguage`, bilingual swapping, or TTS behavior. Missing, conflicting, or unsupported metadata is omitted, leaving the feature's effective-language/Auto-label fallback in control.
+
 Consumers must **not** independently:
 - retry the **provider** (that is `QueueManager`'s scope) — a consumer must not loop a provider on its own;
 - infer local `TEXT_TOO_LONG` from an HTTP 413 (provider-side);

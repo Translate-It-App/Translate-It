@@ -11,7 +11,7 @@
         lastTranslation?.sourceLanguage || detectedSourceLanguage || language
       "
       :detected-language="
-        lastTranslation?.sourceLanguage || detectedSourceLanguage
+        displaySourceLanguage || lastTranslation?.sourceLanguage || detectedSourceLanguage
       "
       mode="input"
       :show-copy="true"
@@ -106,6 +106,10 @@ const props = defineProps({
   },
   // Language for TTS (inherited from translation)
   detectedSourceLanguage: {
+    type: String,
+    default: undefined,
+  },
+  displaySourceLanguage: {
     type: String,
     default: undefined,
   },

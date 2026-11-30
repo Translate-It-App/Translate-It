@@ -10,6 +10,7 @@
       :placeholder="t('popup_source_text_placeholder') || 'اینجا بنویسید'"
       :language="actualSourceLanguage"
       :detected-source-language="actualSourceLanguage"
+      :display-source-language="displaySourceLanguage"
       :last-translation="lastTranslation"
       :rows="2"
       :tabindex="1"
@@ -117,6 +118,7 @@ const {
   canRetry,
   canOpenSettings,
   actualSourceLanguage,
+  displaySourceLanguage,
   actualTargetLanguage,
   lastTranslation,
   triggerTranslation,

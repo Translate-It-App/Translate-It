@@ -41,6 +41,7 @@
         :initial-size="window.initialSize"
         :target-language="window.targetLanguage || 'auto'"
         :source-language="window.sourceLanguage || 'auto'"
+        :requested-source-language="window.requestedSourceLanguage || 'auto'"
         :detected-source-language="window.detectedSourceLanguage"
         :provider="window.provider"
         :translation-mode="window.mode"

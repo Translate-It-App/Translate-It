@@ -100,6 +100,7 @@ Modes: text-selection window (`SelectionWindow`), `Selection`/`Selection_Window`
 - **Source-equal translation remains valid.** It is non-destructive and stored as normal content.
 - **Original source is editable in the window.** Enter confirms a changed, nonblank source; Shift+Enter inserts a newline, Escape restores the current source, and Enter during IME composition does not submit. The page source remains untouched.
 - **Successful snapshots can be navigated within the window.** The window keeps its successful source/result and provider/language context in memory; previous/next restores that snapshot without a translation request or changing a global preference. Repeating the current snapshot is deduplicated, while a successful translation after navigating backward starts a new branch and discards the forward branch. Failed translations are not added; Retry uses the currently edited source.
+- **Source-language label is display-only.** An explicit source shows the selected language. AUTO shows a valid unanimous provider-reported language when available, otherwise the effective source when known, and otherwise the localized Auto label. The label does not change the effective source/target pair or TTS language and is stored with each successful history snapshot.
 - **Request lifetime remains window-scoped.** A confirmed source change, newer request, or history navigation makes prior work stale; cancellation or closing the window prevents late results from updating it. Pinned and docked windows reuse the same window state and history.
 
 ---
@@ -163,6 +164,7 @@ Modes: `Popup Translation` (direct result in the popup UI).
 - **Same-language display caveat:** when source and target languages are equal, the popup app may display the original text as the result. This is a deliberate display behavior, not a source fallback on failure; it is never used to mask a failed translation.
 - **Spinner always settles** on success, error, no-valid-response, timeout, or cancel.
 - **Copy / TTS controls are enabled only for valid result content.** The display toolbar renders only when content is non-empty (not loading).
+- **Source-language label is display-only.** An explicit source shows the selected language. AUTO shows a valid unanimous provider-reported language when available, otherwise the effective source when known, and otherwise the localized Auto label. It never changes the selected source, effective language pair, bilingual swapping, or TTS language; restored results retain the label metadata.
 - **Cancellation and timeout remain distinct.** Cancel is a silent reset with no error state; timeout is a typed `TRANSLATION_TIMEOUT` error state.
 - **Direct result does not mutate page content.** `UnifiedResultDispatcher` routes `Popup_Translate` results directly back to the popup; it does not dispatch Popup mode to the tab. (History persistence writes to storage, not the DOM.)
 
@@ -174,6 +176,7 @@ Modes: `Sidepanel Translation`, `Popup Translation`-equivalent direct result in 
 
 - **Same direct-translation result contract as Popup.** It reuses the same unified composable/store and direct-mode principle: source remains, result area shows only accepted output, no source fallback on failure.
 - **Persistent view lifecycle.** Local refs and store keep the current translation across panel usage.
+- **Source-language label is display-only.** It follows Popup's explicit/AUTO fallback order and does not change the selected source, effective language pair, bilingual swapping, or TTS language. Restored successful results retain the label metadata.
 - **Stale request protection.** A `pendingRequests` set filters out late/unknown results; the awaited response or a matching id is the only accepted terminal.
 - **Result/history state after error:** source kept in the textarea, result cleared to error state; no history write is recorded (history records only success).
 - **Page source remains unchanged.** Sidepanel results return directly to the app and are never dispatched to the tab DOM.

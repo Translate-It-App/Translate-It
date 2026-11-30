@@ -3,6 +3,7 @@ import { TranslationHandler } from './TranslationHandler.js';
 import { settingsManager } from '@/shared/managers/SettingsManager.js';
 import { registerTranslation, sendUnifiedTranslation } from '@/shared/messaging/core/ContentScriptIntegration.js';
 import { pageEventBus, WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
+import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 
 // Mock ALL dependencies
 vi.mock('@/shared/logging/logger.js', () => ({
@@ -130,12 +131,13 @@ describe('TranslationHandler', () => {
   });
 
   it('should handle direct translation result from sendUnifiedTranslation', async () => {
-    const mockResult = { success: true, translatedText: 'سلام', sourceLanguage: 'en', targetLanguage: 'fa', streaming: false };
+    const mockResult = { success: true, translatedText: 'سلام', sourceLanguage: 'en', providerDetectedSourceLanguage: 'fr', targetLanguage: 'fa', streaming: false };
     sendUnifiedTranslation.mockResolvedValue(mockResult);
 
     const result = await handler.performTranslation('hello');
 
     expect(result.translatedText).toBe('سلام');
+    expect(result.providerDetectedSourceLanguage).toBe('fr');
     expect(sendUnifiedTranslation).toHaveBeenCalled();
   });
 
@@ -172,7 +174,7 @@ describe('TranslationHandler', () => {
       
       // Simulate streaming end
       setTimeout(() => {
-        callbacks.onStreamEnd({ success: true, sourceLanguage: 'en', targetLanguage: 'fa' });
+        callbacks.onStreamEnd({ success: true, sourceLanguage: 'en', providerDetectedSourceLanguage: 'fr', targetLanguage: 'fa' });
       }, 20);
     });
 
@@ -184,6 +186,7 @@ describe('TranslationHandler', () => {
     const result = await translationPromise;
 
     expect(result.translatedText).toBe('سلام');
+    expect(result.providerDetectedSourceLanguage).toBe('fr');
     expect(state.clearInitialLoadingWindow).toHaveBeenCalledWith('win-123');
     expect(pageEventBus.emit).toHaveBeenCalledWith(WINDOWS_MANAGER_EVENTS.UPDATE_WINDOW, expect.objectContaining({
       id: 'win-123',
@@ -259,6 +262,33 @@ describe('TranslationHandler', () => {
     handler.handleTranslationResult(message);
     
     await expect(promise).rejects.toThrow('API Error');
+  });
+
+  it('preserves provider-detected source language from a successful result update message', () => {
+    const request = {
+      reject: vi.fn(),
+      resolve: vi.fn(),
+      timeout: setTimeout(() => {}, 1000),
+      startTime: Date.now()
+    };
+    handler.activeRequests.set('detected-source-result', request);
+
+    expect(handler.handleTranslationResult({
+      action: MessageActions.TRANSLATION_RESULT_UPDATE,
+      messageId: 'detected-source-result',
+      data: {
+        translatedText: 'translated',
+        sourceLanguage: 'en',
+        providerDetectedSourceLanguage: 'fr',
+        targetLanguage: 'es'
+      }
+    })).toBe(true);
+
+    expect(request.resolve).toHaveBeenCalledWith(expect.objectContaining({
+      translatedText: 'translated',
+      providerDetectedSourceLanguage: 'fr'
+    }));
+    expect(handler.activeRequests.has('detected-source-result')).toBe(false);
   });
 
   it('reconstructs direct result DTO errors with canonical identity', () => {
