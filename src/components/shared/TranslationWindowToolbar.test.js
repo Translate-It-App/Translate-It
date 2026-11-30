@@ -171,6 +171,12 @@ describe('TranslationWindowToolbar.vue', () => {
     });
     const trigger = wrapper.get('[data-testid="translation-window-language-pair"]')
     expect(trigger.attributes('dir')).toBe('ltr')
+    const arrow = trigger.get('.ti-language-pair-arrow')
+    expect(arrow.classes()).toContain('mask-icon')
+    expect(arrow.attributes('aria-hidden')).toBe('true')
+    expect(arrow.element.style.width).toBe('8px')
+    expect(arrow.element.style.height).toBe('8px')
+    expect(trigger.text()).not.toContain('⌄')
     await trigger.trigger('click')
     const dialog = wrapper.get('[role="dialog"]')
     expect(dialog.attributes('aria-label')).toBe('Source Language / Target Language')

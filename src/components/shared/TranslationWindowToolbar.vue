@@ -135,10 +135,11 @@
           {{ sourceCodeLabel }}
           <span aria-hidden="true">→</span>
           {{ targetCodeLabel }}
-          <span
-            class="ti-language-pair-chevron"
-            aria-hidden="true"
-          >⌄</span>
+          <MaskIcon
+            class="ti-language-pair-arrow"
+            :src="dropdownArrowIcon"
+            :size="8"
+          />
         </button>
         <div
           v-if="languagePopoverOpen"
@@ -224,6 +225,8 @@ import "./TranslationWindowToolbar.scss";
 import ProviderSelector from "@/components/shared/ProviderSelector.vue";
 import TTSButton from "@/components/shared/TTSButton.vue";
 import LanguageSelector from "@/components/shared/LanguageSelector.vue";
+import MaskIcon from "@/components/shared/MaskIcon.vue";
+import dropdownArrowIcon from "@/icons/ui/dropdown-arrow.svg?url";
 import { getCanonicalCode, getLanguageNameFromCode } from "@/shared/config/languageConstants.js";
 import { findProviderById } from "@/features/translation/providers/ProviderManifest.js";
 import { useUnifiedI18n } from "@/composables/shared/useUnifiedI18n.js";
