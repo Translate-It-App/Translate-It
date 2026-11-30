@@ -195,6 +195,11 @@ export class UnifiedTranslationCoordinator {
             || streamingResult.conversationAcceptance === true
             || streamingResult.data?.conversationAcceptance === true;
           const finalResult = { ...streamingResult };
+          if (streamingResult.success === true
+            && typeof initialResponse.translatedText === 'string'
+            && initialResponse.translatedText.length > 0) {
+            finalResult.translatedText = initialResponse.translatedText;
+          }
           delete finalResult.conversationAcceptance;
           if (hasConversationAcceptance) finalResult.conversationAcceptance = true;
           return finalResult;

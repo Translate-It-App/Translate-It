@@ -275,6 +275,7 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     } else {
       translatedText.value = '';
       lastTranslation.value = null;
+      actualSourceLanguage.value = sourceLanguage.value;
     }
 
     sessionReady = true;
@@ -632,12 +633,21 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
       }
 
       if (response && (response.result || response.data || response.translatedText !== undefined)) {
-        let resultData = response.result || response.data || response;
+        let resultData = response.result || (response.data ? { ...response.data, ...response } : response);
         logger.debug(`[${context}] Processing direct response - resultData:`, resultData);
 
-        if (resultData.success === false && (resultData.error || resultData.errorDetails)) {
+        const missingStreamTranslation = response.type === 'stream_end'
+          && resultData.success === true
+          && !(typeof resultData.translatedText === 'string' && resultData.translatedText.length > 0);
+
+        if (missingStreamTranslation) {
+          handleTranslationError('Unexpected response format', messageId);
+        } else if (resultData.success === false && (resultData.error || resultData.errorDetails)) {
           handleTranslationError(resolveFailureError(resultData), messageId);
-        } else if (resultData.success === true && resultData.translatedText !== undefined) {
+        } else if (resultData.success === true
+          && resultData.translatedText !== undefined
+          && (response.type !== 'stream_end'
+            || (typeof resultData.translatedText === 'string' && resultData.translatedText.length > 0))) {
           if (context === 'sidepanel') {
             pendingRequests.value.delete(messageId);
             await ensureMinimumLoadingDuration(messageId, requestSource, ownsRequest);
@@ -670,7 +680,7 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
         }
         requestMetadata.delete(messageId);
         logger.debug(`[${context}] Direct response processed successfully`);
-        return true;
+        return !missingStreamTranslation;
       } else if (response && response.success === false && (response.error || response.errorDetails)) {
         handleTranslationError(resolveFailureError(response), messageId);
         if (ownsRequest()) {

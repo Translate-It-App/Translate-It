@@ -920,6 +920,137 @@ describe("useUnifiedTranslation", () => {
     expect(composable.sourceText.value).toBe('Sidepanel draft');
     expect(composable.sourceLanguage.value).toBe('de');
     expect(composable.targetLanguage.value).toBe('fr');
+    expect(composable.actualSourceLanguage.value).toBe('de');
+  });
+
+  it('keeps the effective source language when restoring a completed sidepanel translation', async () => {
+    sessionMocks.load.mockResolvedValue({
+      draftSource: 'Completed draft',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fr',
+      revision: 4,
+      completedTranslation: {
+        source: 'Completed draft',
+        displayTranslatedText: 'Bonjour',
+        translationTarget: 'Bonjour',
+        sourceLanguage: 'en',
+        targetLanguage: 'fr',
+        actualSourceLanguage: 'en',
+        actualTargetLanguage: 'fr',
+        timestamp: 5,
+      },
+    });
+    const [composable] = withSetup(() => useUnifiedTranslation('sidepanel'));
+
+    await composable.initializeSessionState();
+
+    expect(composable.sourceLanguage.value).toBe('auto');
+    expect(composable.actualSourceLanguage.value).toBe('en');
+  });
+
+  it('prefers the complete response text when stream batches are missing', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    await composable.initializeSessionState();
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    let resolveResponse;
+    sendMessage.mockReturnValue(new Promise(resolve => { resolveResponse = resolve; }));
+    composable.sourceText.value = 'streamed source';
+    const request = composable.triggerTranslation();
+    await vi.waitFor(() => expect(contentIntegrationMocks.registerTranslation).toHaveBeenCalledOnce());
+    const callbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+    callbacks.onStreamUpdate({ data: 'partial', batchIndex: 0 });
+    callbacks.onStreamEnd({
+      success: true,
+      sourceLanguage: 'en',
+      targetLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fr',
+    });
+    resolveResponse({
+      success: true,
+      type: 'stream_end',
+      updateCount: 2,
+      translatedText: 'الترجمة الكاملة',
+      sourceLanguage: 'en',
+      targetLanguage: 'fa',
+      data: {
+        success: true,
+        sourceLanguage: 'en',
+        targetLanguage: 'fa',
+        providerDetectedSourceLanguage: 'fr',
+      },
+    });
+
+    await request;
+
+    expect(composable.translatedText.value).toBe('الترجمة الكاملة');
+    expect(composable.actualSourceLanguage.value).toBe('en');
+    expect(composable.actualTargetLanguage.value).toBe('fa');
+    expect(composable.providerDetectedSourceLanguage.value).toBe('fr');
+    expect(sessionMocks.save).toHaveBeenLastCalledWith('popup', expect.objectContaining({
+      completedTranslation: expect.objectContaining({
+        displayTranslatedText: 'الترجمة الكاملة',
+        sourceLanguage: 'en',
+        targetLanguage: 'fa',
+        actualSourceLanguage: 'en',
+        actualTargetLanguage: 'fa',
+        providerDetectedSourceLanguage: 'fr',
+      }),
+    }));
+  });
+
+  it('fails through the translation error path when the final stream batch is missing', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    await composable.initializeSessionState();
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    let resolveResponse;
+    sendMessage.mockReturnValue(new Promise(resolve => { resolveResponse = resolve; }));
+    composable.sourceText.value = 'incomplete stream';
+    const request = composable.triggerTranslation();
+    await vi.waitFor(() => expect(contentIntegrationMocks.registerTranslation).toHaveBeenCalledOnce());
+    const callbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+    callbacks.onStreamUpdate({ data: 'partial', batchIndex: 0 });
+    callbacks.onStreamEnd({ success: true });
+    resolveResponse({
+      success: true,
+      type: 'stream_end',
+      updateCount: 2,
+      data: { success: true },
+    });
+
+    await expect(request).resolves.toBe(false);
+
+    expect(composable.lastTranslation.value).toBeNull();
+    expect(mockErrorManager.handleError).toHaveBeenCalledWith('Unexpected response format');
+    expect(sessionMocks.save).toHaveBeenLastCalledWith('popup', expect.objectContaining({
+      completedTranslation: null,
+    }));
+  });
+
+  it('does not save an empty successful stream completion as a translation', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    await composable.initializeSessionState();
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    let resolveResponse;
+    sendMessage.mockReturnValue(new Promise(resolve => { resolveResponse = resolve; }));
+    composable.sourceText.value = 'empty stream';
+    const request = composable.triggerTranslation();
+    await vi.waitFor(() => expect(contentIntegrationMocks.registerTranslation).toHaveBeenCalledOnce());
+    const callbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+    callbacks.onStreamEnd({ success: true });
+    resolveResponse({
+      success: true,
+      type: 'stream_end',
+      updateCount: 0,
+      data: { success: true },
+    });
+
+    await expect(request).resolves.toBe(false);
+
+    expect(composable.lastTranslation.value).toBeNull();
+    expect(mockErrorManager.handleError).toHaveBeenCalledWith('Unexpected response format');
+    expect(sessionMocks.save).toHaveBeenLastCalledWith('popup', expect.objectContaining({
+      completedTranslation: null,
+    }));
   });
 
   it('restores a completed translation only when it matches saved draft source', async () => {
