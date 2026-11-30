@@ -26,7 +26,7 @@ async function runActualFinalization({ failAt = null, cleanupFailure = false, me
   const buildProfile = {
     mode: 'production', nodeEnv: 'production', browser: 'chrome',
     defines: { browser: 'chrome', isProduction: true, isDevelopment: false, nodeEnv: 'production' },
-    build: { minify: 'terser', dropConsole: true, dropDebugger: true, sourcemap: false, cssMinify: true, esbuildDrop: ['console', 'debugger'], target: 'esnext' },
+    build: { minify: 'oxc', dropConsole: true, dropDebugger: true, sourcemap: false, cssMinify: true, esbuildDrop: ['console', 'debugger'], target: 'esnext' },
   };
   const context = {
     harness,

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mergeConfig, resolveConfig } from 'vite'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import buildOutputPaths from '../shared/build-output-paths.cjs'
@@ -82,20 +83,60 @@ describe('build output paths', () => {
   })
 
   it.each([
-    ['chrome', { NODE_ENV: 'production', VITE_WATCH_MODE: undefined }],
-    ['chrome', { NODE_ENV: 'development', VITE_WATCH_MODE: undefined }],
-    ['chrome', { NODE_ENV: 'development', VITE_WATCH_MODE: 'true' }],
-    ['firefox', { NODE_ENV: 'production', VITE_WATCH_MODE: undefined }],
-    ['firefox', { NODE_ENV: 'development', VITE_WATCH_MODE: undefined }],
-    ['firefox', { NODE_ENV: 'development', VITE_WATCH_MODE: 'true' }],
-  ])('routes %s output by whether the build is minified', async (browser, env) => {
+    ['chrome', { NODE_ENV: 'production', VITE_WATCH_MODE: undefined }, 'oxc', false],
+    ['chrome', { NODE_ENV: 'development', VITE_WATCH_MODE: undefined }, false, true],
+    ['chrome', { NODE_ENV: 'development', VITE_WATCH_MODE: 'true' }, false, true],
+    ['firefox', { NODE_ENV: 'production', VITE_WATCH_MODE: undefined }, 'oxc', false],
+    ['firefox', { NODE_ENV: 'development', VITE_WATCH_MODE: undefined }, false, false],
+    ['firefox', { NODE_ENV: 'development', VITE_WATCH_MODE: 'true' }, false, false],
+  ])('routes %s output by whether the build is minified', async (browser, env, expectedMinifier, expectedSourcemap) => {
     const { config } = await loadBrowserConfig(browser, env)
-    const isMinified = config.build.minify === 'terser'
+    const isMinified = config.build.minify === 'oxc'
     const isProductionDir = config.build.outDir.startsWith('dist/') && !config.build.outDir.startsWith('dist/dev/')
 
+    expect(config.build.minify).toBe(expectedMinifier)
+    expect(config.build.sourcemap).toBe(expectedSourcemap)
     // A minified bundle must never share a directory with unminified output,
     // otherwise a development build can overwrite the release bundle.
     expect(isProductionDir).toBe(isMinified)
+  })
+
+  it.each(['chrome', 'firefox'])('uses Oxc for %s production parent and child builds', async browser => {
+    const { config, plugin } = await loadBrowserConfig(browser, { NODE_ENV: 'production', VITE_WATCH_MODE: undefined })
+
+    const parent = await resolveConfig(config, 'build', 'production', 'production')
+    const resolvedBuilds = [parent]
+    for (const childConfig of [plugin.htmlViteConfig, plugin.scriptViteConfig]) {
+      const mergedChild = mergeConfig(mergeConfig(config, childConfig), {
+        build: { rollupOptions: { input: { 'plugin-entry': '/tmp/plugin-entry.js' } } },
+      })
+      resolvedBuilds.push(await resolveConfig(mergedChild, 'build', 'production', 'production'))
+    }
+
+    for (const resolved of resolvedBuilds) {
+      expect(resolved.build.minify).toBe('oxc')
+      expect(resolved.build.rolldownOptions.output.minify).toMatchObject({
+        compress: { dropConsole: true, dropDebugger: true },
+        codegen: { legalComments: 'none' },
+      })
+      expect(resolved.build.rolldownOptions.output.minify.mangle.reserved)
+        .toEqual(expect.arrayContaining(['safeConsole', 'SafeConsole']))
+      expect(resolved.build.rollupOptions.output).toEqual(expect.objectContaining({
+        manualChunks: expect.anything(),
+        chunkFileNames: expect.anything(),
+        assetFileNames: expect.any(Function),
+      }))
+      expect(resolved.build.rollupOptions.onwarn).toEqual(expect.any(Function))
+      expect(resolved.build.rollupOptions.onLog).toEqual(expect.any(Function))
+    }
+    for (const child of resolvedBuilds.slice(1)) {
+      expect(child.build.rollupOptions.input).toMatchObject({ 'plugin-entry': '/tmp/plugin-entry.js' })
+    }
+
+    if (browser === 'chrome') {
+      expect(parent.build.rollupOptions.external).toContain('webextension-polyfill')
+      expect(parent.build.rollupOptions.treeshake).toBeTruthy()
+    }
   })
 
   it('deploys the development Firefox output in the Android runner', async () => {

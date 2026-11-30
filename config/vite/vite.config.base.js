@@ -149,6 +149,18 @@ export const createBaseConfig = (browser, options = {}) => {
           defaultHandler(level, log);
         },
         output: {
+          minify: (isProduction && !isWatchMode) ? {
+            compress: {
+              dropConsole: true,
+              dropDebugger: true
+            },
+            mangle: {
+              reserved: ['safeConsole', 'SafeConsole']
+            },
+            codegen: {
+              legalComments: 'none'
+            }
+          } : undefined,
           // Optimized chunk strategy: Let Vite handle the complex dependency graph
           // while keeping heavy third-party libs and data separate.
           manualChunks: (id) => {
@@ -240,21 +252,7 @@ export const createBaseConfig = (browser, options = {}) => {
       },
       
       target: 'esnext',
-      minify: (isProduction && !isWatchMode) ? 'terser' : false,
-      terserOptions: (isProduction && !isWatchMode) ? {
-        compress: {
-          drop_console: true,
-          drop_debugger: true,
-          pure_funcs: ['console.log', 'console.debug', 'console.info', 'console.warn', 'console.error']
-        },
-        mangle: {
-          safari10: true,
-          reserved: ['safeConsole', 'SafeConsole']
-        },
-        format: {
-          comments: false
-        }
-      } : undefined,
+      minify: (isProduction && !isWatchMode) ? 'oxc' : false,
       
       sourcemap: isDevelopment,
       chunkSizeWarningLimit: browser === 'chrome' ? 100 : 200, 

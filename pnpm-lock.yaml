@@ -357,9 +357,6 @@ importers:
       stylelint-scss:
         specifier: ^7.3.0
         version: 7.3.0(stylelint@17.16.0(supports-color@10.2.2))
-      terser:
-        specifier: ^5.51.2
-        version: 5.51.2
       vite:
         specifier: ^8.3.4
         version: 8.3.4(@types/node@25.5.0)(sass-embedded@1.105.2)(sass@1.105.2)(terser@5.51.2)(yaml@2.8.3)
@@ -6942,6 +6939,7 @@ snapshots:
     dependencies:
       '@jridgewell/gen-mapping': 0.3.13
       '@jridgewell/trace-mapping': 0.3.31
+    optional: true
 
   '@jridgewell/sourcemap-codec@1.5.5': {}
 
@@ -10590,6 +10588,7 @@ snapshots:
       acorn: 8.16.0
       commander: 2.20.3
       source-map-support: 0.5.21
+    optional: true
 
   tesseract.js-core@7.0.0: {}
 
