@@ -269,9 +269,9 @@
 }
 
 .ti-swap-button {
-  background: none !important;
+  background: var(--ti-swap-button-background, none) !important;
   border: none !important;
-  padding: 4px !important;
+  padding: var(--ti-swap-button-padding, 4px) !important;
   cursor: pointer !important;
   display: flex !important;
   align-items: center !important;
@@ -281,7 +281,10 @@
   flex-shrink: 0 !important;
 
   &:hover:not(:disabled) {
-    background-color: var(--toolbar-link-hover-bg-color, rgba(0, 0, 0, 0.05)) !important;
+    background-color: var(
+      --ti-swap-button-hover-background,
+      var(--toolbar-link-hover-bg-color, rgba(0, 0, 0, 0.05))
+    ) !important;
   }
 
   &:disabled {
@@ -290,10 +293,10 @@
   }
 
   img {
-    width: 16px !important;
-    height: 16px !important;
+    width: var(--ti-swap-button-icon-size, 16px) !important;
+    height: var(--ti-swap-button-icon-size, 16px) !important;
     opacity: var(--icon-opacity, 0.8) !important;
-    filter: var(--icon-filter, none) !important;
+    filter: var(--ti-swap-icon-filter, var(--icon-filter, none)) !important;
     transition: opacity 0.2s ease-in-out !important;
     object-fit: contain !important;
   }

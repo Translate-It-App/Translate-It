@@ -165,12 +165,37 @@ describe('LanguageSelector', () => {
     expect(wrapper.findAll('.ti-language-control-label')).toHaveLength(0)
     expect(wrapper.get('select.ti-language-select[aria-label="Source Language"]').exists()).toBe(true)
     expect(wrapper.get('select.ti-language-select[aria-label="Target Language"]').exists()).toBe(true)
-    expect(wrapper.find('.ti-floating-language-direction').attributes('aria-hidden')).toBe('true')
-    expect(wrapper.find('.ti-swap-button').exists()).toBe(false)
+    expect(wrapper.find('.ti-floating-language-direction').exists()).toBe(false)
+    expect(wrapper.find('.ti-swap-button').exists()).toBe(true)
+    expect(wrapper.findAll(
+      '.ti-language-control-group--source, .ti-swap-button, .ti-language-control-group--target',
+    ).map(control => control.element)).toEqual([
+      wrapper.get('.ti-language-control-group--source').element,
+      wrapper.get('.ti-swap-button').element,
+      wrapper.get('.ti-language-control-group--target').element,
+    ])
 
     const regular = mountSelector({ compact: true })
-    expect(regular.find('.ti-floating-language-direction').exists()).toBe(false)
     expect(regular.find('.ti-swap-button').exists()).toBe(true)
+  })
+
+  it('keeps floating-window swap keyboard-operable and updates only the draft pair', async () => {
+    const wrapper = mountSelector({
+      floatingWindow: true,
+      sourceLanguage: 'en',
+      targetLanguage: 'fa',
+      swapTitle: 'Localized swap'
+    })
+    const swap = wrapper.get('.ti-swap-button')
+    expect(swap.element.tagName).toBe('BUTTON')
+    expect(swap.attributes('type')).toBe('button')
+    expect(swap.attributes('title')).toBe('Localized swap')
+    expect(swap.attributes('tabindex')).toBeUndefined()
+    await swap.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:sourceLanguage')).toEqual([['fa']])
+    expect(wrapper.emitted('update:targetLanguage')).toEqual([['en']])
+    expect(wrapper.emitted('swap-languages')).toHaveLength(1)
   })
 
   it('shows stars when enabled', () => {

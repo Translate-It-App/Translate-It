@@ -2311,6 +2311,20 @@ describe('PdfWindowsHost', () => {
     expect(wrapper.get('[data-testid="pdf-windows-host"]').element.style.left).not.toBe(initialLeft)
   })
 
+  it('does not start dragging from empty space inside the language popover', async () => {
+    await wrapper.vm.openTranslation({
+      text: 'Popover interaction',
+      position: { x: 40, y: 60, width: 120, height: 80 }
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click')
+    const popover = wrapper.get('.ti-window-language-popover')
+    dispatchPointerEvent(popover.element, 'pointerdown', { clientX: 180, clientY: 210 })
+    await flushPromises()
+
+    expect(wrapper.vm.isDragging).toBe(false)
+  })
+
   it('keeps toolbar controls clickable at minimum docked width', async () => {
     await showSelectionIcon('Toolbar minimum width')
     await openWindowFromSelectionIcon(wrapper)

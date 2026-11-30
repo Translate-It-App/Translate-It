@@ -159,6 +159,8 @@
             :dark="theme === 'dark'"
             allow-auto
             :show-labels="false"
+            :swap-title="t('popup_swap_languages_title')"
+            :swap-alt="t('popup_swap_languages_alt_icon')"
             floating-window
             :enable-select-element-integration="false"
           />
@@ -313,7 +315,7 @@ const handleLanguagePopoverOutsideClick = (event) => {
 const removeLanguagePopoverListeners = () => {
   window.removeEventListener("resize", updateLanguagePopoverPosition);
   window.removeEventListener("scroll", updateLanguagePopoverPosition, true);
-  document.removeEventListener("click", handleLanguagePopoverOutsideClick, true);
+  document.removeEventListener("pointerdown", handleLanguagePopoverOutsideClick, true);
 };
 const closeLanguagePopover = async ({ restoreFocus = true } = {}) => {
   languagePopoverOpen.value = false;
@@ -360,7 +362,7 @@ const toggleLanguagePopover = async () => {
   updateLanguagePopoverPosition();
   window.addEventListener("resize", updateLanguagePopoverPosition);
   window.addEventListener("scroll", updateLanguagePopoverPosition, true);
-  document.addEventListener("click", handleLanguagePopoverOutsideClick, true);
+  document.addEventListener("pointerdown", handleLanguagePopoverOutsideClick, true);
   languageDialogRef.value?.querySelector("select")?.focus?.();
 };
 watch(() => [props.requestedSourceLanguage, props.requestedTargetLanguage, props.targetLanguage], ([source, requestedTarget, target]) => {

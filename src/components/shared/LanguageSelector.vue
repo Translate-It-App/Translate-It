@@ -79,7 +79,6 @@
         </div>
 
         <button
-          v-if="!floatingWindow"
           type="button"
           class="ti-swap-button ti-swap-button--mirrored"
           :title="swapTitle"
@@ -92,11 +91,6 @@
             :alt="swapAlt"
           />
         </button>
-        <span
-          v-else
-          class="ti-floating-language-direction"
-          aria-hidden="true"
-        >→</span>
       </template>
 
       <!-- Target Language Dropdown -->

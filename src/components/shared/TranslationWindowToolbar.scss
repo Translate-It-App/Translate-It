@@ -90,6 +90,8 @@
   }
 
   .ti-window-language-popover {
+    --ti-swap-icon-filter: grayscale(1) opacity(0.75);
+
     position: absolute;
     z-index: 3000;
     top: calc(100% + 4px);
@@ -104,6 +106,7 @@
     display: grid;
     gap: 4px;
     direction: inherit;
+    cursor: default;
 
     .ti-language-controls.ti-floating-window-mode {
       --ti-language-controls-padding: 0;
@@ -135,26 +138,30 @@
       min-width: 0;
     }
 
-    .ti-floating-language-direction {
-      flex: 0 0 auto;
-      color: currentcolor;
-      opacity: 0.62;
-      font-size: 13px;
-
-      &:dir(rtl) {
-        transform: scaleX(-1);
-      }
-    }
-
     .ti-language-select {
       width: 100%;
       height: 32px;
       border-radius: 4px;
       text-align: start;
     }
+
+    .ti-swap-button {
+      --ti-swap-button-padding: 2px;
+      --ti-swap-button-background: transparent;
+      --ti-swap-button-hover-background: rgb(127 127 127 / 12%);
+      --ti-swap-button-icon-size: 14px;
+
+      width: 24px;
+      height: 24px;
+      margin: 0;
+      color: inherit;
+    }
+
   }
 
   &[class~="dark"] .ti-window-language-popover {
+    --ti-swap-icon-filter: brightness(0) invert(1);
+
     background: #2d2d2d;
     color: #e0e0e0;
     border-color: #424242;
@@ -171,7 +178,7 @@
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    justify-self: end;
+    justify-self: center;
     transition: background-color 0.15s ease;
 
     &:hover {

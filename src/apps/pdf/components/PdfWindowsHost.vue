@@ -320,13 +320,7 @@ const {
 defineExpose({ openTranslation })
 
 function isHeaderInteractiveTarget(event) {
-  const target = event?.target
-  if (!(target instanceof HTMLElement)) {
-    return false
-  }
-
-  return !!target.closest(
-    [
+  const selector = [
       'button',
       'select',
       'input',
@@ -337,9 +331,12 @@ function isHeaderInteractiveTarget(event) {
       '[contenteditable="true"]',
       '.ti-window-provider-selector',
       '.ti-action-btn',
-      '.ti-smart-tts-btn'
+      '.ti-smart-tts-btn',
+      '.ti-window-language-popover'
     ].join(',')
-  )
+  const path = event?.composedPath?.() || [event?.target]
+  return path.some((node) => node instanceof HTMLElement &&
+    (node.matches(selector) || node.closest(selector)))
 }
 
 function handleHeaderPointerDown(event) {

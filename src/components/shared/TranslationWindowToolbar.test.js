@@ -81,6 +81,8 @@ vi.mock('@/components/shared/LanguageSelector.vue', () => ({
       targetLanguage: { type: String, default: '' },
       showLabels: { type: Boolean, default: false },
       floatingWindow: { type: Boolean, default: false },
+      swapTitle: { type: String, default: '' },
+      swapAlt: { type: String, default: '' },
     },
     emits: ['update:sourceLanguage', 'update:targetLanguage'],
     template: `<div><label>Source Language<select aria-label="Source Language" :value="sourceLanguage" @change="$emit('update:sourceLanguage', $event.target.value)"><option value="auto">Auto</option><option value="en">English</option><option value="de">German</option></select></label><label>Target Language<select aria-label="Target Language" :value="targetLanguage" @change="$emit('update:targetLanguage', $event.target.value)"><option value="fa">Persian</option><option value="en">English</option></select></label></div>`,
@@ -174,6 +176,8 @@ describe('TranslationWindowToolbar.vue', () => {
     expect(dialog.attributes('aria-label')).toBe('Source Language / Target Language')
     expect(wrapper.findComponent({ name: 'LanguageSelector' }).props('showLabels')).toBe(false)
     expect(wrapper.findComponent({ name: 'LanguageSelector' }).props('floatingWindow')).toBe(true)
+    expect(wrapper.findComponent({ name: 'LanguageSelector' }).props('swapTitle')).toBe('popup_swap_languages_title')
+    expect(wrapper.findComponent({ name: 'LanguageSelector' }).props('swapAlt')).toBe('popup_swap_languages_alt_icon')
     expect(dialog.find('select[aria-label="Source Language"]').exists()).toBe(true)
     expect(dialog.find('select[aria-label="Target Language"]').exists()).toBe(true)
     expect(dialog.get('[data-testid="translation-window-language-translate"]').text()).toBe('Translate')
@@ -207,7 +211,7 @@ describe('TranslationWindowToolbar.vue', () => {
     wrapper.unmount();
   });
 
-  it('dismisses on outside click without stealing focus or submitting the draft', async () => {
+  it('dismisses on outside pointerdown without stealing focus or submitting the draft', async () => {
     const wrapper = mount(TranslationWindowToolbar, {
       attachTo: document.body,
       props: {
@@ -224,7 +228,7 @@ describe('TranslationWindowToolbar.vue', () => {
     const outside = document.createElement('button');
     document.body.append(outside);
     outside.focus();
-    outside.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    outside.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
     await wrapper.vm.$nextTick();
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     expect(document.activeElement).toBe(outside);
@@ -241,20 +245,20 @@ describe('TranslationWindowToolbar.vue', () => {
       props: { ...baseProps, languageSelectionEnabled: true },
     });
     await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
-    expect(addSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
-    const clickCallback = addSpy.mock.calls.find(([type]) => type === 'click')[1];
+    expect(addSpy).toHaveBeenCalledWith('pointerdown', expect.any(Function), true);
+    const pointerdownCallback = addSpy.mock.calls.find(([type]) => type === 'pointerdown')[1];
     const select = wrapper.get('[role="dialog"] select[aria-label="Target Language"]');
-    select.element.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    select.element.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     await wrapper.get('[role="dialog"]').trigger('keydown', { key: 'Escape' });
-    expect(removeSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
-    expect(removeSpy.mock.calls.filter(([type, callback]) => type === 'click' && callback === clickCallback)).toHaveLength(1);
+    expect(removeSpy).toHaveBeenCalledWith('pointerdown', expect.any(Function), true);
+    expect(removeSpy.mock.calls.filter(([type, callback]) => type === 'pointerdown' && callback === pointerdownCallback)).toHaveLength(1);
     await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
     wrapper.unmount();
-    expect(removeSpy.mock.calls.filter(([type, callback]) => type === 'click' && callback === clickCallback)).toHaveLength(2);
+    expect(removeSpy.mock.calls.filter(([type, callback]) => type === 'pointerdown' && callback === pointerdownCallback)).toHaveLength(2);
   });
 
-  it('uses composed clicks inside a shadow-root window and dismisses other clicks in that window', async () => {
+  it('uses composed pointerdowns inside a shadow-root window and dismisses other pointerdowns in that window', async () => {
     const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(() => {});
     const host = document.createElement('section');
     document.body.append(host);
@@ -274,14 +278,19 @@ describe('TranslationWindowToolbar.vue', () => {
     const composedClick = (element) => element.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
     composedClick(trigger.element);
     await wrapper.vm.$nextTick();
+    trigger.element.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     const select = wrapper.get('[role="dialog"] select[aria-label="Target Language"]');
-    select.element.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    select.element.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     await select.setValue('en');
     focusSpy.mockClear();
-    outside.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    const outsidePointerDown = vi.fn();
+    outside.addEventListener('pointerdown', outsidePointerDown);
+    outside.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
     await wrapper.vm.$nextTick();
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(outsidePointerDown).toHaveBeenCalledOnce();
     expect(focusSpy).not.toHaveBeenCalled();
     expect(wrapper.emitted('language-pair-submit')).toBeUndefined();
     composedClick(trigger.element);
@@ -307,10 +316,10 @@ describe('TranslationWindowToolbar.vue', () => {
       },
     });
     await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
-    const clickCallback = addSpy.mock.calls.find(([type]) => type === 'click')[1];
+    const pointerdownCallback = addSpy.mock.calls.find(([type]) => type === 'pointerdown')[1];
     await wrapper.get('[role="dialog"] select[aria-label="Target Language"]').setValue('en');
     await wrapper.setProps({ ownerContextKey: 'selection-2', requestedTargetLanguage: 'en' });
-    expect(removeSpy).toHaveBeenCalledWith('click', clickCallback, true);
+    expect(removeSpy).toHaveBeenCalledWith('pointerdown', pointerdownCallback, true);
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
     expect(wrapper.get('[role="dialog"] select[aria-label="Target Language"]').element.value).toBe('en');
@@ -406,6 +415,15 @@ describe('TranslationWindowToolbar.vue', () => {
     expect(styles).toMatch(/\.ti-target-language-label,[\s\S]*?\.ti-detected-language-label\s*\{[^}]*max-width:\s*80px/);
     expect(styles).toMatch(/\.ti-window\.is-docked \.ti-header-close\s*\{[\s\S]*?\.ti-target-language-label,[\s\S]*?\.ti-detected-language-label\s*\{[^}]*max-width:\s*none\s*;/);
     expect(styles).toMatch(/\.ti-action-btn,[\s\S]*?width:\s*28px[\s\S]*?flex:\s*0 0 28px/);
+  });
+
+  it('keeps the floating swap icon neutral in light and dark themes without changing shared defaults', () => {
+    const toolbarStyles = readFileSync('src/components/shared/TranslationWindowToolbar.scss', 'utf8');
+    const selectorStyles = readFileSync('src/components/shared/LanguageSelector.scss', 'utf8');
+
+    expect(toolbarStyles).toMatch(/\.ti-window-language-popover\s*\{[^}]*--ti-swap-icon-filter:\s*grayscale\(1\)\s+opacity\(0\.75\)/);
+    expect(toolbarStyles).toMatch(/\[class~="dark"\]\s+\.ti-window-language-popover\s*\{[^}]*--ti-swap-icon-filter:\s*brightness\(0\)\s+invert\(1\)/);
+    expect(selectorStyles).toContain('filter: var(--ti-swap-icon-filter, var(--icon-filter, none)) !important;');
   });
 
   it('adds and removes independent native titles as labels truncate, change, and appear', async () => {
