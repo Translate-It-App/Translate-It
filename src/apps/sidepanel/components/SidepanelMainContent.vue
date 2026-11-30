@@ -118,6 +118,7 @@
         :placeholder="t('SIDEPANEL_SOURCE_TEXT_PLACEHOLDER', 'Type Here')"
         :language="actualSourceLanguage"
         :detected-source-language="actualSourceLanguage"
+        :display-source-language="displaySourceLanguage"
         :last-translation="lastTranslation"
         :rows="6"
         :tabindex="1"
@@ -228,6 +229,7 @@ const {
   canRetry,
   canOpenSettings,
   actualSourceLanguage,
+  displaySourceLanguage,
   actualTargetLanguage,
   lastTranslation,
   triggerTranslation,

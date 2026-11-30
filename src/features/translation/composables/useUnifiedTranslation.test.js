@@ -258,6 +258,7 @@ describe("useUnifiedTranslation", () => {
         modelValue: state.sourceText.value,
         language: state.actualSourceLanguage.value,
         detectedSourceLanguage: state.actualSourceLanguage.value,
+        displaySourceLanguage: state.displaySourceLanguage.value,
         lastTranslation: state.lastTranslation.value,
         'onUpdate:modelValue': (value) => { state.sourceText.value = value; },
       }),
@@ -278,12 +279,336 @@ describe("useUnifiedTranslation", () => {
       sourceLanguage: 'auto',
       targetLanguage: 'fa',
     });
-    expect(host.querySelector('.ti-language-label')).toBeNull();
+    expect(host.querySelector('.ti-language-label')?.textContent).toBe('auto_detect');
     host.querySelector('[data-testid="source-tts"]').click();
     expect(popupInputMocks.onTtsClicked).toHaveBeenCalledOnce();
     expect(popupInputMocks.onTtsClicked).toHaveBeenCalledWith('auto');
 
     app.unmount();
+  });
+
+  it('displays provider metadata while keeping source TTS on the effective language', async () => {
+    const { default: TranslationInputField } = await import('@/components/shared/TranslationInputField.vue');
+    const [composable, app, host] = withSetup(
+      () => useUnifiedTranslation('popup'),
+      (state) => h(TranslationInputField, {
+        modelValue: state.sourceText.value,
+        language: state.actualSourceLanguage.value,
+        detectedSourceLanguage: state.actualSourceLanguage.value,
+        displaySourceLanguage: state.displaySourceLanguage.value,
+        lastTranslation: state.lastTranslation.value,
+        'onUpdate:modelValue': (value) => { state.sourceText.value = value; },
+      }),
+    );
+    composable.sourceText.value = 'provider-detected source';
+    await nextTick();
+    composable.actualSourceLanguage.value = 'auto';
+    composable.providerDetectedSourceLanguage.value = 'fr';
+    await nextTick();
+
+    expect(host.querySelector('.ti-language-label')?.textContent).toBe('French');
+    host.querySelector('[data-testid="source-tts"]').click();
+    expect(popupInputMocks.onTtsClicked).toHaveBeenCalledWith('auto');
+
+    app.unmount();
+  });
+
+  it('selects the source display language without changing effective language semantics', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    expect(composable.displaySourceLanguage.value).toBe('auto');
+
+    composable.actualSourceLanguage.value = 'de';
+    expect(composable.displaySourceLanguage.value).toBe('de');
+    composable.actualSourceLanguage.value = 'zh';
+    expect(composable.displaySourceLanguage.value).toBe('zh-cn');
+    composable.actualSourceLanguage.value = 'not-in-catalog';
+    expect(composable.displaySourceLanguage.value).toBe('auto');
+    composable.actualSourceLanguage.value = 'constructor';
+    expect(composable.displaySourceLanguage.value).toBe('auto');
+    composable.actualSourceLanguage.value = { language: 'en' };
+    expect(composable.displaySourceLanguage.value).toBe('auto');
+
+    composable.providerDetectedSourceLanguage.value = 'fr';
+    expect(composable.displaySourceLanguage.value).toBe('fr');
+
+    composable.sourceLanguage.value = 'ja';
+    expect(composable.displaySourceLanguage.value).toBe('ja');
+    expect(composable.actualSourceLanguage.value).toEqual({ language: 'en' });
+  });
+
+  it('clears stale detected and effective display languages when draft source changes', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    composable.sourceText.value = 'first draft';
+    await nextTick();
+    composable.actualSourceLanguage.value = 'de';
+    composable.providerDetectedSourceLanguage.value = 'fr';
+    expect(composable.displaySourceLanguage.value).toBe('fr');
+
+    composable.sourceText.value = 'changed draft';
+    await nextTick();
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+    expect(composable.actualSourceLanguage.value).toBe('auto');
+    expect(composable.displaySourceLanguage.value).toBe('auto');
+
+    composable.sourceLanguage.value = 'ja';
+    await nextTick();
+    composable.actualSourceLanguage.value = 'de';
+    composable.providerDetectedSourceLanguage.value = 'fr';
+    composable.sourceText.value = 'another draft';
+    await nextTick();
+    expect(composable.actualSourceLanguage.value).toBe('ja');
+    expect(composable.displaySourceLanguage.value).toBe('ja');
+  });
+
+  it('retains detected and effective languages on an external translation-store sync', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    translationStore.currentTranslation = {
+      sourceText: 'external source',
+      translatedText: 'external translation',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fr',
+      provider: 'google_v2',
+      mode: 'popup-translate',
+      timestamp: 42,
+    };
+
+    await vi.waitFor(() => {
+      expect(composable.sourceText.value).toBe('external source');
+      expect(composable.providerDetectedSourceLanguage.value).toBe('fr');
+    });
+
+    expect(composable.actualSourceLanguage.value).toBe('auto');
+    expect(composable.displaySourceLanguage.value).toBe('fr');
+    expect(composable.lastTranslation.value.providerDetectedSourceLanguage).toBe('fr');
+  });
+
+  it('clears metadata only for explicit source changes and preserves invalidation through restoration', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    await composable.initializeSessionState();
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    sendMessage.mockResolvedValue({
+      success: true,
+      originalText: 'completed source',
+      translatedText: 'translation',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fr',
+      provider: 'google_v2',
+      timestamp: 42,
+    });
+    composable.sourceText.value = 'completed source';
+    await composable.triggerTranslation();
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBe('fr');
+
+    composable.sourceLanguage.value = 'ja';
+    await nextTick();
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBeNull();
+    expect(sessionMocks.save).toHaveBeenLastCalledWith('popup', expect.objectContaining({
+      completedTranslation: expect.objectContaining({ providerDetectedSourceLanguage: null }),
+    }));
+
+    const [restored] = withSetup(() => useUnifiedTranslation('popup'));
+    sessionMocks.load.mockResolvedValue(sessionMocks.save.mock.calls.at(-1)[1]);
+    await restored.initializeSessionState();
+    expect(restored.providerDetectedSourceLanguage.value).toBeNull();
+    expect(restored.actualSourceLanguage.value).toBe('ja');
+  });
+
+  it('ignores an old request ID while a newer same-source request is active and persists current metadata', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    await composable.initializeSessionState();
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    const { generateMessageId } = await import('@/utils/messaging/messageId.js');
+    generateMessageId.mockReturnValueOnce('request-one').mockReturnValueOnce('request-two');
+    let resolveSecondResponse;
+    sendMessage
+      .mockResolvedValueOnce({
+        success: true,
+        originalText: 'request source',
+        translatedText: 'first translation',
+        sourceLanguage: 'auto',
+        targetLanguage: 'fa',
+        providerDetectedSourceLanguage: 'fr',
+        provider: 'google_v2',
+        timestamp: 41,
+      })
+      .mockReturnValueOnce(new Promise((resolve) => { resolveSecondResponse = resolve; }));
+
+    composable.sourceText.value = 'request source';
+    await composable.triggerTranslation();
+    const oldCallbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+
+    const currentRequest = composable.triggerTranslation();
+    await vi.waitFor(() => expect(contentIntegrationMocks.registerTranslation).toHaveBeenCalledTimes(2));
+    const currentCallbacks = contentIntegrationMocks.registerTranslation.mock.calls[1][1];
+
+    oldCallbacks.onStreamEnd({ success: true, providerDetectedSourceLanguage: 'de' });
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBe('fr');
+
+    currentCallbacks.onStreamEnd({ success: true, providerDetectedSourceLanguage: 'ja' });
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBe('fr');
+
+    resolveSecondResponse({
+      success: true,
+      originalText: 'request source',
+      translatedText: 'second translation',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      providerDetectedSourceLanguage: 'ja',
+      provider: 'google_v2',
+      timestamp: 42,
+    });
+    await currentRequest;
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBe('ja');
+    expect(sessionMocks.save).toHaveBeenLastCalledWith('popup', expect.objectContaining({
+      completedTranslation: expect.objectContaining({ providerDetectedSourceLanguage: 'ja' }),
+    }));
+  });
+
+  it('keeps stream metadata request-scoped until the matching result is accepted', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    translationStore.currentTranslation = {
+      sourceText: 'same source', translatedText: 'previous result', sourceLanguage: 'auto',
+      requestedSourceLanguage: 'auto', targetLanguage: 'fa', providerDetectedSourceLanguage: 'de',
+      provider: 'google_v2', timestamp: 10,
+    };
+    await nextTick();
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    let resolveResult;
+    sendMessage.mockReturnValue(new Promise(resolve => { resolveResult = resolve; }));
+    const request = composable.triggerTranslation();
+    await vi.waitFor(() => expect(contentIntegrationMocks.registerTranslation).toHaveBeenCalledOnce());
+    const callbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+    callbacks.onStreamEnd({ success: true, providerDetectedSourceLanguage: 'fr' });
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBe('de');
+
+    resolveResult({
+      success: true, originalText: 'same source', translatedText: 'new result',
+      sourceLanguage: 'en', targetLanguage: 'fa',
+    });
+    await request;
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBe('fr');
+  });
+
+  it('does not restore stream metadata after source selection invalidates an AUTO request', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    await composable.initializeSessionState();
+    translationStore.currentTranslation = {
+      sourceText: 'same source', translatedText: 'previous result', sourceLanguage: 'auto',
+      requestedSourceLanguage: 'auto', targetLanguage: 'fa', providerDetectedSourceLanguage: 'de',
+      provider: 'google_v2', timestamp: 10,
+    };
+    await vi.waitFor(() => expect(composable.sourceText.value).toBe('same source'));
+
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    let resolveResult;
+    sendMessage.mockReturnValue(new Promise(resolve => { resolveResult = resolve; }));
+    const request = composable.triggerTranslation();
+    await vi.waitFor(() => expect(contentIntegrationMocks.registerTranslation).toHaveBeenCalledOnce());
+    const callbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+    callbacks.onStreamEnd({ success: true, providerDetectedSourceLanguage: 'fr' });
+
+    composable.sourceLanguage.value = 'ja';
+    await nextTick();
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBeNull();
+
+    resolveResult({
+      success: true, originalText: 'same source', translatedText: 'new result',
+      sourceLanguage: 'en', targetLanguage: 'fa',
+    });
+    await request;
+
+    expect(composable.sourceLanguage.value).toBe('ja');
+    expect(composable.actualSourceLanguage.value).toBe('en');
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+    expect(translationStore.currentTranslation).toMatchObject({
+      translatedText: 'new result',
+      providerDetectedSourceLanguage: null,
+      requestedSourceLanguage: 'auto',
+    });
+    expect(sessionMocks.save).toHaveBeenLastCalledWith('popup', expect.objectContaining({
+      sourceLanguage: 'ja',
+      completedTranslation: expect.objectContaining({ providerDetectedSourceLanguage: null }),
+    }));
+  });
+
+  it('does not clear valid metadata on programmatic store synchronization', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    translationStore.currentTranslation = {
+      sourceText: 'synced source', translatedText: 'translation', sourceLanguage: 'en',
+      requestedSourceLanguage: 'auto', targetLanguage: 'fa', providerDetectedSourceLanguage: 'fr',
+      provider: 'google_v2', timestamp: 42,
+    };
+    await vi.waitFor(() => expect(composable.sourceText.value).toBe('synced source'));
+    expect(composable.sourceLanguage.value).toBe('auto');
+    expect(composable.actualSourceLanguage.value).toBe('en');
+    expect(composable.providerDetectedSourceLanguage.value).toBe('fr');
+    expect(composable.displaySourceLanguage.value).toBe('fr');
+  });
+
+  it('restores source selection from sourceLanguage for legacy store history', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    translationStore.currentTranslation = {
+      sourceText: 'legacy source', translatedText: 'translation', sourceLanguage: 'fr',
+      targetLanguage: 'fa', provider: 'google_v2', timestamp: 43,
+    };
+
+    await vi.waitFor(() => expect(composable.sourceText.value).toBe('legacy source'));
+    expect(composable.sourceLanguage.value).toBe('fr');
+    expect(composable.actualSourceLanguage.value).toBe('fr');
+  });
+
+  it('ignores streaming metadata when the active request source changes', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    let resolveResponse;
+    sendMessage.mockReturnValue(new Promise((resolve) => { resolveResponse = resolve; }));
+    composable.sourceText.value = 'request source';
+    const request = composable.triggerTranslation();
+    await vi.waitFor(() => expect(contentIntegrationMocks.registerTranslation).toHaveBeenCalledOnce());
+    const callbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+
+    composable.sourceText.value = 'changed source';
+    await nextTick();
+    callbacks.onStreamEnd({ success: true, providerDetectedSourceLanguage: 'fr' });
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+
+    resolveResponse({ success: true, translatedText: 'translation' });
+    await request;
+  });
+
+  it('does not restore metadata or effective language from a stale translation result', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    let resolveResponse;
+    sendMessage.mockReturnValue(new Promise((resolve) => { resolveResponse = resolve; }));
+
+    composable.sourceText.value = 'request source';
+    const request = composable.triggerTranslation();
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+    composable.sourceText.value = 'new draft';
+    await nextTick();
+
+    resolveResponse({
+      success: true,
+      translatedText: 'stale translation',
+      sourceLanguage: 'de',
+      targetLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fr',
+    });
+    await request;
+    await nextTick();
+
+    expect(composable.sourceText.value).toBe('new draft');
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+    expect(composable.actualSourceLanguage.value).toBe('auto');
+    expect(composable.displaySourceLanguage.value).toBe('auto');
+    expect(composable.isTranslating.value).toBe(false);
   });
 
   it("should handle translation error", async () => {
@@ -608,6 +933,7 @@ describe("useUnifiedTranslation", () => {
         displayTranslatedText: 'سلام',
         translationTarget: 'سلام',
         sourceLanguage: 'en',
+        providerDetectedSourceLanguage: 'fr',
         targetLanguage: 'fa',
         provider: 'google_v2',
         actualSourceLanguage: 'en',
@@ -626,8 +952,11 @@ describe("useUnifiedTranslation", () => {
     expect(composable.targetLanguage.value).toBe('en');
     expect(composable.lastTranslation.value).toMatchObject({
       sourceLanguage: 'en',
+      providerDetectedSourceLanguage: 'fr',
       targetLanguage: 'fa',
     });
+    expect(composable.providerDetectedSourceLanguage.value).toBe('fr');
+    expect(composable.displaySourceLanguage.value).toBe('fr');
   });
 
   it('persists draft-only after source edit following a restored result', async () => {
@@ -803,6 +1132,51 @@ describe("useUnifiedTranslation", () => {
       draftSource: 'draft',
       completedTranslation: null,
     }));
+  });
+
+  it('ignores a cancelled same-source request completing after its replacement starts', async () => {
+    const [composable] = withSetup(() => useUnifiedTranslation('popup'));
+    await composable.initializeSessionState();
+    const { sendMessage } = await import('@/shared/messaging/core/UnifiedMessaging.js');
+    const { generateMessageId } = await import('@/utils/messaging/messageId.js');
+    generateMessageId.mockReturnValueOnce('cancelled-request').mockReturnValueOnce('replacement-request');
+    let resolveCancelled;
+    let resolveReplacement;
+    sendMessage.mockImplementation((request) => {
+      if (request.action === 'CANCEL_TRANSLATION') return Promise.resolve(undefined);
+      return new Promise((resolve) => {
+        if (request.messageId === 'cancelled-request') resolveCancelled = resolve;
+        else resolveReplacement = resolve;
+      });
+    });
+
+    composable.sourceText.value = 'same source';
+    const cancelledRequest = composable.triggerTranslation();
+    await vi.waitFor(() => expect(resolveCancelled).toBeTypeOf('function'));
+    const cancelledCallbacks = contentIntegrationMocks.registerTranslation.mock.calls[0][1];
+    cancelledCallbacks.onStreamEnd({ success: true, providerDetectedSourceLanguage: 'de' });
+
+    await composable.cancelTranslation();
+    const replacementRequest = composable.triggerTranslation();
+    await vi.waitFor(() => expect(resolveReplacement).toBeTypeOf('function'));
+
+    resolveCancelled({
+      success: true, originalText: 'same source', translatedText: 'stale translation',
+      sourceLanguage: 'de', targetLanguage: 'fa', providerDetectedSourceLanguage: 'de',
+    });
+    await cancelledRequest;
+    expect(composable.isTranslating.value).toBe(true);
+    expect(composable.translatedText.value).toBe('');
+    expect(composable.providerDetectedSourceLanguage.value).toBeNull();
+
+    resolveReplacement({
+      success: true, originalText: 'same source', translatedText: 'current translation',
+      sourceLanguage: 'en', targetLanguage: 'fa', providerDetectedSourceLanguage: 'fr',
+    });
+    await replacementRequest;
+    expect(composable.isTranslating.value).toBe(false);
+    expect(composable.translatedText.value).toBe('current translation');
+    expect(translationStore.currentTranslation.providerDetectedSourceLanguage).toBe('fr');
   });
 
   it('does not let an older completion overwrite a newer draft snapshot', async () => {

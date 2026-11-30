@@ -97,7 +97,7 @@ vi.mock('@/core/PageEventBus.js', () => ({
 
 vi.mock('@/composables/shared/useUnifiedI18n.js', () => ({
   useUnifiedI18n: () => ({
-    t: (key) => key,
+    t: (key, fallback) => fallback || key,
   }),
 }));
 
@@ -347,6 +347,59 @@ describe('TranslationWindow.vue', () => {
     expect(wrapper.findAll('.ti-window-source-input')).toHaveLength(1);
     expect(wrapper.find('.ti-window-source-input').element.value).toBe('expressions');
     expect(wrapper.find('.ti-window-source-input').isVisible()).toBe(false);
+  });
+
+  it('canonicalizes known source variants and uses Auto-Detect for unsupported codes', async () => {
+    const wrapper = mount(TranslationWindow, {
+      props: { ...baseProps, sourceLanguage: 'auto', detectedSourceLanguage: 'zh' },
+    });
+
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Chinese (Simplified)');
+    await wrapper.setProps({ detectedSourceLanguage: 'nb' });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Norwegian');
+    await wrapper.setProps({ detectedSourceLanguage: 'not-a-language' });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Auto-Detect');
+    await wrapper.setProps({ detectedSourceLanguage: 'constructor' });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Auto-Detect');
+    await wrapper.setProps({ detectedSourceLanguage: {} });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Auto-Detect');
+  });
+
+  it('keeps AUTO display priority when effective source is concrete', () => {
+    const wrapper = mount(TranslationWindow, {
+      props: {
+        ...baseProps,
+        sourceLanguage: 'en',
+        requestedSourceLanguage: 'auto',
+        detectedSourceLanguage: 'fr',
+      },
+    });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('French');
+  });
+
+  it('falls back from invalid detected metadata to the known effective source', async () => {
+    const wrapper = mount(TranslationWindow, {
+      props: {
+        ...baseProps,
+        sourceLanguage: 'en',
+        requestedSourceLanguage: 'auto',
+        detectedSourceLanguage: 'unsupported',
+      },
+    });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('English');
+
+    await wrapper.setProps({ detectedSourceLanguage: 'fr' });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('French');
+  });
+
+  it('displays an explicitly selected provider-specific source variant', async () => {
+    const wrapper = mount(TranslationWindow, {
+      props: {
+        ...baseProps, sourceLanguage: 'en', requestedSourceLanguage: 'en-US',
+        detectedSourceLanguage: 'unsupported',
+      },
+    });
+    expect(wrapper.find('.ti-detected-language-label').text()).toBe('English');
   });
 
   it('restores the original section from settings, persists toggles, and preserves an initialization-time choice', async () => {

@@ -430,6 +430,37 @@ describe('UnifiedTranslationService', () => {
     });
 
     it.each([
+      ['unanimous valid AUTO metadata', 'auto', 'EN', 'en'],
+      ['explicit source', 'fr', 'en', undefined],
+      ['unsupported metadata', 'auto', 'unsupported-language', undefined],
+      ['inherited catalog key', 'auto', 'constructor', undefined],
+      ['conflicting primary reports', 'auto', ['en', 'de'], undefined],
+      ['no metadata', 'auto', undefined, undefined],
+    ])('exposes only validated provider metadata for %s', async (_label, sourceLanguage, detectedLanguage, expected) => {
+      const data = { text: 'source', mode: 'selection', provider: 'google', sourceLanguage };
+      const request = { messageId: `metadata-${_label}`, data, mode: data.mode };
+      translationRequestTracker.createRequest.mockReturnValue(request);
+      translationRequestTracker.isRequestActive.mockReturnValue(true);
+      service.modeCoordinator.processRequest.mockImplementation(async (_request, { executionContext }) => {
+        for (const language of (Array.isArray(detectedLanguage) ? detectedLanguage : [detectedLanguage])) {
+          if (language) executionContext.operation.recordProviderExecutionMetadata({ detectedLanguage: language });
+        }
+        return { success: true, translatedText: 'translated', sourceLanguage: 'de', targetLanguage: 'ja' };
+      });
+
+      const result = await service.handleTranslationRequest({
+        messageId: request.messageId,
+        data,
+        context: 'content',
+      });
+
+      if (expected) expect(result.providerDetectedSourceLanguage).toBe(expected);
+      else expect(result).not.toHaveProperty('providerDetectedSourceLanguage');
+      expect(result.sourceLanguage).toBe('de');
+      expect(result.targetLanguage).toBe('ja');
+    });
+
+    it.each([
       ['cancellation', 'lease-cancel'],
       ['timeout', 'lease-timeout'],
     ])('keeps lease owned by wrapped operation during terminal %s unwind', async (transitionType, messageId) => {
@@ -566,6 +597,37 @@ describe('UnifiedTranslationService', () => {
       const resultOff = await service.handleTranslationRequest(messageOff);
       expect(resultOff).toMatchObject({ success: true });
       expect(resultOff).not.toHaveProperty('conversationAcceptance');
+    });
+
+    it('preserves validated AUTO metadata when decorating conversation acceptance', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('../../../shared/config/config.js');
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+      const message = {
+        messageId: 'acceptance-with-detected-source',
+        data: {
+          text: 'source',
+          mode: 'select-element',
+          provider: 'openai',
+          sourceLanguage: 'auto',
+          sessionId: 'acceptance-with-detected-source',
+          conversationParents: [{ parentId: 'g1', cleanSource: 'source' }],
+        },
+        context: 'select-element',
+      };
+      const request = { messageId: message.messageId, data: message.data };
+      translationRequestTracker.createRequest.mockReturnValue(request);
+      service.modeCoordinator.processRequest.mockImplementation(async (_request, { executionContext }) => {
+        executionContext.operation.recordProviderExecutionMetadata({ detectedLanguage: 'en' });
+        return { success: true, translatedText: 'translated' };
+      });
+
+      const result = await service.handleTranslationRequest(message);
+
+      expect(result).toMatchObject({
+        success: true,
+        providerDetectedSourceLanguage: 'en',
+        conversationAcceptance: true,
+      });
     });
 
     it('accepts ACK before execution completes without activating timeout', async () => {
@@ -1630,6 +1692,7 @@ describe('UnifiedTranslationService', () => {
           text: JSON.stringify([{ i: 'n1', t: 'Hello' }]),
           mode: 'select-element',
           provider: 'google',
+          sourceLanguage: 'auto',
           sessionId: 'session-1',
           options: { rawJsonPayload: true },
         },
@@ -1648,10 +1711,15 @@ describe('UnifiedTranslationService', () => {
         providerName: 'Google',
         processedSegments: 0,
       });
-      service.modeCoordinator.processRequest.mockResolvedValue({
-        success: true,
-        streaming: true,
-        results: [{ i: 'n1', t: 'Bonjour' }],
+      service.modeCoordinator.processRequest.mockImplementation(async (_request, { executionContext }) => {
+        executionContext.operation.recordProviderExecutionMetadata({ detectedLanguage: 'fr' });
+        return {
+          success: true,
+          streaming: true,
+          results: [{ i: 'n1', t: 'Bonjour' }],
+          sourceLanguage: 'fr',
+          targetLanguage: 'ja',
+        };
       });
 
       await service.handleTranslationRequest(message, sender);
@@ -1670,6 +1738,9 @@ describe('UnifiedTranslationService', () => {
         expect.objectContaining({
           translationMode: 'select-element',
           processedSegments: 1,
+          sourceLanguage: 'fr',
+          targetLanguage: 'ja',
+          providerDetectedSourceLanguage: 'fr',
         }),
       );
     });

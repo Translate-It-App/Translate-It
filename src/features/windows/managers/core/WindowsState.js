@@ -108,12 +108,14 @@ export class WindowsState {
       translatedText: result.translatedText,
       provider: result.provider || null,
       sourceLanguage: result.sourceLanguage || 'auto',
-      detectedSourceLanguage: result.sourceLanguage || null,
+      requestedSourceLanguage: result.requestedSourceLanguage || metadata.requestedSourceLanguage || 'auto',
+      detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage || null,
+      providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
       targetLanguage: result.targetLanguage || 'auto',
       mode: result.mode || metadata.mode || null,
     };
     const current = this.translationHistory[this.historyIndex];
-    if (current && ['sourceText', 'translatedText', 'provider', 'sourceLanguage', 'targetLanguage', 'mode']
+    if (current && ['sourceText', 'translatedText', 'provider', 'sourceLanguage', 'requestedSourceLanguage', 'detectedSourceLanguage', 'providerDetectedSourceLanguage', 'targetLanguage', 'mode']
       .every(key => current[key] === entry[key])) return current;
     this.translationHistory = this.translationHistory.slice(0, this.historyIndex + 1);
     this.translationHistory.push(entry);

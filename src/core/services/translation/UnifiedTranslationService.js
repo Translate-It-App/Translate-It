@@ -41,6 +41,8 @@ import {
   withBackgroundOperationLease,
 } from './BackgroundOperationLease.js';
 import { streamingManager } from '@/features/translation/core/StreamingManager.js';
+import { getCanonicalCode, LANGUAGE_CODE_TO_NAME_MAP } from '@/shared/config/languageConstants.js';
+import { AUTO_DETECT_VALUE } from '@/shared/constants/core.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.TRANSLATION, 'UnifiedTranslationService');
 
@@ -397,9 +399,22 @@ export class UnifiedTranslationService {
       // Propagate only a positive registration decision. Missing metadata means
       // the requesting feature must not emit a parent acceptance ACK.
       let resultForDispatch = result;
+      const requestedSourceLanguage = request.data?.sourceLanguage || request.data?.sourceLang;
+      if (result?.success === true
+        && requestedSourceLanguage === AUTO_DETECT_VALUE
+        && executionContext.operation) {
+        const detectedLanguage = executionContext.operation.snapshotAggregatedProviderMetadata()?.detectedLanguage;
+        const canonicalLanguage = typeof detectedLanguage === 'string'
+          ? getCanonicalCode(detectedLanguage.trim())
+          : null;
+        if (canonicalLanguage
+          && Object.prototype.hasOwnProperty.call(LANGUAGE_CODE_TO_NAME_MAP, canonicalLanguage)) {
+          resultForDispatch = { ...result, providerDetectedSourceLanguage: canonicalLanguage };
+        }
+      }
       if (result && typeof result === 'object'
         && (conversationAcceptanceRegistered || Object.prototype.hasOwnProperty.call(result, 'conversationAcceptance'))) {
-        resultForDispatch = { ...result };
+        resultForDispatch = { ...resultForDispatch };
         delete resultForDispatch.conversationAcceptance;
         if (conversationAcceptanceRegistered) resultForDispatch.conversationAcceptance = true;
       }
@@ -610,6 +625,7 @@ export class UnifiedTranslationService {
       ...(request?.mode && { translationMode: request.mode }),
       ...(result?.sourceLanguage && { sourceLanguage: result.sourceLanguage }),
       ...(result?.targetLanguage && { targetLanguage: result.targetLanguage }),
+      ...(result?.providerDetectedSourceLanguage && { providerDetectedSourceLanguage: result.providerDetectedSourceLanguage }),
       ...(cancelled && { cancelled: true, reason, terminalStatus: 'cancelled' }),
       ...(timedOut && {
         timedOut: true,

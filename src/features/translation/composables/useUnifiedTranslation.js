@@ -18,6 +18,7 @@ import {
   getTargetLanguageAsync
 } from "@/shared/config/config.js";
 import { AUTO_DETECT_VALUE, DEFAULT_TARGET_LANGUAGE } from "@/shared/constants/core.js";
+import { getCanonicalCode, LANGUAGE_CODE_TO_NAME_MAP } from "@/shared/config/languageConstants.js";
 import { utilsFactory } from "@/utils/UtilsFactory.js";
 import { registerTranslation, handleMessage as routeMessage } from "@/shared/messaging/core/ContentScriptIntegration.js";
 import { sendMessage as sendUnifiedMessage } from '@/shared/messaging/core/UnifiedMessaging.js';
@@ -69,6 +70,8 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
         source: ct.sourceText,
         target: ct.translatedText,
         sourceLanguage: ct.sourceLanguage,
+        requestedSourceLanguage: ct.requestedSourceLanguage,
+        providerDetectedSourceLanguage: ct.providerDetectedSourceLanguage,
         targetLanguage: ct.targetLanguage,
         provider: ct.provider,
         mode: ct.mode, // Added mode for UI logic
@@ -84,6 +87,8 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
         sourceText: val.source,
         translatedText: val.target,
         sourceLanguage: val.sourceLanguage,
+        requestedSourceLanguage: val.requestedSourceLanguage,
+        providerDetectedSourceLanguage: val.providerDetectedSourceLanguage,
         targetLanguage: val.targetLanguage,
         provider: val.provider,
         mode: val.mode, // Added mode for persistence
@@ -94,16 +99,32 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
 
   const actualSourceLanguage = ref(AUTO_DETECT_VALUE);
   const actualTargetLanguage = ref(DEFAULT_TARGET_LANGUAGE);
+  const providerDetectedSourceLanguage = ref(null);
+  const displaySourceLanguage = computed(() => {
+    if (sourceLanguage.value !== AUTO_DETECT_VALUE) return sourceLanguage.value;
+    if (Object.prototype.hasOwnProperty.call(LANGUAGE_CODE_TO_NAME_MAP, providerDetectedSourceLanguage.value)) {
+      return providerDetectedSourceLanguage.value;
+    }
+    const effectiveSourceLanguage = typeof actualSourceLanguage.value === 'string'
+      ? getCanonicalCode(actualSourceLanguage.value)
+      : null;
+    if (Object.prototype.hasOwnProperty.call(LANGUAGE_CODE_TO_NAME_MAP, effectiveSourceLanguage)) {
+      return effectiveSourceLanguage;
+    }
+    return AUTO_DETECT_VALUE;
+  });
   
   const pendingRequests = ref(new Set());
   const loadingStartTime = ref(null);
   const currentMessageId = ref(null);
   const activeRequestSource = ref(null);
+  const requestMetadata = new Map();
   const lastSyncedTimestamp = ref(0);
   let sessionRevision = 0;
   let sessionReady = false;
   let sessionResultEligible = false;
   let expectedProgrammaticSource = null;
+  let expectedProgrammaticSourceLanguage = null;
   const MINIMUM_LOADING_DURATION = 100;
 
   /**
@@ -112,15 +133,23 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
   const cancelTranslation = async () => {
     if (!isTranslating.value || !currentMessageId.value) return;
 
-    logger.info(`[${context}] Cancelling translation: ${currentMessageId.value}`);
-    
+    const cancelledMessageId = currentMessageId.value;
+    const cancelledSource = activeRequestSource.value;
+    logger.info(`[${context}] Cancelling translation: ${cancelledMessageId}`);
+
     try {
       await sendUnifiedMessage({
         action: MessageActions.CANCEL_TRANSLATION,
-        data: { messageId: currentMessageId.value }
+        data: { messageId: cancelledMessageId }
       });
 
-      // Cleanup state immediately for better UX
+      const metadata = requestMetadata.get(cancelledMessageId);
+      if (currentMessageId.value !== cancelledMessageId
+        || activeRequestSource.value !== cancelledSource
+        || requestMetadata.get(cancelledMessageId) !== metadata) return;
+      metadata.invalidated = true;
+      requestMetadata.delete(cancelledMessageId);
+      pendingRequests.value.delete(cancelledMessageId);
       isTranslating.value = false;
       isStreaming.value = false;
       currentMessageId.value = null;
@@ -167,10 +196,12 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
         displayTranslatedText: translatedText.value,
         translationTarget: translation.target,
         sourceLanguage: translation.sourceLanguage,
+        requestedSourceLanguage: translation.requestedSourceLanguage,
         targetLanguage: translation.targetLanguage,
         provider: translation.provider,
         actualSourceLanguage: actualSourceLanguage.value,
         actualTargetLanguage: actualTargetLanguage.value,
+        providerDetectedSourceLanguage: translation.providerDetectedSourceLanguage,
         mode: translation.mode,
         timestamp: translation.timestamp,
       } : null,
@@ -199,9 +230,14 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     }
 
     sessionRevision = Math.max(sessionRevision, Number(snapshot.revision) || 0);
+    expectedProgrammaticSource = snapshot.draftSource;
     sourceText.value = snapshot.draftSource;
     if (context !== 'popup') {
-      sourceLanguage.value = snapshot.sourceLanguage || sourceLanguage.value;
+      const restoredSourceLanguage = snapshot.sourceLanguage || sourceLanguage.value;
+      if (restoredSourceLanguage !== sourceLanguage.value) {
+        expectedProgrammaticSourceLanguage = restoredSourceLanguage;
+        sourceLanguage.value = restoredSourceLanguage;
+      }
       targetLanguage.value = snapshot.targetLanguage || targetLanguage.value;
     }
     if (provider && snapshot.provider) {
@@ -226,12 +262,16 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
         source: completed.source,
         target: completed.translationTarget,
         sourceLanguage: completed.sourceLanguage,
+        requestedSourceLanguage: completed.requestedSourceLanguage || snapshot.sourceLanguage || AUTO_DETECT_VALUE,
+        providerDetectedSourceLanguage: completed.providerDetectedSourceLanguage,
         targetLanguage: completed.targetLanguage,
         provider: completed.provider,
         mode: completed.mode,
         timestamp: completed.timestamp,
       };
       sessionResultEligible = true;
+      await nextTick();
+      providerDetectedSourceLanguage.value = completed.providerDetectedSourceLanguage || null;
     } else {
       translatedText.value = '';
       lastTranslation.value = null;
@@ -285,6 +325,20 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
 
   // Watch for local sourceLanguage changes
   watch(sourceLanguage, (newVal) => {
+    const isProgrammaticSync = newVal === expectedProgrammaticSourceLanguage;
+    expectedProgrammaticSourceLanguage = null;
+    if (isProgrammaticSync) {
+      void persistSessionState();
+      return;
+    }
+    const activeRequestMetadata = requestMetadata.get(currentMessageId.value);
+    if (activeRequestMetadata && newVal !== activeRequestMetadata.requestedSourceLanguage) {
+      activeRequestMetadata.invalidated = true;
+    }
+    providerDetectedSourceLanguage.value = null;
+    if (translationStore.currentTranslation) {
+      translationStore.currentTranslation.providerDetectedSourceLanguage = null;
+    }
     if (newVal) {
       actualSourceLanguage.value = newVal;
     }
@@ -306,6 +360,8 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
       if (ct && ct.sourceText === newVal && ct.timestamp === lastSyncedTimestamp.value) {
         return;
       }
+      providerDetectedSourceLanguage.value = null;
+      actualSourceLanguage.value = sourceLanguage.value;
       lastTranslation.value = null;
       sessionResultEligible = false;
     }
@@ -367,7 +423,7 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     };
   };
 
-  const handleTranslationSuccess = (resultData, requestSource) => {
+  const handleTranslationSuccess = (resultData, requestSource, requestedSourceLanguage = sourceLanguage.value) => {
     if (requestSource !== sourceText.value) {
       logger.debug(`[${context}] Ignoring stale translation result for changed source text`);
       return false;
@@ -379,6 +435,7 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     // Update actual languages used for TTS and labels
     if (resultData.sourceLanguage) actualSourceLanguage.value = resultData.sourceLanguage;
     if (resultData.targetLanguage) actualTargetLanguage.value = resultData.targetLanguage;
+    providerDetectedSourceLanguage.value = resultData.providerDetectedSourceLanguage || null;
 
     // Update last translation metadata
     // Setting this will automatically sync with translationStore via the computed property
@@ -392,6 +449,8 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
       mode: resultData.mode, // Capture mode from response
       timestamp: timestamp,
       sourceLanguage: resultData.sourceLanguage,
+      requestedSourceLanguage,
+      providerDetectedSourceLanguage: resultData.providerDetectedSourceLanguage,
       targetLanguage: resultData.targetLanguage
     };
 
@@ -422,14 +481,25 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     void persistSessionState();
   };
 
-  const ensureMinimumLoadingDuration = async () => {
-    if (context === 'sidepanel' && loadingStartTime.value) {
-      const elapsed = Date.now() - loadingStartTime.value;
+  const ensureMinimumLoadingDuration = async (
+    messageId = currentMessageId.value,
+    requestSource = activeRequestSource.value,
+    ownsRequest = null
+  ) => {
+    const metadata = requestMetadata.get(messageId);
+    const isRequestOwner = ownsRequest || (() => currentMessageId.value === messageId
+      && activeRequestSource.value === requestSource
+      && requestMetadata.get(messageId) === metadata);
+    const startTime = loadingStartTime.value;
+    if (context === 'sidepanel' && startTime) {
+      const elapsed = Date.now() - startTime;
       const remaining = Math.max(0, MINIMUM_LOADING_DURATION - elapsed);
       if (remaining > 0) {
         await new Promise(resolve => setTimeout(resolve, remaining));
       }
-      loadingStartTime.value = null;
+      if (isRequestOwner() && loadingStartTime.value === startTime) {
+        loadingStartTime.value = null;
+      }
     }
   };
 
@@ -450,6 +520,10 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
 
     isTranslating.value = true;
     isStreaming.value = false;
+    providerDetectedSourceLanguage.value = null;
+    if ((sourceLang || sourceLanguage.value) === AUTO_DETECT_VALUE) {
+      actualSourceLanguage.value = AUTO_DETECT_VALUE;
+    }
     sessionResultEligible = false;
     if (context === 'sidepanel') {
       loadingStartTime.value = Date.now();
@@ -459,19 +533,36 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
 
     if (context === 'sidepanel') await nextTick();
 
+    let requestMessageId = null;
+    let requestSource = null;
+    let ownsRequest = () => false;
+    let isAcceptedRequest = () => false;
     try {
       const messageId = generateMessageId(context);
+      requestMessageId = messageId;
       currentMessageId.value = messageId;
       activeRequestSource.value = sourceText.value;
+      requestSource = sourceText.value;
+      const metadata = {
+        requestSource,
+        requestedSourceLanguage: sourceLang || sourceLanguage.value,
+        invalidated: false,
+        streamedDetectedLanguage: null,
+      };
+      requestMetadata.set(messageId, metadata);
       void persistSessionState();
 
       // Track accumulated streaming results
       const accumulatedResults = new Map();
+      ownsRequest = () => currentMessageId.value === messageId
+        && activeRequestSource.value === requestSource
+        && requestMetadata.get(messageId) === metadata;
+      isAcceptedRequest = () => ownsRequest() && sourceText.value === requestSource;
 
       // Register for streaming updates
       registerTranslation(messageId, {
         onStreamUpdate: (data) => {
-          if (activeRequestSource.value !== sourceText.value) return;
+          if (!isAcceptedRequest()) return;
           if (data.data) {
             const batchText = Array.isArray(data.data) ? data.data.join('') : String(data.data);
             
@@ -492,16 +583,19 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
           }
         },
         onStreamEnd: (data) => {
+          if (!isAcceptedRequest()) return;
           if (data.success) {
+            metadata.streamedDetectedLanguage = data.providerDetectedSourceLanguage || null;
             isStreaming.value = false;
           }
         },
         onTranslationResult: (data) => {
-          if (data.success) {
+          if (isAcceptedRequest() && data.success) {
             isStreaming.value = false;
           }
         },
         onError: (error) => {
+          if (!isAcceptedRequest()) return;
           isStreaming.value = false;
           logger.error(`[${context}] Streaming error for message ${messageId}:`, error);
         }
@@ -520,6 +614,22 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
       const response = await sendUnifiedMessage(requestData, timeoutOptions);
 
       logger.debug(`[${context}] Response received:`, response);
+      if (!ownsRequest()) {
+        requestMetadata.delete(messageId);
+        return false;
+      }
+      if (!isAcceptedRequest()) {
+        pendingRequests.value.delete(messageId);
+        await ensureMinimumLoadingDuration(messageId, requestSource, ownsRequest);
+        if (!ownsRequest()) return false;
+        isTranslating.value = false;
+        isStreaming.value = false;
+        currentMessageId.value = null;
+        activeRequestSource.value = null;
+        requestMetadata.delete(messageId);
+        void persistSessionState();
+        return false;
+      }
 
       if (response && (response.result || response.data || response.translatedText !== undefined)) {
         let resultData = response.result || response.data || response;
@@ -528,56 +638,95 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
         if (resultData.success === false && (resultData.error || resultData.errorDetails)) {
           handleTranslationError(resolveFailureError(resultData), messageId);
         } else if (resultData.success === true && resultData.translatedText !== undefined) {
-          handleTranslationSuccess(resultData, activeRequestSource.value);
           if (context === 'sidepanel') {
             pendingRequests.value.delete(messageId);
-            await ensureMinimumLoadingDuration();
+            await ensureMinimumLoadingDuration(messageId, requestSource, ownsRequest);
+            if (!ownsRequest()) return false;
+            if (!isAcceptedRequest()) {
+              isTranslating.value = false;
+              isStreaming.value = false;
+              currentMessageId.value = null;
+              activeRequestSource.value = null;
+              requestMetadata.delete(messageId);
+              void persistSessionState();
+              return false;
+            }
           }
+          handleTranslationSuccess({
+            ...resultData,
+            providerDetectedSourceLanguage: metadata.invalidated
+              ? null
+              : resultData.providerDetectedSourceLanguage
+                || metadata.streamedDetectedLanguage,
+          }, requestSource, metadata.requestedSourceLanguage);
         }
-        isTranslating.value = false;
-        isStreaming.value = false;
-        currentMessageId.value = null;
-        activeRequestSource.value = null;
-        void persistSessionState();
+        if (ownsRequest()) {
+          isTranslating.value = false;
+          isStreaming.value = false;
+          currentMessageId.value = null;
+          activeRequestSource.value = null;
+          requestMetadata.delete(messageId);
+          void persistSessionState();
+        }
+        requestMetadata.delete(messageId);
         logger.debug(`[${context}] Direct response processed successfully`);
         return true;
       } else if (response && response.success === false && (response.error || response.errorDetails)) {
         handleTranslationError(resolveFailureError(response), messageId);
-        isTranslating.value = false;
-        isStreaming.value = false;
-        currentMessageId.value = null;
-        activeRequestSource.value = null;
-        void persistSessionState();
+        if (ownsRequest()) {
+          isTranslating.value = false;
+          isStreaming.value = false;
+          currentMessageId.value = null;
+          activeRequestSource.value = null;
+          requestMetadata.delete(messageId);
+          void persistSessionState();
+        }
         return false;
       } else {
         logger.warn(`[${context}] No valid response received`, response);
-        isTranslating.value = false;
-        isStreaming.value = false;
-        currentMessageId.value = null;
-        activeRequestSource.value = null;
-        void persistSessionState();
+        if (ownsRequest()) {
+          isTranslating.value = false;
+          isStreaming.value = false;
+          currentMessageId.value = null;
+          activeRequestSource.value = null;
+          requestMetadata.delete(messageId);
+          void persistSessionState();
+        }
         return false;
       }
 
     } catch (error) {
+      const messageId = requestMessageId;
       const { matchErrorToType } = await import('@/shared/error-management/ErrorMatcher.js');
       const { ErrorTypes } = await import('@/shared/error-management/ErrorTypes.js');
       
       const errorType = matchErrorToType(error);
+      const ownsCurrentRequest = ownsRequest();
 
       if (errorType === ErrorTypes.USER_CANCELLED) {
         logger.debug(`[${context}] Translation request was cancelled by user.`);
       } else {
         logger.error(`[${context}] Failed to send/process translation request: ${error.message}`);
-        handleTranslationError(error);
+        if (ownsCurrentRequest && isAcceptedRequest()) {
+          handleTranslationError(error, messageId);
+        }
       }
       
-      isTranslating.value = false;
-      isStreaming.value = false;
-      currentMessageId.value = null;
-      activeRequestSource.value = null;
-      await ensureMinimumLoadingDuration();
-      void persistSessionState();
+      if (ownsCurrentRequest) {
+        await ensureMinimumLoadingDuration(messageId, requestSource, ownsRequest);
+        if (!ownsRequest()) {
+          requestMetadata.delete(messageId);
+          return false;
+        }
+        isTranslating.value = false;
+        isStreaming.value = false;
+        currentMessageId.value = null;
+        activeRequestSource.value = null;
+        requestMetadata.delete(messageId);
+        void persistSessionState();
+      } else {
+        requestMetadata.delete(messageId);
+      }
       return false;
     }
   };
@@ -605,6 +754,7 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     targetLanguage.value = translation.sourceLanguage || targetLanguage.value;
     actualSourceLanguage.value = translation.targetLanguage || actualSourceLanguage.value;
     actualTargetLanguage.value = translation.sourceLanguage || actualTargetLanguage.value;
+    providerDetectedSourceLanguage.value = null;
 
     const timestamp = Date.now();
     lastSyncedTimestamp.value = timestamp;
@@ -631,10 +781,22 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     if (newTranslation && newTranslation.timestamp !== lastSyncedTimestamp.value) {
       const { findLanguageCode } = await utilsFactory.getI18nUtils();
       lastSyncedTimestamp.value = newTranslation.timestamp || 0;
+      expectedProgrammaticSource = newTranslation.sourceText || '';
       sourceText.value = newTranslation.sourceText || '';
       translatedText.value = newTranslation.translatedText || '';
-      sourceLanguage.value = await findLanguageCode(newTranslation.sourceLanguage) || AUTO_DETECT_VALUE;
+      const selectedSourceLanguage = await findLanguageCode(
+        newTranslation.requestedSourceLanguage || newTranslation.sourceLanguage
+      ) || AUTO_DETECT_VALUE;
+      if (selectedSourceLanguage !== sourceLanguage.value) {
+        expectedProgrammaticSourceLanguage = selectedSourceLanguage;
+        sourceLanguage.value = selectedSourceLanguage;
+      }
+      actualSourceLanguage.value = newTranslation.sourceLanguage || AUTO_DETECT_VALUE;
       targetLanguage.value = await findLanguageCode(newTranslation.targetLanguage) || DEFAULT_TARGET_LANGUAGE;
+      providerDetectedSourceLanguage.value = sourceLanguage.value === AUTO_DETECT_VALUE
+        && translationStore.currentTranslation?.timestamp === newTranslation.timestamp
+        ? translationStore.currentTranslation.providerDetectedSourceLanguage || null
+        : null;
       errorManager.clearError();
       sessionResultEligible = sourceText.value === newTranslation.sourceText;
       void persistSessionState();
@@ -667,44 +829,86 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
       // 2. Handle Translation Results (Fallback/Direct)
       if (context === 'popup') {
         logger.debug(`[${context}] Message listener triggered - isTranslating: ${isTranslating.value}`);
-        if (message.messageId && message.messageId !== currentMessageId.value) return;
-        let resultData = message.result || message.data || (message.translatedText ? message : null);
-
-        if (resultData && (resultData.translatedText !== undefined || resultData.success === false || resultData.success === true)) {
-          if (resultData.success === false && (resultData.error || resultData.errorDetails)) {
-            handleTranslationError(resolveFailureError(resultData));
-          } else if (resultData.success === true && resultData.translatedText !== undefined) {
-            handleTranslationSuccess(resultData, activeRequestSource.value);
-          } else {
-            handleTranslationError("Unexpected response format");
-          }
+        const messageId = message.messageId;
+        const metadata = requestMetadata.get(messageId);
+        const requestSource = metadata?.requestSource;
+        if (!messageId || messageId !== currentMessageId.value || !metadata
+          || activeRequestSource.value !== requestSource) return;
+        if (sourceText.value !== requestSource) {
           isTranslating.value = false;
           isStreaming.value = false;
           currentMessageId.value = null;
           activeRequestSource.value = null;
+          requestMetadata.delete(messageId);
           void persistSessionState();
+          return;
+        }
+        let resultData = message.result || message.data || (message.translatedText ? message : null);
+
+        if (resultData && (resultData.translatedText !== undefined || resultData.success === false || resultData.success === true)) {
+          if (resultData.success === false && (resultData.error || resultData.errorDetails)) {
+            handleTranslationError(resolveFailureError(resultData), messageId);
+          } else if (resultData.success === true && resultData.translatedText !== undefined) {
+            handleTranslationSuccess({
+              ...resultData,
+              providerDetectedSourceLanguage: metadata.invalidated
+                ? null
+                : resultData.providerDetectedSourceLanguage || metadata.streamedDetectedLanguage,
+            }, requestSource, metadata.requestedSourceLanguage);
+          } else {
+            handleTranslationError("Unexpected response format", messageId);
+          }
+          if (currentMessageId.value === messageId && activeRequestSource.value === requestSource
+            && sourceText.value === requestSource && requestMetadata.get(messageId) === metadata) {
+            isTranslating.value = false;
+            isStreaming.value = false;
+            currentMessageId.value = null;
+            activeRequestSource.value = null;
+            requestMetadata.delete(messageId);
+            void persistSessionState();
+          }
         }
       } else if (context === 'sidepanel') {
         if (message.action !== MessageActions.TRANSLATION_RESULT_UPDATE || (message.context && message.context !== MessagingContexts.SIDEPANEL)) {
           return;
         }
-        const messageId = message.messageId;
-        if (messageId && !pendingRequests.value.has(messageId)) return;
-        if (messageId) pendingRequests.value.delete(messageId);
+          const messageId = message.messageId;
+          const metadata = requestMetadata.get(messageId);
+          const requestSource = metadata?.requestSource;
+          if (!messageId || !pendingRequests.value.has(messageId) || !metadata
+            || messageId !== currentMessageId.value || activeRequestSource.value !== requestSource) return;
+          pendingRequests.value.delete(messageId);
 
-        nextTick(async () => {
-          await ensureMinimumLoadingDuration();
+          nextTick(async () => {
+          await ensureMinimumLoadingDuration(messageId, requestSource);
+          if (messageId !== currentMessageId.value || activeRequestSource.value !== requestSource
+            || requestMetadata.get(messageId) !== metadata) return;
+          if (sourceText.value !== requestSource) {
+            isTranslating.value = false;
+            isStreaming.value = false;
+            currentMessageId.value = null;
+            activeRequestSource.value = null;
+            requestMetadata.delete(messageId);
+            void persistSessionState();
+            return;
+          }
           isTranslating.value = false;
           isStreaming.value = false;
           if (message.data.success === false && (message.data.error || message.data.errorDetails)) {
-            handleTranslationError(resolveFailureError(message.data));
+            handleTranslationError(resolveFailureError(message.data), messageId);
           } else if (message.data.success === true && message.data.translatedText !== undefined) {
-            handleTranslationSuccess(message.data, activeRequestSource.value);
+            handleTranslationSuccess({
+              ...message.data,
+              providerDetectedSourceLanguage: metadata.invalidated
+                ? null
+                : message.data.providerDetectedSourceLanguage || metadata.streamedDetectedLanguage,
+            }, requestSource, metadata.requestedSourceLanguage);
           } else {
-            handleTranslationError("Unexpected response format in sidepanel");
+            handleTranslationError("Unexpected response format in sidepanel", messageId);
           }
           currentMessageId.value = null;
           activeRequestSource.value = null;
+          requestMetadata.delete(messageId);
           void persistSessionState();
         });
       }
@@ -740,6 +944,8 @@ export function useUnifiedTranslation(context = 'popup', { provider = null, isEx
     canTranslate,
     detectedSourceLanguage,
     actualSourceLanguage,
+    providerDetectedSourceLanguage,
+    displaySourceLanguage,
     actualTargetLanguage,
     lastTranslation,
     // Error management

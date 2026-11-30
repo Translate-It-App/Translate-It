@@ -75,7 +75,7 @@ The central service for detection and direction requests. It manages:
 
 `detect()` remains the legacy single-pass projection and returns `result.language` as `string | null`. Existing callers do not need migration.
 
-Provider-reported detection is internal request/operation metadata, separate from public effective source-language fields. A candidate may be retained for internal handling without being exposed as the operation's effective source.
+Provider-reported source-language metadata may be retained for display, but is not the operation's effective source language and does not change effective-language resolution or TTS behavior. The display metadata is synchronized across local UI state, the translation result, and session restoration; changing the selected source or replacing the source/result invalidates it so stale metadata cannot reappear after restoration. Explicit source selections are displayed as selected (including valid provider-specific variants such as `en-US`); detection-catalog restrictions apply only to provider-reported display metadata.
 
 ### Operation Source Resolution
 
