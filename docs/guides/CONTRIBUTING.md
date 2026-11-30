@@ -16,7 +16,7 @@ For non-coding help, see the [Translation Guide](./LOCALIZATION_GUIDE.md).
 
 ## Development Setup
 
-Install [Node.js](https://nodejs.org/) 22.22.2+ in the 22.x line, 24.15.0+ in the 24.x line, or 26+, and [pnpm 12.11.2](https://pnpm.io/), the version pinned by the project and CI. Clone your fork (replace `YOUR_USERNAME` with your GitHub username):
+Install [Node.js](https://nodejs.org/) 22.22.2+ in the 22.x line, 24.15.0+ in the 24.x line, or 26+, and [pnpm 12.23.0](https://pnpm.io/), the version pinned by the project and CI. Clone your fork (replace `YOUR_USERNAME` with your GitHub username):
 
 ```bash
 git clone https://github.com/YOUR_USERNAME/Translate-It.git
