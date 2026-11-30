@@ -158,6 +158,21 @@ describe('LanguageSelector', () => {
     })
   })
 
+  it('keeps floating-window selectors accessibly named without visible labels', () => {
+    const wrapper = mountSelector({ floatingWindow: true, showLabels: false })
+    expect(wrapper.classes()).toContain('ti-floating-window-mode')
+    expect(wrapper.classes()).not.toContain('ti-compact-mode')
+    expect(wrapper.findAll('.ti-language-control-label')).toHaveLength(0)
+    expect(wrapper.get('select.ti-language-select[aria-label="Source Language"]').exists()).toBe(true)
+    expect(wrapper.get('select.ti-language-select[aria-label="Target Language"]').exists()).toBe(true)
+    expect(wrapper.find('.ti-floating-language-direction').attributes('aria-hidden')).toBe('true')
+    expect(wrapper.find('.ti-swap-button').exists()).toBe(false)
+
+    const regular = mountSelector({ compact: true })
+    expect(regular.find('.ti-floating-language-direction').exists()).toBe(false)
+    expect(regular.find('.ti-swap-button').exists()).toBe(true)
+  })
+
   it('shows stars when enabled', () => {
     const wrapper = mountSelector({
       showDefaultActions: true

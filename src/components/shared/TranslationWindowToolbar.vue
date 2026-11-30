@@ -132,7 +132,13 @@
           @mousedown.stop
           @touchstart.stop
         >
-          {{ sourceCodeLabel }} → {{ targetCodeLabel }}
+          {{ sourceCodeLabel }}
+          <span aria-hidden="true">→</span>
+          {{ targetCodeLabel }}
+          <span
+            class="ti-language-pair-chevron"
+            aria-hidden="true"
+          >⌄</span>
         </button>
         <div
           v-if="languagePopoverOpen"
@@ -150,10 +156,10 @@
             v-model:source-language="draftSource"
             v-model:target-language="draftTarget"
             :provider="provider"
-            compact
             :dark="theme === 'dark'"
             allow-auto
-            show-labels
+            :show-labels="false"
+            floating-window
             :enable-select-element-integration="false"
           />
           <button
@@ -299,28 +305,37 @@ const sourceCodeLabel = computed(() => (props.sourceLanguage === "auto" ? "AUTO"
 const targetCodeLabel = computed(() => props.targetLanguage.toUpperCase());
 const languageName = (code) => code === "auto" ? "Auto-Detect" : getLanguageNameFromCode(getCanonicalCode(code)) || code;
 const languagePairTitle = computed(() => `${languageName(props.sourceLanguage)} → ${languageName(props.targetLanguage)}`);
-const closeLanguagePopover = async () => {
-  languagePopoverOpen.value = false;
+const handleLanguagePopoverOutsideClick = (event) => {
+  const path = event.composedPath?.() || [];
+  if (path.includes(languageDialogRef.value) || path.includes(languagePairTriggerRef.value)) return;
+  void closeLanguagePopover({ restoreFocus: false });
+};
+const removeLanguagePopoverListeners = () => {
   window.removeEventListener("resize", updateLanguagePopoverPosition);
   window.removeEventListener("scroll", updateLanguagePopoverPosition, true);
+  document.removeEventListener("click", handleLanguagePopoverOutsideClick, true);
+};
+const closeLanguagePopover = async ({ restoreFocus = true } = {}) => {
+  languagePopoverOpen.value = false;
+  removeLanguagePopoverListeners();
   await nextTick();
-  languagePairTriggerRef.value?.focus?.();
+  if (restoreFocus) languagePairTriggerRef.value?.focus?.();
 };
 const updateLanguagePopoverPosition = () => {
   const trigger = languagePairTriggerRef.value?.getBoundingClientRect();
   const popover = languageDialogRef.value;
   if (!trigger || !popover) return;
   const margin = 12;
-  const gap = 7;
+  const gap = 4;
   const height = Math.min(popover.scrollHeight, window.innerHeight - margin * 2);
   const below = window.innerHeight - trigger.bottom - gap - margin;
   const above = trigger.top - gap - margin;
   const placeBelow = below >= Math.min(height, 180) || below >= above;
   const available = Math.max(0, placeBelow ? below : above);
-  const width = Math.min(popover.offsetWidth || 290, window.innerWidth - margin * 2);
+  const width = Math.min(popover.offsetWidth, window.innerWidth - margin * 2);
   const rtl = getComputedStyle(languagePairTriggerRef.value.parentElement).direction === "rtl";
   const left = Math.max(margin, Math.min(
-    rtl ? trigger.right - width : trigger.left,
+    rtl ? trigger.left : trigger.right - width,
     window.innerWidth - width - margin,
   ));
   languagePopoverStyle.value = {
@@ -329,7 +344,6 @@ const updateLanguagePopoverPosition = () => {
     top: `${placeBelow ? trigger.bottom + gap : trigger.top - gap - Math.min(height, available)}px`,
     maxHeight: `${available}px`,
     overflowY: "auto",
-    width: `${width}px`,
     boxSizing: "border-box",
   };
 };
@@ -342,9 +356,11 @@ const toggleLanguagePopover = async () => {
   draftSource.value = props.requestedSourceLanguage || "auto";
   draftTarget.value = props.requestedTargetLanguage || props.targetLanguage || "en";
   await nextTick();
+  if (!languagePopoverOpen.value || !languageDialogRef.value) return;
   updateLanguagePopoverPosition();
   window.addEventListener("resize", updateLanguagePopoverPosition);
   window.addEventListener("scroll", updateLanguagePopoverPosition, true);
+  document.addEventListener("click", handleLanguagePopoverOutsideClick, true);
   languageDialogRef.value?.querySelector("select")?.focus?.();
 };
 watch(() => [props.requestedSourceLanguage, props.requestedTargetLanguage, props.targetLanguage], ([source, requestedTarget, target]) => {
@@ -355,8 +371,7 @@ watch(() => [props.requestedSourceLanguage, props.requestedTargetLanguage, props
 });
 watch(() => [props.ownerContextKey, props.provider], () => {
   languagePopoverOpen.value = false;
-  window.removeEventListener("resize", updateLanguagePopoverPosition);
-  window.removeEventListener("scroll", updateLanguagePopoverPosition, true);
+  removeLanguagePopoverListeners();
   draftSource.value = props.requestedSourceLanguage || "auto";
   draftTarget.value = props.requestedTargetLanguage || props.targetLanguage || "en";
 });
@@ -406,8 +421,7 @@ if (typeof ResizeObserver !== "undefined") {
 }
 
 onBeforeUnmount(() => {
-  window.removeEventListener("resize", updateLanguagePopoverPosition);
-  window.removeEventListener("scroll", updateLanguagePopoverPosition, true);
+  removeLanguagePopoverListeners();
   labelResizeObserver?.disconnect();
   labelResizeObserver = null;
 });

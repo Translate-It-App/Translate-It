@@ -76,7 +76,12 @@ vi.mock('@/components/shared/TTSButton.vue', () => ({
 vi.mock('@/components/shared/LanguageSelector.vue', () => ({
   default: {
     name: 'LanguageSelector',
-    props: ['sourceLanguage', 'targetLanguage', 'showLabels'],
+    props: {
+      sourceLanguage: { type: String, default: '' },
+      targetLanguage: { type: String, default: '' },
+      showLabels: { type: Boolean, default: false },
+      floatingWindow: { type: Boolean, default: false },
+    },
     emits: ['update:sourceLanguage', 'update:targetLanguage'],
     template: `<div><label>Source Language<select aria-label="Source Language" :value="sourceLanguage" @change="$emit('update:sourceLanguage', $event.target.value)"><option value="auto">Auto</option><option value="en">English</option><option value="de">German</option></select></label><label>Target Language<select aria-label="Target Language" :value="targetLanguage" @change="$emit('update:targetLanguage', $event.target.value)"><option value="fa">Persian</option><option value="en">English</option></select></label></div>`,
   },
@@ -167,6 +172,8 @@ describe('TranslationWindowToolbar.vue', () => {
     await trigger.trigger('click')
     const dialog = wrapper.get('[role="dialog"]')
     expect(dialog.attributes('aria-label')).toBe('Source Language / Target Language')
+    expect(wrapper.findComponent({ name: 'LanguageSelector' }).props('showLabels')).toBe(false)
+    expect(wrapper.findComponent({ name: 'LanguageSelector' }).props('floatingWindow')).toBe(true)
     expect(dialog.find('select[aria-label="Source Language"]').exists()).toBe(true)
     expect(dialog.find('select[aria-label="Target Language"]').exists()).toBe(true)
     expect(dialog.get('[data-testid="translation-window-language-translate"]').text()).toBe('Translate')
@@ -200,7 +207,94 @@ describe('TranslationWindowToolbar.vue', () => {
     wrapper.unmount();
   });
 
+  it('dismisses on outside click without stealing focus or submitting the draft', async () => {
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      props: {
+        ...baseProps,
+        languageSelectionEnabled: true,
+        requestedSourceLanguage: 'auto',
+        requestedTargetLanguage: 'fa',
+      },
+    });
+    const trigger = wrapper.get('[data-testid="translation-window-language-pair"]');
+    await trigger.trigger('click');
+    const dialog = wrapper.get('[role="dialog"]');
+    await dialog.find('select[aria-label="Target Language"]').setValue('en');
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    outside.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(outside);
+    expect(wrapper.emitted('language-pair-submit')).toBeUndefined();
+    outside.remove();
+    wrapper.unmount();
+  });
+
+  it('keeps open for internal interactions and removes outside listeners on close and unmount', async () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      props: { ...baseProps, languageSelectionEnabled: true },
+    });
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    expect(addSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
+    const clickCallback = addSpy.mock.calls.find(([type]) => type === 'click')[1];
+    const select = wrapper.get('[role="dialog"] select[aria-label="Target Language"]');
+    select.element.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    await wrapper.get('[role="dialog"]').trigger('keydown', { key: 'Escape' });
+    expect(removeSpy).toHaveBeenCalledWith('click', expect.any(Function), true);
+    expect(removeSpy.mock.calls.filter(([type, callback]) => type === 'click' && callback === clickCallback)).toHaveLength(1);
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    wrapper.unmount();
+    expect(removeSpy.mock.calls.filter(([type, callback]) => type === 'click' && callback === clickCallback)).toHaveLength(2);
+  });
+
+  it('uses composed clicks inside a shadow-root window and dismisses other clicks in that window', async () => {
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(() => {});
+    const host = document.createElement('section');
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: shadow,
+      props: {
+        ...baseProps,
+        languageSelectionEnabled: true,
+        requestedSourceLanguage: 'auto',
+        requestedTargetLanguage: 'fa',
+      },
+    });
+    const outside = document.createElement('button');
+    shadow.append(outside);
+    const trigger = wrapper.get('[data-testid="translation-window-language-pair"]');
+    const composedClick = (element) => element.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    composedClick(trigger.element);
+    await wrapper.vm.$nextTick();
+    const select = wrapper.get('[role="dialog"] select[aria-label="Target Language"]');
+    select.element.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    await select.setValue('en');
+    focusSpy.mockClear();
+    outside.dispatchEvent(new Event('click', { bubbles: true, composed: true }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(focusSpy).not.toHaveBeenCalled();
+    expect(wrapper.emitted('language-pair-submit')).toBeUndefined();
+    composedClick(trigger.element);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[role="dialog"] select[aria-label="Target Language"]').element.value).toBe('fa');
+    wrapper.unmount();
+    host.remove();
+    focusSpy.mockRestore();
+  });
+
   it('closes and resets drafts when the owner context changes', async () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
     const wrapper = mount(TranslationWindowToolbar, {
       attachTo: document.body,
       props: {
@@ -213,8 +307,10 @@ describe('TranslationWindowToolbar.vue', () => {
       },
     });
     await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    const clickCallback = addSpy.mock.calls.find(([type]) => type === 'click')[1];
     await wrapper.get('[role="dialog"] select[aria-label="Target Language"]').setValue('en');
     await wrapper.setProps({ ownerContextKey: 'selection-2', requestedTargetLanguage: 'en' });
+    expect(removeSpy).toHaveBeenCalledWith('click', clickCallback, true);
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
     expect(wrapper.get('[role="dialog"] select[aria-label="Target Language"]').element.value).toBe('en');
@@ -244,6 +340,7 @@ describe('TranslationWindowToolbar.vue', () => {
   it('clamps the RTL popover to a narrow viewport and flips above a low trigger', async () => {
     vi.stubGlobal('innerWidth', 240);
     vi.stubGlobal('innerHeight', 720);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(216);
     const wrapper = mount(TranslationWindowToolbar, {
       attachTo: document.body,
       attrs: { dir: 'rtl' },
@@ -256,9 +353,9 @@ describe('TranslationWindowToolbar.vue', () => {
     await trigger.trigger('click');
     const popover = wrapper.get('.ti-window-language-popover');
     expect(popover.element.style.position).toBe('fixed');
+    expect(popover.element.style.width).toBe('');
     expect(Number.parseFloat(popover.element.style.left)).toBeGreaterThanOrEqual(12);
-    expect(Number.parseFloat(popover.element.style.left) + Number.parseFloat(popover.element.style.width))
-      .toBeLessThanOrEqual(228);
+    expect(Number.parseFloat(popover.element.style.left) + 216).toBeLessThanOrEqual(228);
     expect(Number.parseFloat(popover.element.style.top)).toBeLessThan(690);
     expect(Number.parseFloat(popover.element.style.maxHeight)).toBeLessThanOrEqual(696);
     wrapper.unmount();
@@ -268,7 +365,7 @@ describe('TranslationWindowToolbar.vue', () => {
     vi.stubGlobal('innerWidth', 400);
     vi.stubGlobal('innerHeight', 720);
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100);
-    for (const [direction, expectedLeft] of [['rtl', 280], ['ltr', 288]]) {
+    for (const [direction, expectedLeft] of [['rtl', 288], ['ltr', 280]]) {
       const wrapper = mount(TranslationWindowToolbar, {
         attachTo: document.body,
         attrs: { dir: direction },

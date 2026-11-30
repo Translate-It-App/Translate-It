@@ -6,10 +6,10 @@
   display: flex !important;
   align-items: center !important;
   justify-content: flex-start !important;
-  padding: 6px 12px !important;
-  gap: 6px !important;
+  padding: var(--ti-language-controls-padding, 6px 12px) !important;
+  gap: var(--ti-language-controls-gap, 6px) !important;
   background: var(--language-controls-bg-color, transparent) !important;
-  margin: 8px 12px 0 12px !important;
+  margin: var(--ti-language-controls-margin, 8px 12px 0 12px) !important;
   box-sizing: border-box !important;
   --ti-language-select-arrow-inline-end: 8px;
   --ti-language-select-arrow-width: 10px;
@@ -165,11 +165,11 @@
 
 .ti-language-select {
   box-sizing: border-box !important;
-  flex: 1 1 80px !important;
-  min-width: 70px !important;
-  max-width: 120px !important;
-  padding: 7px 8px !important;
-  font-size: 14px !important;
+  flex: var(--ti-language-select-flex, 1 1 80px) !important;
+  min-width: var(--ti-language-select-min-width, 70px) !important;
+  max-width: var(--ti-language-select-max-width, 120px) !important;
+  padding: var(--ti-language-select-padding, 7px 8px) !important;
+  font-size: var(--ti-language-select-font-size, 14px) !important;
   border: 1px solid var(--color-border, #dee2e6) !important;
   border-radius: 4px !important;
   background-color: var(--color-background, #ffffff) !important;
@@ -177,9 +177,9 @@
   appearance: none !important;
   -webkit-appearance: none !important;
   background-repeat: no-repeat !important;
-  background-position: right var(--ti-language-select-arrow-inline-end) center !important;
+  background-position: var(--ti-language-select-arrow-side, right) var(--ti-language-select-arrow-inline-end) center !important;
   background-size: var(--ti-language-select-arrow-width) 5px !important;
-  padding-right: 25px !important;
+  padding-right: var(--ti-language-select-padding-right, 25px) !important;
   vertical-align: middle !important;
   cursor: pointer !important;
   transition: border-color 0.2s ease !important;

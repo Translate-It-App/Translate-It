@@ -78,49 +78,105 @@
     direction: ltr;
     unicode-bidi: isolate;
     background: rgb(127 127 127 / 16%);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .ti-language-pair-chevron {
+    font-size: 12px;
+    line-height: 1;
+    opacity: 0.65;
   }
 
   .ti-window-language-popover {
     position: absolute;
     z-index: 3000;
-    top: calc(100% + 7px);
+    top: calc(100% + 4px);
     inset-inline-end: 0;
-    width: min(290px, calc(100vw - 24px));
-    padding: 12px;
-    border-radius: 9px;
+    width: min(270px, calc(100vw - 24px));
+    padding: 8px;
+    border: 1px solid #e8e8e8;
+    border-radius: var(--ti-window-border-radius, 14px);
     background: #fff;
-    color: #202124;
-    box-shadow: 0 4px 18px rgb(0 0 0 / 20%);
+    color: #2c3e50;
+    box-shadow: 0 3px 12px rgb(0 0 0 / 16%);
     display: grid;
-    gap: 10px;
+    gap: 4px;
     direction: inherit;
 
+    .ti-language-controls.ti-floating-window-mode {
+      --ti-language-controls-padding: 0;
+      --ti-language-controls-gap: 4px;
+      --ti-language-controls-margin: 0;
+      --language-controls-bg-color: transparent;
+      --ti-language-select-min-width: 0;
+      --ti-language-select-max-width: none;
+      --ti-language-select-flex: 1 1 0;
+      --ti-language-select-padding: 0 8px;
+      --ti-language-select-font-size: 12px;
+      --ti-language-select-padding-right: 25px;
+      --ti-language-select-arrow-side: right;
+
+      width: 100%;
+      min-width: 0;
+      flex-wrap: nowrap;
+      overflow: hidden;
+    }
+
+    .ti-language-controls.ti-floating-window-mode:where(:dir(rtl)) {
+      --ti-language-select-padding: 0 8px 0 25px;
+      --ti-language-select-padding-right: 8px;
+      --ti-language-select-arrow-side: left;
+    }
+
     .ti-language-control-group {
-      flex-direction: column;
+      flex: 1 1 0;
+      min-width: 0;
     }
 
-    .ti-language-control-label {
-      display: block;
-      font-size: 11px;
-      font-weight: 600;
+    .ti-floating-language-direction {
+      flex: 0 0 auto;
+      color: currentcolor;
+      opacity: 0.62;
+      font-size: 13px;
+
+      &:dir(rtl) {
+        transform: scaleX(-1);
+      }
     }
 
-    .ti-swap-button {
-      display: none;
+    .ti-language-select {
+      width: 100%;
+      height: 32px;
+      border-radius: 4px;
+      text-align: start;
     }
-
   }
 
   &[class~="dark"] .ti-window-language-popover {
-    background: #292a2d;
-    color: #f1f3f4;
+    background: #2d2d2d;
+    color: #e0e0e0;
+    border-color: #424242;
   }
 
   .ti-window-language-translate {
     border: 0;
-    border-radius: 5px;
-    padding: 7px 10px;
+    border-radius: 6px;
+    min-height: 28px;
+    padding: 5px 10px;
+    background: rgb(127 127 127 / 16%);
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
+    justify-self: end;
+    transition: background-color 0.15s ease;
+
+    &:hover {
+      background: rgb(127 127 127 / 26%);
+    }
   }
 
   .ti-target-language-label,

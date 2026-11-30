@@ -6,6 +6,7 @@
       'ti-language-controls--vertical': isVerticalLayout && isSidepanelContext,
       'ti-language-controls--dark': dark,
       'ti-compact-mode': compact,
+      'ti-floating-window-mode': floatingWindow,
     }"
   >
     <!-- Regular Language Selection -->
@@ -30,6 +31,9 @@
               :id="sourceSelectId"
               v-model="sourceLanguage"
               class="ti-language-select"
+              :aria-label="
+                floatingWindow ? (t('source_language_label') || 'Source Language') : undefined
+              "
               :title="sourceTitle"
               :disabled="disabled"
               @click="handleDropdownClick"
@@ -74,8 +78,8 @@
           </div>
         </div>
 
-        <!-- Swap Button -->
         <button
+          v-if="!floatingWindow"
           type="button"
           class="ti-swap-button ti-swap-button--mirrored"
           :title="swapTitle"
@@ -88,6 +92,11 @@
             :alt="swapAlt"
           />
         </button>
+        <span
+          v-else
+          class="ti-floating-language-direction"
+          aria-hidden="true"
+        >→</span>
       </template>
 
       <!-- Target Language Dropdown -->
@@ -106,7 +115,10 @@
             <select
               :id="resolvedTargetSelectId"
             v-model="targetLanguage"
-            class="ti-language-select"
+              class="ti-language-select"
+              :aria-label="
+                floatingWindow ? (t('target_language_label') || 'Target Language') : undefined
+              "
             :title="targetTitle"
             :disabled="disabled"
             @click="handleDropdownClick"
@@ -216,6 +228,10 @@ const props = defineProps({
     default: false,
   },
   compact: {
+    type: Boolean,
+    default: false,
+  },
+  floatingWindow: {
     type: Boolean,
     default: false,
   },
