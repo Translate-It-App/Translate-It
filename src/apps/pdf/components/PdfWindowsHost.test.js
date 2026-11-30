@@ -985,7 +985,6 @@ describe('PdfWindowsHost', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('EN')
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
   })
 
   it('submits a selection-local pair through the shared toolbar, retries with it, and resets it for fresh text', async () => {
@@ -1000,8 +999,7 @@ describe('PdfWindowsHost', () => {
       requestedTargetLanguage: 'fa'
     })
     sendRegularMessageMock.mockResolvedValueOnce({
-      success: true, translatedText: 'Explicit pair result',
-      sourceLanguage: 'fr', detectedSourceLanguage: 'fr', targetLanguage: 'es'
+      success: false, error: { message: 'Pair translation failed' }
     })
     toolbar.vm.$emit('language-pair-submit', { sourceLanguage: 'de', targetLanguage: 'it' })
     await flushPromises()
@@ -1009,15 +1007,25 @@ describe('PdfWindowsHost', () => {
       text: 'Pair selection', sourceLanguage: 'de', targetLanguage: 'it',
       options: { explicitWindowTarget: true }
     })
-    expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('FR → ES')
+    expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('DE → IT')
     expect(toolbar.props()).toMatchObject({ requestedSourceLanguage: 'de', requestedTargetLanguage: 'it' })
 
-    await wrapper.get('[data-testid="translation-window-footer-retry"]').trigger('click')
+    sendRegularMessageMock.mockResolvedValueOnce({
+      success: true,
+      translatedText: 'Effective pair result',
+      sourceLanguage: 'fr',
+      detectedSourceLanguage: 'fr',
+      targetLanguage: 'es'
+    })
+    await wrapper.get('.pdf-windows-host__state--error .retry-btn').trigger('click')
     await flushPromises()
     expect(sendRegularMessageMock.mock.calls.at(-1)[0].data).toMatchObject({
       text: 'Pair selection', sourceLanguage: 'de', targetLanguage: 'it',
       options: { explicitWindowTarget: true }
     })
+    expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('FR → ES')
+    expect(toolbar.props()).toMatchObject({ requestedSourceLanguage: 'de', requestedTargetLanguage: 'it' })
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
 
     toolbar.vm.$emit('provider-change', 'deepl')
     await flushPromises()
@@ -1181,7 +1189,6 @@ describe('PdfWindowsHost', () => {
 
     expect(wrapper.find('[data-testid="translation-window-toolbar-target-language"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('FA')
-    expect(wrapper.find('[data-testid="translation-window-footer-target-language"]').exists()).toBe(false)
 
     await wrapper.setProps({ pdfTargetLanguage: 'ja' })
     sendRegularMessageMock.mockResolvedValueOnce({
@@ -1221,7 +1228,6 @@ describe('PdfWindowsHost', () => {
     await openWindowFromSelectionIcon(wrapper)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="translation-window-footer-target-language"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('AUTO')
 
     wrapper.unmount()
@@ -1246,7 +1252,6 @@ describe('PdfWindowsHost', () => {
     await openWindowFromSelectionIcon(wrapper)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="translation-window-footer-target-language"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('XX-UNKNOWN')
   })
 
@@ -1264,36 +1269,6 @@ describe('PdfWindowsHost', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('EN')
-  })
-
-  it('hides the detected language badge for missing or auto source language values', async () => {
-    sendRegularMessageMock.mockResolvedValueOnce({
-      success: true,
-      translatedText: 'Auto source result',
-      sourceLanguage: 'auto',
-      mode: 'selection-manager'
-    })
-
-    await showSelectionIcon('Auto me')
-    await openWindowFromSelectionIcon(wrapper)
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
-  })
-
-  it('hides the detected language badge for unknown or invalid source language values', async () => {
-    sendRegularMessageMock.mockResolvedValueOnce({
-      success: true,
-      translatedText: 'Unknown source result',
-      sourceLanguage: 'xx-unknown',
-      mode: 'selection-manager'
-    })
-
-    await showSelectionIcon('Unknown me')
-    await openWindowFromSelectionIcon(wrapper)
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
   })
 
   it('resets the original text toggle on a new selection', async () => {
@@ -1314,7 +1289,6 @@ describe('PdfWindowsHost', () => {
 
     await openWindowFromSelectionIcon(wrapper)
     expect(wrapper.find('.pdf-windows-host__source').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="translation-window-toolbar-tts"]').attributes('data-text')).toBe('Translated text')
   })
 
@@ -1383,7 +1357,7 @@ describe('PdfWindowsHost', () => {
     expect(wrapper.find('[data-testid="pdf-windows-host-result"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="pdf-windows-host-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="pdf-windows-host-loading"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
+    expect(wrapper.find('.pdf-windows-host__translation--pdf-loading.is-loading').exists()).toBe(true)
     expect(sendRegularMessageMock).toHaveBeenCalledTimes(2)
     expect(storageSetMock).not.toHaveBeenCalled()
     expect(globalThis.__pdfWindowsHostStorageState.pdfWindowsHostLayout).toBeDefined()
@@ -1564,7 +1538,7 @@ describe('PdfWindowsHost', () => {
     expect(clipboardWriteTextMock).toHaveBeenCalledWith('Normal bold text')
   })
 
-  it('keeps the footer visible when a long translation is rendered', async () => {
+  it('renders long translations without a footer or retry action', async () => {
     sendRegularMessageMock.mockResolvedValueOnce({
       success: true,
       translatedText: Array.from({ length: 40 }, (_, index) => `Line ${index + 1}`).join('\n'),
@@ -1576,10 +1550,8 @@ describe('PdfWindowsHost', () => {
     await openWindowFromSelectionIcon(wrapper)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="translation-window-footer"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="translation-window-footer-retry"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="translation-window-footer-target-language"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="translation-window-footer"]').exists()).toBe(false)
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
     expect(wrapper.find('.pdf-windows-host__body').exists()).toBe(true)
     expect(wrapper.get('[data-testid="pdf-windows-host"]').classes()).not.toContain('pdf-windows-host--docked')
   })
@@ -1598,10 +1570,8 @@ describe('PdfWindowsHost', () => {
     expect(wrapper.find('.action-toolbar-stub').exists()).toBe(false)
     expect(wrapper.find('[data-testid="translation-window-toolbar"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="translation-window-toolbar-copy"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="translation-window-footer-retry"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="translation-window-footer-retry"]').text().trim()).toBe('')
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
     expect(wrapper.find('[data-testid="translation-window-toolbar-target-language"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="translation-window-footer-target-language"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="translation-window-toolbar-tts"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="translation-window-toolbar-provider-selector"]').exists()).toBe(true)
   })
@@ -1622,22 +1592,24 @@ describe('PdfWindowsHost', () => {
 
     await showSelectionIcon('Provider selected text 2', { x: 150, y: 210, width: 90, height: 18 })
     await flushPromises()
+    sendRegularMessageMock.mockResolvedValueOnce({
+      success: false,
+      error: { message: 'Retryable provider failure' }
+    })
     await openWindowFromSelectionIcon(wrapper)
 
-    expect(sendRegularMessageMock).toHaveBeenLastCalledWith(expect.objectContaining({
-      data: expect.objectContaining({
-        provider: 'deepl',
-        mode: 'selection-manager'
-      })
-    }))
-
+    expect(wrapper.find('.pdf-windows-host__state--error .retry-btn').exists()).toBe(true)
+    const translationRequests = sendRegularMessageMock.mock.calls
+      .map(([request]) => request)
+      .filter((request) => request?.action === 'TRANSLATE')
+    expect(translationRequests[0].data.provider).toBe('deepl')
     sendRegularMessageMock.mockResolvedValueOnce({
       success: true,
       translatedText: 'Retry with selected provider',
       mode: 'selection-manager'
     })
 
-    await wrapper.get('[data-testid="translation-window-footer-retry"]').trigger('click')
+    await wrapper.get('.pdf-windows-host__state--error .retry-btn').trigger('click')
     await flushPromises()
 
     expect(sendRegularMessageMock).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -1675,7 +1647,6 @@ describe('PdfWindowsHost', () => {
     expect(wrapper.find('[data-testid="pdf-windows-host-result"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="pdf-windows-host-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="pdf-windows-host-loading"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="translation-window-toolbar-provider-select"]').element.value).toBe('deepl')
     expect(wrapper.find('[data-testid="translation-window-toolbar-target-language"]').exists()).toBe(false)
     expect(sendRegularMessageMock).toHaveBeenCalledTimes(2)
@@ -1874,7 +1845,7 @@ describe('PdfWindowsHost', () => {
     expect(wrapper.find('[data-testid="pdf-windows-host-error"]').text()).toContain(await getErrorMessage('ERRORS_TRANSLATION_FAILED'))
     expect(wrapper.find('[data-testid="pdf-windows-host-error"]').text()).not.toContain('Provider unavailable')
 
-    await wrapper.get('[data-testid="translation-window-footer-retry"]').trigger('click')
+    await wrapper.get('.pdf-windows-host__state--error .retry-btn').trigger('click')
     await flushPromises()
 
     expect(sendRegularMessageMock).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -1888,6 +1859,7 @@ describe('PdfWindowsHost', () => {
       })
     }))
     expect(wrapper.find('[data-testid="pdf-windows-host-result"]').text()).toContain('Recovered result')
+    expect(wrapper.find('.pdf-windows-host__state--error .retry-btn').exists()).toBe(false)
   })
 
   it('renders structured MODEL_MISSING failures as safe localized errors without raw diagnostics', async () => {
@@ -1918,7 +1890,7 @@ describe('PdfWindowsHost', () => {
     await openWindowFromSelectionIcon(wrapper)
 
     expect(wrapper.find('[data-testid="pdf-windows-host-error"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="translation-window-footer-retry"]').exists()).toBe(false)
+    expect(wrapper.find('.pdf-windows-host__state--error .retry-btn').exists()).toBe(false)
   })
 
   it('never renders raw API provider response bodies', async () => {
@@ -1997,9 +1969,8 @@ describe('PdfWindowsHost', () => {
     await showSelectionIcon('Retry badge')
     await openWindowFromSelectionIcon(wrapper)
 
-    expect(wrapper.find('[data-testid="translation-window-footer-detected-language"]').exists()).toBe(false)
 
-    await wrapper.get('[data-testid="translation-window-footer-retry"]').trigger('click')
+    await wrapper.get('.pdf-windows-host__state--error .retry-btn').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('FA → FA')

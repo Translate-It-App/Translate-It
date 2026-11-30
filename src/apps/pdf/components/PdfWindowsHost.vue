@@ -133,7 +133,7 @@
         data-testid="pdf-windows-host-loading"
       >
         <TranslationDisplay
-          class="pdf-windows-host__translation"
+          class="pdf-windows-host__translation pdf-windows-host__translation--pdf-loading"
           :class="{
             'pdf-windows-host__translation--dictionary': isDictionaryResult,
             'pdf-windows-host__translation--markdown': !isDictionaryResult
@@ -178,6 +178,8 @@
           :show-tts-button="false"
           :show-fade-in-animation="false"
           :last-translation="translatedDisplayMetadata"
+          :can-retry="translationCanRetry"
+          :on-retry="retryTranslation"
         />
       </div>
 
@@ -205,16 +207,6 @@
       />
     </div>
 
-    <TranslationWindowFooter
-      class="pdf-windows-host__footer"
-      :show-retry="hasTranslatedResult || (hasError && translationCanRetry)"
-      :retry-disabled="isTranslating || !selectedText"
-      :retry-title="t('action_retry')"
-      :retry-aria-label="t('action_retry')"
-      :theme="isDarkTheme ? 'dark' : 'light'"
-      @retry="retryTranslation"
-    />
-
     <div
       v-if="isDocked"
       class="pdf-windows-host__dock-resize-handle"
@@ -231,7 +223,6 @@ import { usePdfWindowsHost } from '../composables/usePdfWindowsHost.js'
 import { useSettingsStore } from '@/features/settings/stores/settings.js'
 import LoadingSpinner from '@/components/base/LoadingSpinner.vue'
 import TranslationWindowToolbar from '@/components/shared/TranslationWindowToolbar.vue'
-import TranslationWindowFooter from '@/components/shared/TranslationWindowFooter.vue'
 import TranslationDisplay from '@/components/shared/TranslationDisplay.vue'
 import PdfTranslationIcon from './PdfTranslationIcon.vue'
 import './PdfWindowsHost.scss'

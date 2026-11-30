@@ -200,7 +200,7 @@ describe('TranslationDisplay.vue', () => {
     }
   });
 
-  it('keeps the normal loading overlay geometry while making only popup, sidepanel, and window loading surfaces transparent', () => {
+  it('keeps the normal loading overlay geometry while making only opted-in host surfaces transparent', () => {
     const cssPath = resolve(process.cwd(), 'src/components/shared/TranslationDisplay.scss');
     const root = postcss.parse(compile(cssPath, {
       importers: [{
@@ -227,6 +227,7 @@ describe('TranslationDisplay.vue', () => {
     expect(selectorText).toContain('.popup-mode.is-loading');
     expect(selectorText).toContain('.sidepanel-mode.is-loading');
     expect(selectorText).toContain('.ti-window-translation-display.is-loading');
+    expect(selectorText).toContain('.pdf-windows-host__translation--pdf-loading.is-loading');
     expect(selectorText).not.toMatch(/\.(?:standard|selection|mobile|compact)-mode\.is-loading/);
   });
 

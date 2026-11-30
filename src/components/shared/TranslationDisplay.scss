@@ -34,7 +34,8 @@
 
   &.popup-mode.is-loading,
   &.sidepanel-mode.is-loading,
-  &.ti-window-translation-display.is-loading {
+  &.ti-window-translation-display.is-loading,
+  &.pdf-windows-host__translation--pdf-loading.is-loading {
     border-color: transparent !important;
     background-color: transparent !important;
 
