@@ -1,3 +1,11 @@
+#### v1.28.1 – Released on November 30, 2026
+
+##### Fixed
+
+- Improved automatic language detection accuracy and source language display across translation interfaces.
+
+---
+
 #### v1.28.0 – Released on November 28, 2026
 
 ##### Added
