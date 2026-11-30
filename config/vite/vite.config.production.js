@@ -267,6 +267,18 @@ export default defineConfig({
           }
           
           return `assets/${name}.${hash}.${ext}`
+        },
+        minify: {
+          compress: {
+            dropConsole: true,
+            dropDebugger: true
+          },
+          mangle: {
+            reserved: ['safeConsole', 'SafeConsole']
+          },
+          codegen: {
+            legalComments: 'none'
+          }
         }
       },
       
@@ -293,27 +305,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 50, // 50KB warning threshold for production
     
     // Advanced minification
-    minify: 'terser',
-    terserOptions: {
-      compress: {
-        drop_console: true,
-        drop_debugger: true,
-        // Remove regular console calls but preserve SafeConsole methods
-        pure_funcs: ['console.log', 'console.debug', 'console.info', 'console.warn', 'console.error'],
-        passes: 2
-      },
-      mangle: {
-        safari10: true,
-        properties: {
-          regex: /^_/
-        },
-        // Preserve SafeConsole from name mangling
-        reserved: ['safeConsole', 'SafeConsole']
-      },
-      format: {
-        comments: false
-      }
-    },
+    minify: 'oxc',
     
     // No source maps in production
     sourcemap: false,

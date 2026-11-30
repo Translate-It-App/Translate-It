@@ -10,6 +10,7 @@ import { createBashEnvPreload } from './test-helpers.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const setupPath = join(root, 'scripts/setup/setup.cjs');
 const source = readFileSync(setupPath, 'utf8');
+const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const { setupProject, parseVersion, compareVersions, isSupportedNodeVersion, MIN_NODE_VERSION, getMinPnpm } = createRequire(import.meta.url)(setupPath);
 
 function runSetup({ failInstall = false, pnpmVersion = getMinPnpm() } = {}) {
@@ -93,7 +94,7 @@ describe('development setup', () => {
     expect(compareVersions('22.22.2', MIN_NODE_VERSION)).toBe(0);
     expect(compareVersions('22.22.1', MIN_NODE_VERSION)).toBe(-1);
     const minPnpm = getMinPnpm();
-    expect(minPnpm).toBe('12.11.2');
+    expect(minPnpm).toBe(packageManager.replace(/^pnpm@/, ''));
 
     const nodeBoundaries = [
       ['20.19.0', false],

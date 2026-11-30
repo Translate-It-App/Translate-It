@@ -41,7 +41,7 @@ function getMinPnpm() {
 
 function printTroubleshooting(error) {
   error('\n💡 Troubleshooting:');
-  error('   - Use Node.js 22.22.2+ in 22.x, 24.15.0+ in 24.x, or 26+ and pnpm 12.11.2.');
+  error(`   - Use Node.js 22.22.2+ in 22.x, 24.15.0+ in 24.x, or 26+ and pnpm ${getMinPnpm()}.`);
   error('   - Check your internet connection and retry: pnpm install --frozen-lockfile');
   error('   - Do not remove or regenerate pnpm-lock.yaml to resolve setup errors.');
 }

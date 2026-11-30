@@ -203,7 +203,13 @@ export async function buildBenchmarkExtension({ outputDir, mode = 'legacy', brow
       rollupOptions: {
         ...base.build.rollupOptions,
         input,
-        output: { format: 'es', entryFileNames: '[name].js', chunkFileNames: 'chunks/[name]-[hash].js', codeSplitting },
+        output: {
+          minify: base.build.rollupOptions.output.minify,
+          format: 'es',
+          entryFileNames: '[name].js',
+          chunkFileNames: 'chunks/[name]-[hash].js',
+          codeSplitting,
+        },
       },
     },
   });
@@ -388,7 +394,7 @@ function createPageBatchOverridePlugin({ batchSize, workerCap }) {
 
 function captureBuildEnvironment(config) {
   const define = config.define ?? {};
-  const compress = config.build?.terserOptions?.compress ?? {};
+  const compress = config.build?.rolldownOptions?.output?.minify?.compress ?? {};
   return {
     mode: config.mode,
     nodeEnv: process.env.NODE_ENV ?? null,
@@ -401,8 +407,8 @@ function captureBuildEnvironment(config) {
     },
     build: {
       minify: config.build?.minify ?? null,
-      dropConsole: compress.drop_console === true,
-      dropDebugger: compress.drop_debugger === true,
+      dropConsole: compress.dropConsole === true,
+      dropDebugger: compress.dropDebugger === true,
       sourcemap: config.build?.sourcemap ?? null,
       cssMinify: config.build?.cssMinify ?? null,
       esbuildDrop: Array.isArray(config.esbuild?.drop) ? [...config.esbuild.drop].sort() : [],

@@ -91,7 +91,7 @@ function validateProfile(profile, label, issues) {
   if (!exactKeys(profile.defines, defineKeys) || profile.defines.browser !== profile.browser
       || profile.defines.isProduction !== true || profile.defines.isDevelopment !== false
       || profile.defines.nodeEnv !== 'production') issues.push(`${label} production defines are missing or inconsistent.`);
-  if (!exactKeys(profile.build, buildKeys) || profile.build.minify !== 'terser'
+  if (!exactKeys(profile.build, buildKeys) || profile.build.minify !== 'oxc'
       || profile.build.dropConsole !== true || profile.build.dropDebugger !== true
       || profile.build.sourcemap !== false || profile.build.cssMinify !== true
       || !Array.isArray(profile.build.esbuildDrop)

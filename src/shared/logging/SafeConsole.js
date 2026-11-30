@@ -2,7 +2,7 @@
  * SafeConsole - Production-Safe Console Wrapper
  *
  * This console wrapper bypasses build-time removal by using alternative methods
- * that won't be detected by minifiers like Terser and ESBuild.
+ * that avoid direct console calls detected by build-time console removal.
  *
  * Features:
  * - Bypasses console removal in production builds

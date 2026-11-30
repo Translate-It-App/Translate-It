@@ -13,7 +13,15 @@ vi.mock('vite', () => ({
     if (buildFailure.value) throw new Error(buildFailure.value);
     buildConfigs.push(config);
     const role = Object.hasOwn(config.build.rollupOptions.input, 'worker') ? 'worker' : 'content';
-    const resolved = { mode: config.mode, define: { ...config.define }, build: { ...config.build }, esbuild: { ...config.esbuild } };
+    const resolved = {
+      mode: config.mode,
+      define: { ...config.define },
+      build: {
+        ...config.build,
+        rolldownOptions: { output: { minify: config.build.rollupOptions.output?.minify } },
+      },
+      esbuild: { ...config.esbuild },
+    };
     resolvedConfigOverride.value?.mutate?.[role]?.(resolved);
     for (const plugin of config.plugins ?? []) {
       if (plugin.name?.startsWith('benchmark-build-environment-') && resolvedConfigOverride.value?.skipEnvironmentFor === role) continue;
@@ -44,9 +52,11 @@ vi.mock('../../../config/vite/vite.config.base.js', () => ({
         'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'development'),
       },
       build: {
-        rollupOptions: {}, minify: production ? 'terser' : false, sourcemap: !production,
+        rollupOptions: {
+          output: production ? { minify: { compress: { dropConsole: true, dropDebugger: true } } } : {},
+        },
+        minify: production ? 'oxc' : false, sourcemap: !production,
         cssMinify: production, target: 'esnext',
-        terserOptions: production ? { compress: { drop_console: true, drop_debugger: true } } : undefined,
       },
       esbuild: { drop: production ? ['console', 'debugger'] : [] },
       plugins: options.extraPlugins,
@@ -95,6 +105,22 @@ describe('page translation benchmark build browser support', () => {
     expect(buildConfigs.map(config => config.mode)).toEqual(['production', 'production']);
   });
 
+  it('retains Oxc console and debugger removal through real Vite resolution', async () => {
+    const outputDir = await freshOutputDir();
+
+    await buildBenchmarkExtension({ outputDir });
+
+    const { resolveConfig } = await vi.importActual('vite');
+    const resolved = await resolveConfig(buildConfigs[0], 'build', 'production', 'production');
+    const output = resolved.build.rolldownOptions.output;
+
+    expect(output.minify.compress).toMatchObject({ dropConsole: true, dropDebugger: true });
+    expect(output.format).toBe('es');
+    expect(output.entryFileNames).toBe('[name].js');
+    expect(output.chunkFileNames).toBe('chunks/[name]-[hash].js');
+    expect(output.codeSplitting).toBe(false);
+  });
+
   it('builds every discovery mode from verified production configuration and restores caller NODE_ENV', async () => {
     const cases = [
       { mode: 'legacy', browser: 'chrome', priorNodeEnv: undefined },
@@ -118,7 +144,7 @@ describe('page translation benchmark build browser support', () => {
       for (const profile of [callbacks[0].worker, callbacks[0].content]) {
         expect(profile).toMatchObject({ mode: 'production', nodeEnv: 'production', browser });
         expect(profile.defines).toEqual({ browser, isProduction: true, isDevelopment: false, nodeEnv: 'production' });
-        expect(profile.build).toMatchObject({ minify: 'terser', dropConsole: true, dropDebugger: true, sourcemap: false, cssMinify: true, esbuildDrop: ['console', 'debugger'], target: 'esnext' });
+        expect(profile.build).toMatchObject({ minify: 'oxc', dropConsole: true, dropDebugger: true, sourcemap: false, cssMinify: true, esbuildDrop: ['console', 'debugger'], target: 'esnext' });
       }
       expect(validateBuildParity([{ mode, status: 'failed', environment: callbacks[0] }], [mode]).ok).toBe(false);
       expect(validateBuildParity([{ mode, status: 'passed', environment: callbacks[0] }], [mode, 'missing']).ok).toBe(false);
