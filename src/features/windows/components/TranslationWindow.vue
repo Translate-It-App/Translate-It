@@ -54,7 +54,7 @@
         :tts-idle-tooltip="t('window_tts_speak_translation')"
         :tts-playing-tooltip="t('window_tts_stop')"
         :detected-language-label="detectedLanguageName"
-        :language-selection-enabled="props.provider"
+        :language-selection-enabled="Boolean(props.provider)"
         :source-language="effectiveSourceLanguage"
         :requested-source-language="props.requestedSourceLanguage"
         :target-language="props.targetLanguage"

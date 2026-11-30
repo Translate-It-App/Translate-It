@@ -300,6 +300,7 @@ describe('TranslationWindow.vue', () => {
   });
 
   it('keeps language selection available for dictionary presentation unless provider auto-detects', async () => {
+    const vueWarning = vi.spyOn(console, 'warn');
     const wrapper = mount(TranslationWindow, {
       props: {
         ...baseProps,
@@ -310,12 +311,18 @@ describe('TranslationWindow.vue', () => {
     });
     const toolbar = wrapper.findComponent({ name: 'TranslationWindowToolbar' });
     expect(toolbar.props('isDictionary')).toBe(true);
+    expect(toolbar.props('languageSelectionEnabled')).toBe(true);
+    expect(vueWarning.mock.calls.flat().join(' ')).not.toContain(
+      'Invalid prop: type check failed for prop "languageSelectionEnabled"',
+    );
     expect(wrapper.find('[data-testid="translation-window-language-pair"]').exists()).toBe(true);
 
     await wrapper.setProps({ provider: 'vajehyab' });
     expect(toolbar.props('isDictionary')).toBe(true);
+    expect(toolbar.props('languageSelectionEnabled')).toBe(true);
     expect(wrapper.find('[data-testid="translation-window-language-pair"]').exists()).toBe(false);
     wrapper.unmount();
+    vueWarning.mockRestore();
   });
 
   it('passes and drafts the requested target when the effective target differs', async () => {
