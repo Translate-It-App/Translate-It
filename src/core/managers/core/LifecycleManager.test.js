@@ -187,6 +187,8 @@ describe('LifecycleManager legacy Select Element handler removal', () => {
 
 describe('LifecycleManager handler mapping validation', () => {
   beforeEach(() => {
+    registeredHandlers.clear()
+    registerHandlerMock.mockClear()
     loggerWarnMock.mockClear()
     loggerDebugMock.mockClear()
   })
@@ -224,6 +226,17 @@ describe('LifecycleManager handler mapping validation', () => {
     manager.validateHandlerMappings(allFunctionMappings)
 
     expect(loggerWarnMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps manual page authority internal without warning and preserves Page Translation routing', async () => {
+    const Handlers = await import('@/core/background/handlers/index.js')
+    const manager = new LifecycleManager()
+    manager.registerMessageHandlers()
+
+    expect('revokeManualPageAuthority' in Handlers).toBe(false)
+    expect(loggerWarnMock.mock.calls.flat().join(' ')).not.toContain('revokeManualPageAuthority')
+    expect(registeredHandlers.get(MessageActions.PAGE_TRANSLATE)).toBe(Handlers.handlePageTranslation)
+    expect(registeredHandlers.get(MessageActions.PAGE_RESTORE)).toBe(Handlers.handlePageTranslation)
   })
 })
 
