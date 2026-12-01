@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isStrictScored, makeReport, matchesExpected, scoreAccuracy } from './language-detection-benchmark/report.mjs';
-import { baseDataset, dataset, datasetGaps, regressionSamples, supportedLanguages } from './language-detection-benchmark/dataset.mjs';
-import { getCanonicalCode } from '../../src/shared/config/languageConstants.js';
+import { baseDataset, dataset, datasetGaps, regressionSamples, scriptSamples, supportedLanguages } from './language-detection-benchmark/dataset.mjs';
+import { getCanonicalCode, LANGUAGE_NAME_TO_CODE_MAP } from '../../src/shared/config/languageConstants.js';
 import { parseDirtySourceFiles } from './language-detection-benchmark/gitStatus.mjs';
 
 describe('language benchmark report', () => {
@@ -69,9 +69,9 @@ describe('language benchmark report', () => {
     expect([...scoredLanguages].sort()).toEqual([...supportedLanguages.filter(code => !datasetGaps.includes(code))].sort());
     expect(datasetGaps.every(code => supportedLanguages.includes(code))).toBe(true);
     expect(dataset.filter(row => row.category === 'ambiguous').length).toBeGreaterThan(0);
-    expect(datasetGaps).toEqual(['ku']);
-    expect(baseDataset).toHaveLength(386);
-    expect(dataset).toHaveLength(393);
+    expect(datasetGaps).toEqual([]);
+    expect(baseDataset).toHaveLength(392);
+    expect(dataset).toHaveLength(402);
     expect(new Set(dataset.map(row => row.id)).size).toBe(dataset.length);
     expect(regressionSamples.filter(row => row.expected != null)).toHaveLength(5);
     expect(regressionSamples.filter(row => row.expected == null && row.category === 'mixed-language')).toHaveLength(2);
@@ -80,13 +80,22 @@ describe('language benchmark report', () => {
     expect(getCanonicalCode('zh-TW')).toBe('zh-tw');
     expect(getCanonicalCode('tl')).toBe('tl');
     expect(getCanonicalCode('fil')).toBe('fil');
+    expect(LANGUAGE_NAME_TO_CODE_MAP.kurdish).toBe('ku');
+    expect(getCanonicalCode('ku')).toBe('ku');
+    expect(getCanonicalCode('ckb')).toBe('ckb');
+    expect(getCanonicalCode('kmr')).toBe('kmr');
+    expect(getCanonicalCode('kur')).toBe('kur');
+    expect(supportedLanguages).toHaveLength(73);
     const turkish = dataset.find(row => row.id === 'regression-turkish-bugun');
     const kurdish = dataset.find(row => row.id === 'regression-kurdish-kurdi');
     expect(turkish).toMatchObject({ text: 'Bugün', expected: 'tr', category: 'regression' });
-    expect(kurdish).toMatchObject({ text: 'کوردی', expected: 'ku', accuracyScope: 'out-of-map', category: 'out-of-map-regression' });
+    expect(kurdish).toMatchObject({ text: 'کوردی', expected: 'ku', category: 'regression' });
     expect(kurdish).not.toHaveProperty('candidates');
-    expect(isStrictScored(kurdish)).toBe(false);
+    expect(kurdish).not.toHaveProperty('accuracyScope');
+    expect(isStrictScored(kurdish)).toBe(true);
     expect(supportedLanguages).toContain('ku');
+    expect(scriptSamples.map(row => row.id)).toEqual(['ku-arabic-word', 'ku-arabic-sentence', 'ku-arabic-paragraph']);
+    expect(scriptSamples.every(row => row.expected === 'ku')).toBe(true);
     const filipinoTexts = new Set(dataset.filter(row => row.expected === 'fil').map(row => row.text));
     for (const row of dataset.filter(row => row.expected === 'tl')) expect(filipinoTexts.has(row.text)).toBe(false);
     for (const row of dataset.filter(row => ['tl', 'fil'].includes(row.expected))) {
@@ -123,15 +132,8 @@ describe('language benchmark report', () => {
         },
       })),
     });
-    expect(report.summary.historicallyExcludedRegressions).toHaveLength(1);
+    expect(report.summary.historicallyExcludedRegressions).toHaveLength(0);
     expect(report.summary.scoredSamples).toBe(dataset.filter(isStrictScored).length);
-    expect(report.summary.historicallyExcludedRegressions[0]).toMatchObject({
-      expected: 'ku',
-      accuracyScope: 'out-of-map',
-      accuracy: null,
-      service: { rawLanguage: null, status: 'unknown' },
-      native: { rawLanguage: 'ku', status: 'unsupported' },
-    });
     expect(report.summary.byCategory.service['out-of-map-regression']).toBeUndefined();
     const paragraphs = dataset.filter(row => row.category === 'paragraph');
     expect(new Set(paragraphs.map(row => row.text)).size).toBe(paragraphs.length);
@@ -140,8 +142,6 @@ describe('language benchmark report', () => {
       const sentences = paragraph.text.split(/(?<=[.!?。！？])\s*/u).filter(Boolean);
       expect(new Set(sentences).size).toBe(sentences.length);
     }
-    for (const code of supportedLanguages) {
-      expect(dataset.filter(row => row.expected === code).length).toBeGreaterThanOrEqual(datasetGaps.includes(code) ? 1 : 3);
-    }
+    for (const code of supportedLanguages) expect(strictCoverage.has(code)).toBe(true);
   });
 });

@@ -43,6 +43,8 @@ const phrases = {
   kk: ['сәлем', 'Бүгін ауа райы жақсы, құстар бақта ән салып жүр.'],
   km: ['សួស្តី', 'ថ្ងៃនេះអាកាសធាតុល្អ ហើយសត្វបក្សីកំពុងច្រៀង។'],
   ko: ['안녕하세요', '오늘은 날씨가 좋고 정원에서 새들이 노래합니다.'],
+  // Kurmancî samples: https://www.thekurdishacademy.com/blogs/learn-kurdish/kurdish-present-tense
+  ku: ['Kurdî', 'Silav, tu çawa yî?'],
   lo: ['ສະບາຍດີ', 'ມື້ນີ້ອາກາດດີ ແລະ ນົກຮ້ອງເພງໃນສວນ.'],
   lv: ['sveiki', 'Šodien ir jauks laiks, un dārzā dzied putni.'],
   lt: ['labas', 'Šiandien gražus oras, o sode gieda paukščiai.'],
@@ -118,6 +120,8 @@ const paragraphs = {
   kn: 'ಶನಿವಾರ ಮೀರಾ ನಗರದ ಗ್ರಂಥಾಲಯಕ್ಕೆ ಹೋಗಿ ಹೊಸ ಕಥೆಗಳ ಪುಸ್ತಕವನ್ನು ಪಡೆದಳು. ಸಂಜೆ ಅವಳು ತನ್ನ ಸಹೋದರನೊಂದಿಗೆ ಒಂದು ಅಧ್ಯಾಯವನ್ನು ಓದಿದಳು.',
   kk: 'Сенбі күні Айдана қалалық кітапханаға барып, жаңа әңгімелер жинағын алды. Кешке ол бір тарауды інісімен бірге оқыды.',
   km: 'នៅថ្ងៃសៅរ៍ សុខា បានទៅបណ្ណាល័យក្នុងសង្កាត់ ហើយខ្ចីសៀវភៅរឿងថ្មីមួយក្បាល។ ពេលល្ងាច នាងអានមួយជំពូកជាមួយប្អូនប្រុស។',
+  // Kurmancî sample text: https://www.omniglot.com/writing/kurdish.htm
+  ku: 'Hemû mirov azad û di weqar û mafan de wekhev tên dinyayê. Ew xwedî hiş û şuûr in û divê li hember hev bi zihniyeteke bratiyê bilivin.',
   ko: '토요일에 민지는 동네 도서관에 가서 새 이야기책을 빌렸습니다. 저녁에는 동생과 함께 한 장을 읽었습니다.',
   lo: 'ວັນເສົາ ມາລີໄປຫໍສະໝຸດໃນເມືອງ ແລະ ຢືມປຶ້ມນິທານເຫຼັ້ມໃໝ່. ຕອນແລງ ນາງອ່ານບົດໜຶ່ງກັບນ້ອງຊາຍ.',
   lv: 'Sestdien Elīna apmeklēja pilsētas bibliotēku un aizņēmās jaunu stāstu grāmatu. Vakarā viņa vienu nodaļu izlasīja kopā ar brāli.',
@@ -165,6 +169,18 @@ for (const [word, candidates] of ambiguousWords) {
 }
 
 export const supportedLanguages = [...new Set(Object.values(LANGUAGE_NAME_TO_CODE_MAP).map(getCanonicalCode))].sort();
+// Sorani greetings: https://www.thekurdishacademy.com/blogs/learn-kurdish/how-to-learn-sorani-kurdish
+// Arabic-script sample text: https://www.omniglot.com/writing/kurdish.htm
+export const scriptSamples = [
+  { id: 'ku-arabic-word', expected: 'ku', category: 'word', text: 'سڵاو' },
+  { id: 'ku-arabic-sentence', expected: 'ku', category: 'sentence', text: 'سڵاو هاوڕێم! چۆنی؟' },
+  {
+    id: 'ku-arabic-paragraph',
+    expected: 'ku',
+    category: 'paragraph',
+    text: 'هەموو مرۆڤ ئازاد و دوەقار و مافان دە وەکهەڤ تێن دنیایێ. ئەو خوەدی هش و شوئوورن و دڤێ لهەمبەر هەڤ بزهنیەتەکە براتیێ بلڤن.',
+  },
+];
 export const samples = supportedLanguages.flatMap(language => {
   const pair = phrases[language];
   if (!pair) return [];
@@ -193,7 +209,7 @@ export const specialSamples = [
   { id: 'ambiguous-ja-kanji', expected: null, category: 'ambiguous', text: '東京' },
   { id: 'ambiguous-short', expected: null, category: 'ambiguous', text: 'no' },
   { id: 'regression-turkish-bugun', expected: 'tr', category: 'regression', text: 'Bugün' },
-  { id: 'regression-kurdish-kurdi', expected: 'ku', accuracyScope: 'out-of-map', category: 'out-of-map-regression', text: 'کوردی' },
+  { id: 'regression-kurdish-kurdi', expected: 'ku', category: 'regression', text: 'کوردی' },
   { id: 'nonlinguistic-number', expected: null, category: 'non-linguistic', text: '12345 67890' },
   { id: 'nonlinguistic-symbols', expected: null, category: 'non-linguistic', text: '— … !!! ###' },
   { id: 'empty', expected: null, category: 'non-linguistic', text: '' },
@@ -251,4 +267,4 @@ export const regressionSamples = [
   },
 ];
 export const baseDataset = [...samples, ...specialSamples];
-export const dataset = [...baseDataset, ...regressionSamples];
+export const dataset = [...baseDataset, ...scriptSamples, ...regressionSamples];
