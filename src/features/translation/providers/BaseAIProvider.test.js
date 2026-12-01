@@ -432,12 +432,10 @@ beforeEach(() => {
         contextMetadata: {
           callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY,
           expectedFormat: ResponseFormat.STRING,
-          explicitWindowTarget: true,
           mixedLanguageRisk: true,
           contextMetadata: {
             callPurpose: TranslationCallPurpose.PARENT_RECOVERY,
             expectedFormat: ResponseFormat.JSON_OBJECT,
-            explicitWindowTarget: false,
             mixedLanguageRisk: false,
             conversationParticipates: false,
             useParentConversationLifecycle: false,
@@ -458,7 +456,6 @@ beforeEach(() => {
         expectedFormat: ResponseFormat.STRING,
         conversationParticipates: false,
         useParentConversationLifecycle: false,
-        explicitWindowTarget: true,
         mixedLanguageRisk: true,
       });
       expect(promptMetadata.semanticHint).toEqual({ role: 'content' });

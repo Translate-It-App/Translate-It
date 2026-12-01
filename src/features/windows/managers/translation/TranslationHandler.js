@@ -233,7 +233,7 @@ export class TranslationHandler {
             targetLanguage: payload.to,
             mode: payload.mode,
             contextMetadata: payload.contextMetadata,
-            options: { ...payload.options, explicitWindowTarget: translationOptions.explicitWindowTarget === true },
+            options: payload.options,
           }
         });
 

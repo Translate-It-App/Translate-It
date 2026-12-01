@@ -844,7 +844,6 @@ describe("DisplayManager Selection Window error boundary", () => {
     await manager._updateExistingWindow("new text", {
       sourceLanguage: "de",
       targetLanguage: "it",
-      explicitWindowTarget: true,
     });
 
     expect(mocks.getPresentation).toHaveBeenCalledWith(

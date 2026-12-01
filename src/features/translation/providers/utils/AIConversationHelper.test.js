@@ -565,9 +565,7 @@ describe('AIConversationHelper', () => {
   });
 
   it.each([
-    ['explicit window target', { explicitWindowTarget: true }],
     ['known mixed-language risk', { mixedLanguageRisk: true }],
-    ['nested explicit window target', { contextMetadata: { explicitWindowTarget: true } }],
     ['nested mixed-language risk', { contextMetadata: { mixedLanguageRisk: true } }],
   ])('uses forward instructions and batch template for AUTO with %s', async (_label, intent) => {
     const config = await import('@/shared/config/config.js');
@@ -631,7 +629,6 @@ describe('AIConversationHelper', () => {
     const metadata = {
       callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY,
       expectedFormat: ResponseFormat.STRING,
-      explicitWindowTarget: true,
     };
 
     const result = await AIConversationHelper.preparePromptAndText(
@@ -662,7 +659,7 @@ describe('AIConversationHelper', () => {
     shouldUseAutoPromptAsync.mockResolvedValue(false);
   });
 
-  it('renders restricted AUTO with actual stock field, batch, follow-up, and recovery templates', async () => {
+  it('renders mixed and unresolved structured AUTO with forward-only stock templates', async () => {
     const config = await import('@/shared/config/config.js');
     const actual = await vi.importActual('@/shared/config/config.js');
     const originalConfig = { ...config.CONFIG };
@@ -679,9 +676,6 @@ describe('AIConversationHelper', () => {
     const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
     shouldUseAutoPromptAsync.mockResolvedValue(true);
 
-    const explicitField = await AIConversationHelper.preparePromptAndText(
-      'Hello', 'auto', 'fa', 'content', 'ai', null, { explicitWindowTarget: true },
-    );
     const mixedField = await AIConversationHelper.preparePromptAndText(
       'Hello', 'auto', 'fa', 'content', 'ai', null, { mixedLanguageRisk: true },
     );
@@ -712,13 +706,12 @@ describe('AIConversationHelper', () => {
       'Already translated text', 'auto', 'fa', 'content', 'ai',
     );
 
-    for (const prompt of [explicitField.systemPrompt, mixedField.systemPrompt, structured.systemPrompt, followup.systemPrompt, recovery.systemPrompt, fieldRecovery.systemPrompt, parentRecovery.systemPrompt]) {
+    for (const prompt of [mixedField.systemPrompt, structured.systemPrompt, followup.systemPrompt, recovery.systemPrompt, fieldRecovery.systemPrompt, parentRecovery.systemPrompt]) {
       expect(prompt).not.toContain('from English');
       expect(prompt).not.toContain('between Detected source language and Persian');
       expect(prompt).not.toContain('from Persian into');
       expect(prompt).toContain('Persian');
     }
-    expect(explicitField.systemPrompt).toContain('target language is authoritative');
     expect(mixedField.systemPrompt).toContain('may contain multiple source languages');
     expect(structured.systemPrompt).toContain('Translate each input item into Persian.');
     expect(followup.systemPrompt).toContain('Continue translating each input item into Persian.');
@@ -726,7 +719,6 @@ describe('AIConversationHelper', () => {
     expect(fieldRecovery.systemPrompt).toContain('accurately and fluently translate text into Persian.');
     expect(fieldRecovery.systemPrompt).not.toContain('from Persian into');
     expect(parentRecovery.systemPrompt).toContain('Translate each input item into Persian.');
-    expect(explicitField.systemPrompt.match(/Request constraint:/g)).toHaveLength(1);
     expect(unrestricted.systemPrompt).toContain('from Persian into English');
     expect(unrestricted.systemPrompt).not.toContain('Request constraint:');
 

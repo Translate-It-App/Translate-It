@@ -90,21 +90,24 @@ describe('buildPrompt', () => {
     expect(prompt).not.toContain('BASE:');
   });
 
-  it('does not select reverse-capable templates for explicit targets or mixed-language risk', async () => {
+  it('uses reverse-capable templates only for AUTO Bilingual prompts and keeps mixed input forward-only', async () => {
     const config = await import('@/shared/config/config.js');
     const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
-    shouldUseAutoPromptAsync.mockResolvedValue(true);
+    shouldUseAutoPromptAsync.mockImplementation(async (sourceLanguage) => sourceLanguage === 'auto');
     config.getPromptAsync.mockResolvedValue('FORWARD $_{SOURCE} to $_{TARGET}');
     config.getPromptAutoAsync.mockResolvedValue('REVERSE into $_{TARGET}');
     config.getPromptBASEFieldAsync.mockResolvedValue('FORWARD BASE $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
     config.getPromptBASEFieldAutoAsync.mockResolvedValue('REVERSE BASE $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
 
-    for (const intent of [{ explicitWindowTarget: true }, { mixedLanguageRisk: true }]) {
-      const prompt = await buildPrompt('Hello', 'auto', 'fa', 'content', 'ai', intent);
-      expect(prompt).toContain('FORWARD BASE FORWARD the input language to Persian');
-      expect(prompt).not.toContain('REVERSE');
-      expect(prompt).toMatch(/swap\/reverse the language direction|swap or reverse the language direction/);
-    }
+    const windowPrompt = await buildPrompt('Hello', 'auto', 'fa', 'content', 'ai');
+    expect(windowPrompt).toContain('REVERSE BASE REVERSE into Persian');
+    const explicitSourcePrompt = await buildPrompt('Hello', 'en', 'fa', 'content', 'ai');
+    expect(explicitSourcePrompt).toContain('FORWARD BASE FORWARD English to Persian');
+    expect(explicitSourcePrompt).not.toContain('REVERSE');
+    const mixedPrompt = await buildPrompt('Hello', 'auto', 'fa', 'content', 'ai', { mixedLanguageRisk: true });
+    expect(mixedPrompt).toContain('FORWARD BASE FORWARD the input language to Persian');
+    expect(mixedPrompt).not.toContain('REVERSE');
+    expect(mixedPrompt).toMatch(/swap\/reverse the language direction|swap or reverse the language direction/);
   });
 
   it('uses forward templates for direct structured AUTO prompts and appends one direction constraint', async () => {
@@ -116,9 +119,7 @@ describe('buildPrompt', () => {
     config.getPromptBASEAIBatchAsync.mockResolvedValue('FORWARD BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
     config.getPromptBASEAIBatchAutoAsync.mockResolvedValue('REVERSE BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
 
-    const prompt = await buildPrompt('[{"text":"Hello"}]', 'auto', 'fa', 'select-element', 'ai', {
-      explicitWindowTarget: true,
-    });
+    const prompt = await buildPrompt('[{"text":"Hello"}]', 'auto', 'fa', 'select-element', 'ai');
 
     expect(prompt).toContain('FORWARD BATCH');
     expect(prompt).not.toContain('REVERSE');
@@ -138,9 +139,7 @@ describe('buildPrompt', () => {
     config.getPromptBASEBatchAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_BATCH);
     config.getSourceLanguageAsync.mockClear();
 
-    const prompt = await buildPrompt('Hello', 'auto', 'fa', 'content', 'ai', {
-      explicitWindowTarget: true,
-    });
+    const prompt = await buildPrompt('Hello', 'auto', 'fa', 'content', 'ai');
     const knownSourcePrompt = await buildPrompt('Hello', 'en', 'fa', 'content', 'ai');
     const jsonBatchPrompt = await buildPrompt(
       '[{"text":"Hello"}]', 'auto', 'fa', 'select-element', 'ai',
@@ -153,7 +152,7 @@ describe('buildPrompt', () => {
     expect(prompt).not.toContain('between the input language and Persian');
     expect(prompt).not.toContain('from English');
     expect(prompt).not.toContain('or from Persian into');
-    expect(prompt).toContain('target language is authoritative');
+    expect(prompt).toContain('source language is unresolved');
     expect(config.getSourceLanguageAsync).not.toHaveBeenCalled();
     expect(knownSourcePrompt).toContain('translate text from English into Persian');
     expect(knownSourcePrompt).not.toContain('between English and Persian');

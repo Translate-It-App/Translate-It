@@ -28,16 +28,13 @@ import { NewlineManager } from '@/features/translation/utils/NewlineManager.js';
 const logger = getScopedLogger(LOG_COMPONENTS.BACKGROUND, 'promptBuilder');
 
 export function getPromptDirectionConstraint({
-  explicitWindowTarget = false,
   mixedLanguageRisk = false,
   forceForwardPrompt = false,
 } = {}) {
   return [
-    explicitWindowTarget === true
-      && 'Request constraint: The requested target language is authoritative. Translate into it; do not swap or reverse the language direction.',
     mixedLanguageRisk === true
       && 'Request constraint: The input may contain multiple source languages. Translate each item into the requested target as written; do not infer one source language or swap/reverse the language direction.',
-    forceForwardPrompt === true && explicitWindowTarget !== true && mixedLanguageRisk !== true
+    forceForwardPrompt === true && mixedLanguageRisk !== true
       && 'Request constraint: The source language is unresolved. Translate into the requested target; do not assume a fixed source language or reverse the direction.',
   ].filter(Boolean).join('\n\n');
 }
@@ -130,7 +127,6 @@ export async function buildPrompt(
   providerType = 'translate',
   {
     instructionsOnly = false,
-    explicitWindowTarget = false,
     mixedLanguageRisk = false,
     forceForwardPrompt = false,
     originalMode,
@@ -156,12 +152,11 @@ export async function buildPrompt(
     ? originalMode
     : translateMode;
   const useAutoPrompt = await shouldUseAutoPromptAsync(sourceLang, bilingualMode)
-    && explicitWindowTarget !== true
     && mixedLanguageRisk !== true
     && forceForwardPrompt !== true
     && !isStructuredBatchMode(translateMode);
   const sourceUnresolved = sourceLang === 'auto' && !useAutoPrompt;
-  const direction = { explicitWindowTarget, mixedLanguageRisk, forceForwardPrompt: sourceUnresolved };
+  const direction = { mixedLanguageRisk, forceForwardPrompt: sourceUnresolved };
   const sourceName = await resolvePromptSourceName(sourceLang, useAutoPrompt);
   const targetName = capitalize(getLanguageNameFromCode(getCanonicalCode(targetLang)) || targetLang);
 

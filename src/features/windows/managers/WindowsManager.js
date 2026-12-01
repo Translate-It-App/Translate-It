@@ -187,7 +187,6 @@ export class WindowsManager extends ResourceTracker {
       this.state.setWindowLanguagePair({
         sourceLanguage: options.sourceLanguage,
         targetLanguage: options.targetLanguage,
-        explicitTarget: options.explicitWindowTarget === true,
       });
     }
     const isCurrent = () => this.state.translationGeneration === requestId;
@@ -208,7 +207,6 @@ export class WindowsManager extends ResourceTracker {
         ...options,
         ...(options.sourceLanguage ? { requestedSourceLanguage: options.sourceLanguage } : {}),
         ...(options.targetLanguage ? { targetLanguage: options.targetLanguage } : {}),
-        ...(options.explicitWindowTarget === true ? { explicitTarget: true } : {}),
       });
       return { ...result, _requestId: requestId };
     } catch (error) {
@@ -244,7 +242,6 @@ export class WindowsManager extends ResourceTracker {
     this.state.setWindowLanguagePair({
       sourceLanguage: entry.requestedSourceLanguage || 'auto',
       targetLanguage: entry.requestedTargetLanguage || entry.targetLanguage,
-      explicitTarget: entry.explicitTarget === true,
     });
     WindowsManagerEvents.updateWindow(id, {
       isLoading: false, isStreaming: false, isError: false,
@@ -256,7 +253,7 @@ export class WindowsManager extends ResourceTracker {
       providerDetectedSourceLanguage: entry.providerDetectedSourceLanguage,
       targetLanguage: entry.targetLanguage,
       requestedTargetLanguage: entry.requestedTargetLanguage || entry.targetLanguage,
-      languagePair: { sourceLanguage: entry.requestedSourceLanguage || 'auto', targetLanguage: entry.requestedTargetLanguage || entry.targetLanguage, explicitTarget: entry.explicitTarget === true },
+      languagePair: { sourceLanguage: entry.requestedSourceLanguage || 'auto', targetLanguage: entry.requestedTargetLanguage || entry.targetLanguage },
       mode: entry.mode,
       ...this._historyUpdate(entry),
     });

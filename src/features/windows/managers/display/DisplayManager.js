@@ -352,7 +352,6 @@ export class DisplayManager {
     this.state.setWindowLanguagePair?.({
       sourceLanguage: requestedSourceLanguage,
       targetLanguage: requestedTargetLanguage,
-      explicitTarget: options.explicitWindowTarget === true,
     });
     this.state.setProcessing(true);
 
@@ -629,7 +628,6 @@ export class DisplayManager {
     this.state.setWindowLanguagePair?.({
       sourceLanguage: requestedSourceLanguage,
       targetLanguage: requestedTargetLanguage,
-      explicitTarget: options.explicitWindowTarget === true,
     });
     this.state.setInitialLoadingWindow?.(windowId);
 
