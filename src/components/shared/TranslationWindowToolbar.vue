@@ -1,7 +1,9 @@
 <template>
   <div
+    ref="toolbarElement"
     class="translation-window-toolbar"
     :class="theme"
+    :style="{ '--ti-window-header-gap': compactToolbar ? '4px' : '8px' }"
     data-testid="translation-window-toolbar"
   >
     <div class="ti-header-actions">
@@ -132,9 +134,11 @@
           @mousedown.stop
           @touchstart.stop
         >
-          {{ sourceCodeLabel }}
-          <span aria-hidden="true">→</span>
-          {{ targetCodeLabel }}
+          <span class="ti-window-language-code">
+            <span>{{ sourceCodeLabel }}</span>
+            <span aria-hidden="true"> → </span>
+            <span>{{ targetCodeLabel }}</span>
+          </span>
           <MaskIcon
             class="ti-language-pair-arrow"
             :src="dropdownArrowIcon"
@@ -235,7 +239,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import "./TranslationWindowToolbar.scss";
 import ProviderSelector from "@/components/shared/ProviderSelector.vue";
 import TTSButton from "@/components/shared/TTSButton.vue";
@@ -309,6 +313,8 @@ const emit = defineEmits([
 const { t } = useUnifiedI18n();
 const lastProviderChangeValue = ref("");
 const ttsButtonRef = ref(null);
+const toolbarElement = ref(null);
+const compactToolbar = ref(false);
 const targetLabelElement = ref(null);
 const detectedLabelElement = ref(null);
 const targetLabelTitle = ref("");
@@ -409,7 +415,7 @@ const submitLanguagePair = () => {
   emit("language-pair-submit", { sourceLanguage: draftSource.value, targetLanguage: draftTarget.value });
   void closeLanguagePopover();
 };
-let labelResizeObserver = null;
+let toolbarResizeObserver = null;
 
 const setTargetLabelElement = (element) => {
   targetLabelElement.value = element;
@@ -429,31 +435,45 @@ const updateLabelTitles = () => {
     : "";
 };
 
+const updateToolbarGap = (width = toolbarElement.value?.getBoundingClientRect().width) => {
+  if (Number.isFinite(width) && width > 0) compactToolbar.value = width <= 320;
+};
+
 watch(
   [targetLabelElement, detectedLabelElement, () => props.targetLanguageLabel, () => props.detectedLanguageLabel],
   ([targetElement, detectedElement], previous = []) => {
     const [previousTarget, previousDetected] = previous;
-    if (labelResizeObserver) {
-      if (previousTarget && previousTarget !== targetElement) labelResizeObserver.unobserve(previousTarget);
-      if (previousDetected && previousDetected !== detectedElement) labelResizeObserver.unobserve(previousDetected);
+    if (toolbarResizeObserver) {
+      if (previousTarget && previousTarget !== targetElement) toolbarResizeObserver.unobserve(previousTarget);
+      if (previousDetected && previousDetected !== detectedElement) toolbarResizeObserver.unobserve(previousDetected);
     }
     updateLabelTitles();
-    if (labelResizeObserver) {
-      if (targetElement) labelResizeObserver.observe(targetElement);
-      if (detectedElement) labelResizeObserver.observe(detectedElement);
+    if (toolbarResizeObserver) {
+      if (targetElement) toolbarResizeObserver.observe(targetElement);
+      if (detectedElement) toolbarResizeObserver.observe(detectedElement);
     }
   },
   { flush: "post" },
 );
 
 if (typeof ResizeObserver !== "undefined") {
-  labelResizeObserver = new ResizeObserver(() => updateLabelTitles());
+  toolbarResizeObserver = new ResizeObserver((entries = []) => {
+    updateLabelTitles();
+    const toolbarWidth = entries.find((entry) => entry.target === toolbarElement.value)?.contentRect.width;
+    if (toolbarWidth !== undefined) updateToolbarGap(toolbarWidth);
+  });
 }
+
+onMounted(() => {
+  if (!toolbarElement.value) return;
+  updateToolbarGap();
+  toolbarResizeObserver?.observe(toolbarElement.value);
+});
 
 onBeforeUnmount(() => {
   removeLanguagePopoverListeners();
-  labelResizeObserver?.disconnect();
-  labelResizeObserver = null;
+  toolbarResizeObserver?.disconnect();
+  toolbarResizeObserver = null;
 });
 
 const handleProviderChange = (newProvider) => {

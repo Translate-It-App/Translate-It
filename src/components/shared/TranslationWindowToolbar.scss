@@ -2,13 +2,10 @@
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
+  column-gap: var(--ti-window-header-gap, 8px);
   width: 100% !important;
   min-width: 0 !important;
   overflow: visible !important;
-
-  &:has(.ti-target-language-label, .ti-detected-language-label) {
-    column-gap: 4px;
-  }
 
   &.light {
     .ti-action-btn,
@@ -16,6 +13,11 @@
     &.pdf-windows-host__toolbar .ti-window-provider-selector .ti-provider-icon-button {
       background-color: #f0f0f0 !important;
       color: #555 !important;
+    }
+
+    .ti-window-language-pair {
+      background-color: #f0f0f0;
+      color: #555;
     }
 
     .ti-detected-language-label,
@@ -38,6 +40,11 @@
       color: #e0e0e0 !important;
     }
 
+    .ti-window-language-pair {
+      background-color: #424242;
+      color: #e0e0e0;
+    }
+
     .ti-detected-language-label,
     .ti-target-language-label {
       background-color: #3c4043 !important;
@@ -56,7 +63,7 @@
   .ti-header-actions {
     display: flex !important;
     align-items: center !important;
-    gap: 8px !important;
+    gap: var(--ti-window-header-gap, 8px) !important;
     overflow: visible !important;
     min-width: 0 !important;
     flex: 0 0 auto !important;
@@ -65,7 +72,7 @@
   .ti-header-close {
     display: flex !important;
     align-items: center !important;
-    gap: 4px !important;
+    gap: var(--ti-window-header-gap, 8px) !important;
     flex: 1 1 auto !important;
     justify-content: flex-end !important;
     min-width: 0 !important;
@@ -80,8 +87,9 @@
 
   .ti-window-language-pair {
     border: 0;
-    border-radius: 10px;
-    padding: 3px 7px;
+    height: 28px;
+    box-sizing: border-box;
+    padding: 0 7px;
     font-size: 10px;
     font-weight: 700;
     white-space: nowrap;
@@ -89,10 +97,42 @@
     color: inherit;
     direction: ltr;
     unicode-bidi: isolate;
-    background: rgb(127 127 127 / 16%);
     display: inline-flex;
     align-items: center;
     gap: 3px;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .ti-window-language-code {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .ti-window-language-code > span:not([aria-hidden]) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ti-window-language-code > [aria-hidden] {
+    flex: 0 0 auto;
+  }
+
+  .ti-window-language-pair,
+  .ti-action-btn,
+  .ti-smart-tts-btn {
+    border-radius: 6px;
+    transition: background-color 0.2s ease;
+  }
+
+  .ti-window-language-pair:hover {
+    background: rgb(255 255 255 / 10%);
   }
 
   .ti-language-pair-arrow {

@@ -437,7 +437,7 @@ describe('TranslationWindowToolbar.vue', () => {
     }
   });
 
-  it('keeps long language labels constrained beside fixed controls in RTL and narrow layouts', () => {
+  it('keeps long language labels constrained beside fixed controls in RTL and narrow layouts', async () => {
     const wrapper = mount(TranslationWindowToolbar, {
       props: {
         ...baseProps,
@@ -447,20 +447,64 @@ describe('TranslationWindowToolbar.vue', () => {
       attrs: { dir: 'rtl' },
     });
     const styles = readFileSync('src/components/shared/TranslationWindowToolbar.scss', 'utf8');
+    const component = readFileSync('src/components/shared/TranslationWindowToolbar.vue', 'utf8');
 
     expect(wrapper.attributes('dir')).toBe('rtl');
     expect(wrapper.find('[data-testid="translation-window-toolbar-target-language"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="translation-window-toolbar-detected-language"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="translation-window-toolbar-close"]').attributes('aria-label')).toBe('window_close');
     expect(wrapper.findAll('.ti-action-btn')).toHaveLength(4);
-    expect(styles).toMatch(/\.ti-header-close\s*\{[^}]*gap:\s*4px/);
+    expect(styles).not.toContain('@container');
+    expect(styles).toMatch(/\.translation-window-toolbar\s*\{[^}]*column-gap:\s*var\(--ti-window-header-gap,\s*8px\)/);
+    expect(styles).toMatch(/\.ti-header-actions\s*\{[^}]*gap:\s*var\(--ti-window-header-gap,\s*8px\)\s*!important/);
+    expect(styles).toMatch(/\.ti-header-close\s*\{[^}]*gap:\s*var\(--ti-window-header-gap,\s*8px\)\s*!important/);
     expect(styles).toMatch(/\.ti-header-actions\s*\{[^}]*flex:\s*0 0 auto\s*!important/);
     expect(styles).toMatch(/\.ti-header-close\s*\{[^}]*flex:\s*1 1 auto\s*!important/);
-    expect(styles).toMatch(/&:has\(\.ti-target-language-label, \.ti-detected-language-label\)\s*\{[^}]*column-gap:\s*4px/);
+    expect(component).toContain("'--ti-window-header-gap': compactToolbar ? '4px' : '8px'");
+    const toolbar = wrapper.get('[data-testid="translation-window-toolbar"]').element;
+    const observer = resizeObservers[0];
+    expect(observer.observe).toHaveBeenCalledWith(toolbar);
+    observer.callback([{ target: toolbar, contentRect: { width: 280 } }]);
+    await wrapper.vm.$nextTick();
+    expect(toolbar.style.getPropertyValue('--ti-window-header-gap')).toBe('4px');
+    observer.callback([{ target: toolbar, contentRect: { width: 350 } }]);
+    await wrapper.vm.$nextTick();
+    expect(toolbar.style.getPropertyValue('--ti-window-header-gap')).toBe('8px');
     expect(styles).toMatch(/\.ti-target-language-label,[\s\S]*?\.ti-detected-language-label\s*\{[^}]*min-width:\s*0/);
     expect(styles).toMatch(/\.ti-target-language-label,[\s\S]*?\.ti-detected-language-label\s*\{[^}]*max-width:\s*80px/);
     expect(styles).toMatch(/\.ti-window\.is-docked \.ti-header-close\s*\{[\s\S]*?\.ti-target-language-label,[\s\S]*?\.ti-detected-language-label\s*\{[^}]*max-width:\s*none\s*;/);
     expect(styles).toMatch(/\.ti-action-btn,[\s\S]*?width:\s*28px[\s\S]*?flex:\s*0 0 28px/);
+    expect(styles).toMatch(/\.ti-window-language-pair\s*\{[^}]*height:\s*28px[^}]*box-sizing:\s*border-box/);
+    expect(styles).toMatch(/\.ti-window-language-pair-wrap\s*\{[^}]*flex:\s*0 1 auto/);
+    expect(styles).toMatch(/\.ti-window-language-pair\s*\{[^}]*max-width:\s*100%[^}]*min-width:\s*0/);
+    expect(styles).toMatch(/\.ti-window-language-code\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden/);
+    expect(styles).toMatch(/\.ti-window-language-code > span:not\(\[aria-hidden\]\)\s*\{[^}]*text-overflow:\s*ellipsis/);
+    const pairWrapper = mount(TranslationWindowToolbar, {
+      props: {
+        ...baseProps,
+        provider: 'deepl',
+        languageSelectionEnabled: true,
+        sourceLanguage: 'zh-Hant-TW',
+        targetLanguage: 'pt-BR',
+      },
+    });
+    expect(pairWrapper.find('.ti-window-language-code').text()).toBe('ZH-HANT-TW → PT-BR');
+    pairWrapper.unmount();
+    expect(styles).toMatch(/\.ti-window-language-pair,[\s\S]*?border-radius:\s*6px;[\s\S]*?transition:\s*background-color 0\.2s ease/);
+    expect(styles).toMatch(/&\.light\s*\{[\s\S]*?\.ti-window-language-pair\s*\{[^}]*background-color:\s*#f0f0f0[^}]*color:\s*#555/);
+    expect(styles).toMatch(/&\.dark\s*\{[\s\S]*?\.ti-window-language-pair\s*\{[^}]*background-color:\s*#424242[^}]*color:\s*#e0e0e0/);
+    expect(styles).toMatch(/\.ti-window-language-pair:hover\s*\{[^}]*background:\s*rgb\(255 255 255 \/ 10%\)/);
+  });
+
+  it('uses 8px symmetric horizontal padding for both floating-window headers', () => {
+    const webStyles = readFileSync('src/features/windows/components/TranslationWindow.scss', 'utf8');
+    const pdfStyles = readFileSync('src/apps/pdf/components/PdfWindowsHost.scss', 'utf8');
+
+    expect(webStyles).toMatch(/\.ti-window-header\s*\{[^}]*padding:\s*8px\s*!important/);
+    expect(pdfStyles).toMatch(/\.pdf-windows-host__header\s*\{[^}]*padding:\s*8px;/);
+    expect(pdfStyles).toMatch(/\.pdf-windows-host__header\s*\{[\s\S]*?margin:\s*-12px -12px 0/);
+    expect(webStyles).not.toContain('container: translation-window-header');
+    expect(pdfStyles).not.toContain('container: translation-window-header');
   });
 
   it('keeps the floating swap icon neutral in light and dark themes without changing shared defaults', () => {
