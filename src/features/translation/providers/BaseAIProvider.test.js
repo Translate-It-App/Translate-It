@@ -408,7 +408,8 @@ beforeEach(() => {
         callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY,
       });
 
-      const [, userText, options] = provider._callAI.mock.calls[0];
+      const [systemPrompt, userText, options] = provider._callAI.mock.calls[0];
+      expect(systemPrompt).toMatch(/\btranslate text from English into Persian\b/i);
       expect(userText).toContain('The');
       expect(userText).not.toContain('translations');
       expect(userText).not.toContain('"id":"0"');
@@ -420,20 +421,24 @@ beforeEach(() => {
       });
     });
 
-    it('overrides inherited parent metadata for the nested physical recovery call', async () => {
+    it('keeps unresolved AUTO and forward-only stock instructions through nested physical recovery', async () => {
       provider._preparePromptAndText = BaseAIProvider.prototype._preparePromptAndText.bind(provider);
       provider._callAI = vi.fn().mockResolvedValue('The');
       const promptSpy = vi.spyOn(provider, '_preparePromptAndText');
 
-      await provider.executeSequentialBatch(['The'], 'en', 'fa', {
+      await provider.executeSequentialBatch(['The'], 'auto', 'fa', {
         translateMode: 'select-element',
         expectedFormat: ResponseFormat.STRING,
         contextMetadata: {
           callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY,
           expectedFormat: ResponseFormat.STRING,
+          explicitWindowTarget: true,
+          mixedLanguageRisk: true,
           contextMetadata: {
             callPurpose: TranslationCallPurpose.PARENT_RECOVERY,
             expectedFormat: ResponseFormat.JSON_OBJECT,
+            explicitWindowTarget: false,
+            mixedLanguageRisk: false,
             conversationParticipates: false,
             useParentConversationLifecycle: false,
             semanticHint: { role: 'content' },
@@ -442,14 +447,19 @@ beforeEach(() => {
         callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY,
       });
 
-      const [, userText, options] = provider._callAI.mock.calls[0];
+      const [systemPrompt, userText, options] = provider._callAI.mock.calls[0];
       const promptMetadata = promptSpy.mock.calls[0][4];
       expect(userText).toBe('The');
+      expect(promptSpy.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
+      expect(systemPrompt).toMatch(/\btranslate\b[^\n.]*\binto Persian\b/i);
+      expect(systemPrompt).not.toMatch(/\bEnglish\b|between .* and Persian|from Persian into/i);
       expect(promptMetadata).toMatchObject({
         callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY,
         expectedFormat: ResponseFormat.STRING,
         conversationParticipates: false,
         useParentConversationLifecycle: false,
+        explicitWindowTarget: true,
+        mixedLanguageRisk: true,
       });
       expect(promptMetadata.semanticHint).toEqual({ role: 'content' });
       expect(promptMetadata.contextMetadata).toBeUndefined();

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@/shared/config/config.js', () => ({
+  CONFIG: {},
   getPromptAsync: vi.fn(),
   getPromptAutoAsync: vi.fn(),
   getPromptBASESelectAsync: vi.fn(),
@@ -64,7 +65,8 @@ describe('buildPrompt', () => {
     expect(getPromptAutoAsync).not.toHaveBeenCalled();
     expect(getPromptBASEFieldAsync).toHaveBeenCalled();
     expect(getPromptBASEFieldAutoAsync).not.toHaveBeenCalled();
-    expect(prompt).toContain('BASE: INSTRUCTIONS: translate from English to Persian');
+    expect(prompt).toContain('BASE: INSTRUCTIONS: translate from the input language to Persian');
+    expect(prompt).not.toContain('English');
     expect(prompt).not.toContain('BASE_AUTO');
   });
 
@@ -86,6 +88,82 @@ describe('buildPrompt', () => {
     expect(getPromptBASEFieldAutoAsync).toHaveBeenCalled();
     expect(prompt).toContain('BASE_AUTO: INSTRUCTIONS_AUTO: translate into Persian');
     expect(prompt).not.toContain('BASE:');
+  });
+
+  it('does not select reverse-capable templates for explicit targets or mixed-language risk', async () => {
+    const config = await import('@/shared/config/config.js');
+    const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+    shouldUseAutoPromptAsync.mockResolvedValue(true);
+    config.getPromptAsync.mockResolvedValue('FORWARD $_{SOURCE} to $_{TARGET}');
+    config.getPromptAutoAsync.mockResolvedValue('REVERSE into $_{TARGET}');
+    config.getPromptBASEFieldAsync.mockResolvedValue('FORWARD BASE $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+    config.getPromptBASEFieldAutoAsync.mockResolvedValue('REVERSE BASE $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+
+    for (const intent of [{ explicitWindowTarget: true }, { mixedLanguageRisk: true }]) {
+      const prompt = await buildPrompt('Hello', 'auto', 'fa', 'content', 'ai', intent);
+      expect(prompt).toContain('FORWARD BASE FORWARD the input language to Persian');
+      expect(prompt).not.toContain('REVERSE');
+      expect(prompt).toMatch(/swap\/reverse the language direction|swap or reverse the language direction/);
+    }
+  });
+
+  it('uses forward templates for direct structured AUTO prompts and appends one direction constraint', async () => {
+    const config = await import('@/shared/config/config.js');
+    const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+    shouldUseAutoPromptAsync.mockResolvedValue(true);
+    config.getPromptAsync.mockResolvedValue('FORWARD $_{SOURCE} to $_{TARGET}');
+    config.getPromptAutoAsync.mockResolvedValue('REVERSE into $_{TARGET}');
+    config.getPromptBASEAIBatchAsync.mockResolvedValue('FORWARD BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+    config.getPromptBASEAIBatchAutoAsync.mockResolvedValue('REVERSE BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+
+    const prompt = await buildPrompt('[{"text":"Hello"}]', 'auto', 'fa', 'select-element', 'ai', {
+      explicitWindowTarget: true,
+    });
+
+    expect(prompt).toContain('FORWARD BATCH');
+    expect(prompt).not.toContain('REVERSE');
+    expect(prompt.match(/Request constraint:/g)).toHaveLength(1);
+  });
+
+  it('renders restricted AUTO with actual stock templates without a source assumption', async () => {
+    const config = await import('@/shared/config/config.js');
+    const actual = await vi.importActual('@/shared/config/config.js');
+    const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+    const originalConfig = { ...config.CONFIG };
+    Object.assign(config.CONFIG, actual.CONFIG);
+    shouldUseAutoPromptAsync.mockResolvedValue(false);
+    config.getPromptAsync.mockResolvedValue(actual.CONFIG.PROMPT_TEMPLATE);
+    config.getPromptBASEFieldAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_FIELD);
+    config.getPromptBASEAIBatchAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_AI_BATCH);
+    config.getPromptBASEBatchAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_BATCH);
+    config.getSourceLanguageAsync.mockClear();
+
+    const prompt = await buildPrompt('Hello', 'auto', 'fa', 'content', 'ai', {
+      explicitWindowTarget: true,
+    });
+    const knownSourcePrompt = await buildPrompt('Hello', 'en', 'fa', 'content', 'ai');
+    const jsonBatchPrompt = await buildPrompt(
+      '[{"text":"Hello"}]', 'auto', 'fa', 'select-element', 'ai',
+    );
+    const delimiterBatchPrompt = await buildPrompt(
+      'Hello', 'auto', 'fa', 'select-element', 'translate',
+    );
+
+    expect(prompt).toContain('translate the input into Persian');
+    expect(prompt).not.toContain('between the input language and Persian');
+    expect(prompt).not.toContain('from English');
+    expect(prompt).not.toContain('or from Persian into');
+    expect(prompt).toContain('target language is authoritative');
+    expect(config.getSourceLanguageAsync).not.toHaveBeenCalled();
+    expect(knownSourcePrompt).toContain('translate text from English into Persian');
+    expect(knownSourcePrompt).not.toContain('between English and Persian');
+    expect(jsonBatchPrompt).toContain('Translate each input item into Persian.');
+    expect(jsonBatchPrompt).not.toContain('Translate from the input language');
+    expect(delimiterBatchPrompt).toContain('translate each text in the batch into Persian');
+    expect(delimiterBatchPrompt).not.toContain('from the input language to Persian');
+
+    for (const key of Object.keys(config.CONFIG)) delete config.CONFIG[key];
+    Object.assign(config.CONFIG, originalConfig);
   });
 
 });

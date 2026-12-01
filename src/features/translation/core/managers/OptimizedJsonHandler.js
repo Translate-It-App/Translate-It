@@ -235,6 +235,7 @@ export class OptimizedJsonHandler {
       // parent recovery inherit this fact so ProviderCoordinator does not
       // re-run semantic swap/detection per batch.
       let languagePairResolved = bypassAutoSequentialGate;
+      const autoLanguagePairPending = sourceLanguage === 'auto' && !bypassAutoSequentialGate;
 
       const self = this;
       let completedBatchCount = 0;
@@ -297,7 +298,7 @@ export class OptimizedJsonHandler {
           return logicalItem;
         };
 
-        const runParentRecoveryStage = async ({ failure, batchExecutionContext, parallelExecution, recoveryStage, fragmentLimit, violation: stageViolation }) => {
+        const runParentRecoveryStage = async ({ failure, batchExecutionContext, parallelExecution, recoveryStage, fragmentLimit, violation: stageViolation, sourceLanguage, targetLanguage, languagePairResolved }) => {
           const { parentId, violation: primaryViolation } = failure.parentRecovery;
           const violation = stageViolation || primaryViolation;
           if (!isRecoverableParentViolation(violation)) throw failure;
@@ -404,7 +405,7 @@ export class OptimizedJsonHandler {
             const response = await self._performBatchCall(
               providerInstance,
               fragment,
-              detectedSourceLanguage,
+              sourceLanguage,
               targetLanguage,
               mode,
               abortController,
@@ -651,11 +652,12 @@ export class OptimizedJsonHandler {
           return buildV3ParentResult(sourceParent, translatedText);
         };
 
-        const recoverFailedV3Parent = async (failure, batchExecutionContext, parallelExecution) => {
+        const recoverFailedV3Parent = async (failure, batchExecutionContext, parallelExecution, languagePair) => {
           const stage1 = await runParentRecoveryStage({
             failure,
             batchExecutionContext,
             parallelExecution,
+            ...languagePair,
             recoveryStage: 1,
             fragmentLimit: getParentRecoveryStageLimit(characterLimit, 1),
           });
@@ -673,6 +675,7 @@ export class OptimizedJsonHandler {
             failure: stage1.recoverableFailure,
             batchExecutionContext,
             parallelExecution,
+            ...languagePair,
             recoveryStage: 2,
             fragmentLimit: getParentRecoveryStageLimit(characterLimit, 2),
             violation: stage1.recoveryViolation,
@@ -696,7 +699,7 @@ export class OptimizedJsonHandler {
         // already-emitted identities, terminal acceptance, batchResults, streaming.
         // Shared by the success path and the outer catch (preserved prefix/suffix
         // on recovery failure) so both go through exactly-once visibility.
-        const publishResults = async (resultsToPublish, batchContext, batchIndex) => {
+        const publishResults = async (resultsToPublish, batchContext, batchIndex, languagePair) => {
           const filteredResults = [];
           const acceptedManifestUnits = [];
           for (let idx = 0; idx < resultsToPublish.length; idx++) {
@@ -733,8 +736,8 @@ export class OptimizedJsonHandler {
               filteredResults,
               batchIndex,
               batches.length,
-              targetLanguage,
-              detectedSourceLanguage,
+              languagePair.targetLanguage,
+              languagePair.sourceLanguage,
               mode,
               completedBatchCount,
               abortController,
@@ -939,6 +942,11 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
       }
 
       async function processBatch(batch, i, { parallelExecution = false } = {}) {
+        let batchLanguagePair = {
+          sourceLanguage: detectedSourceLanguage,
+          targetLanguage,
+          languagePairResolved,
+        };
         let timeoutId = null;
         let onAbort = null;
         let timeoutError = null;
@@ -1070,8 +1078,8 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
           const providerPromise = self._performBatchCall(
               providerInstance, 
               batchPayload, 
-              detectedSourceLanguage, 
-              targetLanguage, 
+              batchLanguagePair.sourceLanguage,
+              batchLanguagePair.targetLanguage,
               mode, 
               abortController, 
               messageId, 
@@ -1085,7 +1093,7 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
                parallelExecution,
                 batchExecutionContext,
                 null,
-                languagePairResolved,
+                 batchLanguagePair.languagePairResolved,
                 mixedLanguageRisk
             );
 
@@ -1116,19 +1124,38 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
 
           checkCancellation();
 
-          // Capture detected language from the first successful batch if it's currently 'auto'
-          if (!mixedLanguageRisk && !bypassAutoSequentialGate && detectedSourceLanguage === 'auto' && translatedBatchResponse?.detectedLanguage) {
-            detectedSourceLanguage = translatedBatchResponse.detectedLanguage;
-            logger.debug(`[JsonHandler] Captured detected source language: ${detectedSourceLanguage}`);
-
-            // The response lifecycle proved a concrete semantic source. Later
-            // batches and PARENT_RECOVERY inherit the resolved pair so the
-            // semantic swap/detection is not repeated for this operation.
-            // A response that keeps source unresolved (e.g. 'auto') does not
-            // upgrade the flag: per-batch AUTO behavior is preserved.
-            if (detectedSourceLanguage !== 'auto') {
-              languagePairResolved = true;
-            }
+          // Use only the complete effective execution pair; neither the legacy
+          // detectedLanguage alias nor providerDetectedSourceLanguage is authority.
+          const effectiveSourceLanguage = typeof translatedBatchResponse?.sourceLanguage === 'string'
+            ? translatedBatchResponse.sourceLanguage.trim()
+            : '';
+          const effectiveTargetLanguage = typeof translatedBatchResponse?.targetLanguage === 'string'
+            ? translatedBatchResponse.targetLanguage.trim()
+            : '';
+          const hasEffectivePair = effectiveSourceLanguage !== ''
+            && effectiveSourceLanguage.toLowerCase() !== 'auto'
+            && effectiveTargetLanguage !== ''
+            && effectiveTargetLanguage.toLowerCase() !== 'auto';
+          if (autoLanguagePairPending && !mixedLanguageRisk && hasEffectivePair) {
+            batchLanguagePair = {
+              sourceLanguage: effectiveSourceLanguage,
+              targetLanguage: effectiveTargetLanguage,
+              languagePairResolved: true,
+            };
+          }
+          if (!parallelExecution
+              && !mixedLanguageRisk
+              && !bypassAutoSequentialGate
+              && detectedSourceLanguage === 'auto'
+              && hasEffectivePair) {
+            detectedSourceLanguage = effectiveSourceLanguage;
+            targetLanguage = effectiveTargetLanguage;
+            languagePairResolved = true;
+            batchLanguagePair.languagePairResolved = true;
+            logger.debug('[JsonHandler] Captured effective language pair from first batch', {
+              sourceLanguage: detectedSourceLanguage,
+              targetLanguage,
+            });
           }
 
           const translatedBatch = (translatedBatchResponse && typeof translatedBatchResponse === 'object' && translatedBatchResponse.translatedText !== undefined)
@@ -1149,7 +1176,12 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
                 const parentRecovery = batchError.parentRecovery;
                 let recoveredParent;
                 try {
-                  recoveredParent = await recoverFailedV3Parent(batchError, batchExecutionContext, parallelExecution);
+                  recoveredParent = await recoverFailedV3Parent(
+                    batchError,
+                    batchExecutionContext,
+                    parallelExecution,
+                    batchLanguagePair,
+                  );
                 } catch (recoveryError) {
                   const normalizedRecoveryError = recoveryError?.name === 'AbortError'
                     && !recoveryError?.type
@@ -1191,7 +1223,7 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
               }
             }
           checkCancellation();
-          await publishResults(completeResults, batchExecutionContext, i);
+          await publishResults(completeResults, batchExecutionContext, i, batchLanguagePair);
           
           const statsAfter = statsManager.getSessionSummary(sessionId);
           if (statsAfter) {
@@ -1252,7 +1284,7 @@ hasErrors = true;
              // Recovery failed (or a later parent violated after a recovery): keep
              // the valid prefix/suffix collected before the failing parent instead
              // of discarding the whole batch. publishResults already counts the batch.
-             await publishResults(preservedResults, batchExecutionContext, i);
+              await publishResults(preservedResults, batchExecutionContext, i, batchLanguagePair);
            } else {
              batchResults[i] = [];
              // Count the attempted batch to keep progress accounting stable.

@@ -17,6 +17,7 @@ import { queueManager } from './QueueManager.js';
 import { PROVIDER_CONFIGURATIONS } from './ProviderConfigurations.js';
 import { ResponseFormat } from "@/shared/config/translationConstants.js";
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
+import { TranslationMode } from "@/shared/config/config.js";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { isFatalError, isTransientError, matchErrorToType } from "@/shared/error-management/ErrorMatcher.js";
 import { TranslationCallPurpose } from '@/features/translation/providers/ProviderConstants.js';
@@ -141,13 +142,49 @@ describe('ProviderCoordinator', () => {
       expect(ordinary.targetLanguage).toBe('en');
     });
 
-    it('should keep explicit sources authoritative without bilingual swapping', async () => {
+    it('lets ordinary explicit inputs use bilingual direction without AUTO source detection', async () => {
       const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      LanguageSwappingService.applyLanguageSwapping.mockResolvedValue(['fa', 'de']);
       const result = await providerCoordinator.execute(mockProvider, 'Persian text', 'de', 'fa');
 
+      expect(LanguageSwappingService.applyLanguageSwapping).toHaveBeenCalledWith(
+        'Persian text', 'de', 'fa', 'de', expect.not.objectContaining({ detection: expect.anything() }),
+      );
+      expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'de' });
+    });
+
+    it('shares preference metadata with swapping without using it to resolve AUTO', async () => {
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      const detection = { language: 'fa', provenance: 'user-language', confidence: 'low', reliable: false };
+      LanguageDetectionService.detectDetailed.mockResolvedValue(detection);
+
+      const result = await providerCoordinator.execute(mockProvider, 'کتاب', AUTO_DETECT_VALUE, 'en');
+
+      expect(LanguageDetectionService.detectDetailed).toHaveBeenCalledTimes(1);
+      expect(LanguageSwappingService.applyLanguageSwapping).toHaveBeenCalledWith(
+        'کتاب', AUTO_DETECT_VALUE, 'en', AUTO_DETECT_VALUE, expect.objectContaining({ detection }),
+      );
+      expect(result).toMatchObject({ sourceLanguage: AUTO_DETECT_VALUE, targetLanguage: 'en' });
+    });
+
+    it.each([AUTO_DETECT_VALUE, 'en'])('keeps an explicit window target with source %s', async (source) => {
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      LanguageDetectionService.detectDetailed.mockResolvedValue({
+        language: 'fa', provenance: 'user-language', confidence: 'low', reliable: false,
+      });
+      LanguageSwappingService.applyLanguageSwapping.mockResolvedValue(['fa', 'en']);
+      const result = await providerCoordinator.execute(
+        mockProvider, 'کتاب', source, 'fa', { explicitWindowTarget: true },
+      );
       expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
-      expect(result.sourceLanguage).toBe('de');
-      expect(result.targetLanguage).toBe('fa');
+      expect(result).toMatchObject({ sourceLanguage: source, targetLanguage: 'fa' });
+      expect(mockProvider.translate).toHaveBeenCalledWith(
+        expect.anything(), source, 'fa', expect.objectContaining({ explicitWindowTarget: true }),
+      );
     });
 
     it('uses trusted AUTO detection without registering feedback', async () => {
@@ -176,7 +213,7 @@ describe('ProviderCoordinator', () => {
       expect(result.sourceLanguage).toBe('auto');
       expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
       expect(mockProvider.translate).toHaveBeenCalledWith(
-        expect.anything(), 'auto', 'fa', expect.anything(),
+        expect.anything(), 'auto', 'fa', expect.objectContaining({ mixedLanguageRisk: true }),
       );
     });
 
@@ -257,6 +294,7 @@ describe('ProviderCoordinator', () => {
 
     it('does not invent a source for Vajehyab when detection is unknown', async () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
 
       mockProvider.providerName = 'Vajehyab';
       LanguageDetectionService.detectDetailed.mockResolvedValue({
@@ -271,22 +309,22 @@ describe('ProviderCoordinator', () => {
         expect.anything(), 'auto', 'fa', expect.anything()
       );
       expect(result.sourceLanguage).toBe('auto');
-    });
-
-    it('does not detect or swap for an explicit source in V3 requests', async () => {
-      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
-      
-      const v3Text = [
-        { t: 'سلام دنیا', i: 'n1' },
-        { t: 'چطوری؟', i: 'n2' }
-      ];
-
-      await providerCoordinator.execute(
-        mockProvider, v3Text, 'en', 'fa'
-      );
-
       expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
     });
+
+    it.each([TranslationMode.Select_Element, TranslationMode.Subtitle])(
+      'does not detect or swap for explicit source batch requests in %s', async (mode) => {
+        const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+        const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+        const v3Text = [
+          { t: 'سلام دنیا', i: 'n1' },
+          { t: 'چطوری؟', i: 'n2' },
+        ];
+        await providerCoordinator.execute(mockProvider, v3Text, 'en', 'fa', { mode });
+        expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
+        expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('Queue retry policy snapshot', () => {

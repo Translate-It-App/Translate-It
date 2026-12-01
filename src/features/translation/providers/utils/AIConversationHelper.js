@@ -3,7 +3,12 @@
  * Optimized for token reduction while maintaining quality for small LLMs.
  */
 
-import { buildPrompt } from "@/features/translation/utils/promptBuilder.js";
+import {
+  buildPrompt,
+  getPromptDirectionConstraint,
+  makeStockPromptForwardOnly,
+  resolvePromptSourceName,
+} from "@/features/translation/utils/promptBuilder.js";
 import { ResponseFormat } from '@/shared/config/translationConstants.js';
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
@@ -27,6 +32,7 @@ import {
 } from '@/shared/config/config.js';
 import { NewlineManager } from '@/features/translation/utils/NewlineManager.js';
 import { shouldUseAutoPromptAsync } from '@/features/translation/utils/bilingualPromptHelper.js';
+import { isStructuredBatchMode } from '@/features/translation/utils/translationModeHelper.js';
 import { buildSemanticInstructions } from './SemanticPromptBuilder.js';
 import { TranslationCallPurpose } from '../ProviderConstants.js';
 import { HISTORICAL_PROMPT_DEFAULTS } from '@/shared/config/promptHistoricalDefaults.js';
@@ -324,8 +330,15 @@ export const AIConversationHelper = {
     ]);
 
     // Flatten contextMetadata if it's nested (compatibility with Select Element context passing)
-    const metadata = contextMetadata?.contextMetadata 
-      ? { ...contextMetadata, ...contextMetadata.contextMetadata } 
+    const nestedMetadata = contextMetadata?.contextMetadata;
+    const metadata = nestedMetadata
+      ? {
+        ...contextMetadata,
+        ...nestedMetadata,
+        // Request-scoped safety intent must not be erased by nested context.
+        explicitWindowTarget: contextMetadata.explicitWindowTarget === true || nestedMetadata.explicitWindowTarget === true,
+        mixedLanguageRisk: contextMetadata.mixedLanguageRisk === true || nestedMetadata.mixedLanguageRisk === true,
+      }
       : contextMetadata;
     const textsArray = Array.isArray(text) ? text : [text];
     const hasGroupedUnits = textsArray.some((item) => (
@@ -340,21 +353,24 @@ export const AIConversationHelper = {
     ));
 
     const { getLanguageNameFromCode, getCanonicalCode } = await import('@/shared/config/languageConstants.js');
-    const { getSourceLanguageAsync } = await import('@/shared/config/config.js');
-    
-    // Use consistent language name logic with capitalization (matches promptBuilder.js)
     const capitalize = (s) => s.charAt(0).toUpperCase() + s.slice(1);
     const isStructuredRecovery = metadata?.callPurpose === TranslationCallPurpose.STRUCTURED_RECOVERY;
     const isScalarStructuredRecovery = isStructuredRecovery && metadata?.expectedFormat === ResponseFormat.STRING;
     const effectiveTranslateMode = isScalarStructuredRecovery ? TranslationMode.Field : translateMode;
-    const useAutoPrompt = await shouldUseAutoPromptAsync(sourceLang, effectiveTranslateMode);
+    const bilingualMode = effectiveTranslateMode === TranslationMode.Dictionary_Translation && metadata?.originalMode
+      ? metadata.originalMode
+      : effectiveTranslateMode;
+    const autoPromptEnabled = await shouldUseAutoPromptAsync(sourceLang, bilingualMode);
+    const hasReversePromptRestriction = metadata?.explicitWindowTarget === true
+      || metadata?.mixedLanguageRisk === true;
+    const isRecoveryCall = metadata?.callPurpose === TranslationCallPurpose.STRUCTURED_RECOVERY
+      || metadata?.callPurpose === TranslationCallPurpose.PARENT_RECOVERY;
+    const isStructuredAutoUnresolved = sourceLang === 'auto'
+      && (isStructuredBatchMode(translateMode) || isRecoveryCall);
+    const useAutoPrompt = autoPromptEnabled && !hasReversePromptRestriction && !isStructuredAutoUnresolved;
+    const sourceUnresolved = sourceLang === 'auto' && !useAutoPrompt;
     
-    let actualSourceLang = sourceLang === 'auto' ? await getSourceLanguageAsync() : sourceLang;
-    if (actualSourceLang === 'auto') {
-      actualSourceLang = 'en';
-    }
-
-    const sourceName = capitalize(getLanguageNameFromCode(getCanonicalCode(actualSourceLang)) || actualSourceLang);
+    const sourceName = await resolvePromptSourceName(sourceLang, useAutoPrompt);
     const targetName = capitalize(getLanguageNameFromCode(getCanonicalCode(targetLang)) || targetLang);
     let promptTemplate;
     const isDictionary = translateMode === TranslationMode.Dictionary_Translation;
@@ -398,6 +414,7 @@ export const AIConversationHelper = {
           ? await getPromptBASEAIFollowupAsync()
           : await getPromptBASEAIBatchAsync();
       }
+      promptTemplate = makeStockPromptForwardOnly(promptTemplate, { sourceUnresolved });
 
       if (useFollowup) {
         promptTemplate += `\n\nCRITICAL: Keep original JSON structure. Result must be ONLY JSON. Target Language: ${targetName}.`;
@@ -411,7 +428,13 @@ export const AIConversationHelper = {
         targetLang,
         isScalarStructuredRecovery ? TranslationMode.Field : translateMode,
         providerType,
-        { instructionsOnly: true },
+        {
+          instructionsOnly: true,
+          explicitWindowTarget: metadata?.explicitWindowTarget === true,
+          mixedLanguageRisk: metadata?.mixedLanguageRisk === true,
+          forceForwardPrompt: hasReversePromptRestriction || isStructuredAutoUnresolved,
+          originalMode: metadata?.originalMode,
+        },
       );
     }
 
@@ -425,9 +448,9 @@ export const AIConversationHelper = {
         .replace(/\$_{TEXT}\s*/g, '')  // Remove $_{TEXT} placeholder to prevent nesting
         .replace(/\n\s*$/g, '');        // Remove trailing empty lines
     } else {
-      const promptInstructionsTemplate = useAutoPrompt
+      const promptInstructionsTemplate = makeStockPromptForwardOnly(useAutoPrompt
         ? await getPromptAutoAsync()
-        : await getPromptAsync();
+        : await getPromptAsync(), { sourceUnresolved });
 
       // Remove $_{TEXT} from prompt instructions since it will be replaced in the base prompt
       const promptInstructionsWithoutText = promptInstructionsTemplate
@@ -564,6 +587,14 @@ export const AIConversationHelper = {
     }
 
     let finalSystemPrompt = systemPrompt;
+    const directionConstraint = getPromptDirectionConstraint({
+      explicitWindowTarget: metadata?.explicitWindowTarget === true,
+      mixedLanguageRisk: metadata?.mixedLanguageRisk === true,
+      forceForwardPrompt: sourceUnresolved,
+    });
+    if (directionConstraint && (shouldUseBatchPrompt || customEditableBase)) {
+      finalSystemPrompt += `\n\n${directionConstraint}`;
+    }
 
     // Inject context only for DOM-related modes if enabled
     const contextSupportedMode = translateMode === TranslationMode.Select_Element ||

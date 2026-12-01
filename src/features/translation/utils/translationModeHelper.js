@@ -29,6 +29,10 @@ export const STRUCTURAL_MODES = [
   TranslationMode.Field
 ];
 
+export const isStructuredBatchMode = (mode) => mode != null && (
+  mode === TranslationMode.Select_Element || mode === TranslationMode.Page || mode === TranslationMode.PDF
+);
+
 /**
  * Determine if a provider (either by name string or class constructor) supports dictionary mode.
  * @param {string|object} provider - Provider name string or provider class constructor

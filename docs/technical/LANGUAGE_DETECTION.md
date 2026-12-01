@@ -12,7 +12,7 @@ The i18n lazy-loading layer is only a consumer of detection results. It does not
 
 ## Architecture & Flow
 
-Explicit source-language selection takes precedence and bypasses Auto detection and bilingual swapping. In Auto mode, one sanitized sample is sent to the browser API; only the primary code is normalized through the shared language catalog. A reliable, compatible native result may provide trusted source evidence. Otherwise, a compatible preference may be returned as a low-confidence fallback when the sample uses exactly one supported writing script. If no compatible preference exists, a usable but unreliable native candidate remains low-confidence metadata; if there is no usable candidate, the result is unknown. Preferences and unreliable native candidates are weak evidence, so they preserve AUTO source resolution.
+An explicit source bypasses AUTO source resolution. An eligible interactive request may still detect the input language solely to choose a bilingual direction. One sanitized sample is sent to the browser API; only the primary code is normalized through the shared language catalog. A reliable, compatible native result may provide trusted source evidence. Otherwise, a compatible preference may be returned as a low-confidence fallback when the sample uses exactly one supported writing script. If no compatible preference exists, a usable but unreliable native candidate remains low-confidence metadata; if there is no usable candidate, the result is unknown.
 
 The service has two separate responsibilities:
 1. **Language identification**: browser-native detection with conservative validation and a preference fallback.
@@ -25,8 +25,8 @@ The service has two separate responsibilities:
 
 ### Detection Flow
 ```
-    Explicit source? ── yes ──▶ use it; do not detect or swap
-           │ no
+    AUTO source resolution or eligible interactive Bilingual decision?
+           │ yes
            ▼
     sanitize internal V3 markers
            ▼
@@ -35,12 +35,18 @@ The service has two separate responsibilities:
             ├─ reliable, compatible primary ──▶ trusted native result
             │
             └─ otherwise
-                 ├─ compatible preference ──▶ low-confidence fallback metadata; keep source AUTO
+                 ├─ compatible preference ──▶ low confidence; interactive direction only
                  ├─ no preference, usable unreliable candidate ──▶ low-confidence native metadata; keep source AUTO
                  └─ no usable candidate ──▶ unknown; keep source AUTO
 ```
 
-The service has no language-detection result cache, short/long text split, unique-character language guesses, or hard-coded language defaults. It does not interpret the native API's `percentage` as confidence. Distribution percentages only indicate possible mixed-language content. An unreliable but usable native candidate remains low-confidence metadata if no compatible preference supplies advisory metadata; neither is used to resolve a translation source. Clearly incompatible native script results are rejected using conservative script-family compatibility, not language-specific text heuristics.
+The service has no language-detection result cache, short/long text split, unique-character language guesses, or hard-coded language defaults. It does not interpret the native API's `percentage` as confidence. Distribution percentages only indicate possible mixed-language content. An unreliable but usable native candidate remains low-confidence metadata if no compatible preference supplies advisory metadata; neither is used for general AUTO source resolution. Clearly incompatible native script results are rejected using conservative script-family compatibility, not language-specific text heuristics.
+
+### Interactive Bilingual Direction
+
+For a capable provider and an enabled interaction, `LanguageSwappingService` may reverse an AUTO or ordinary explicit-source request when trusted detection or a script-compatible preference matches the requested target. The reverse destination is a distinct configured source, a distinct requested source if needed, or English when it is distinct. Unreliable native guesses alone, unknown results, mixed-language risk, and window-explicit targets do not authorize a local reversal. The trusted AUTO-only Dictionary exception still applies when ordinary Bilingual is off. A preference selects direction only; it does not promote an otherwise unswapped AUTO source, enable same-language skips, or influence scheduling.
+
+An explicit window target remains authoritative even when it equals the default. For an explicit target, known mixed-language input, or unresolved structured work (including recovery), stock AI prompts direct translation only into the requested target. An unresolved AUTO source stays unspecified; the prompt does not substitute the configured source or English.
 
 ---
 
@@ -80,7 +86,7 @@ Provider-reported source-language metadata may be retained for display, but is n
 ### Operation Source Resolution
 
 Detection, operation source resolution, and scheduling are separate concerns.
-`src/features/translation/core/OperationSourceLanguageResolver.js` builds one bounded representative sample, reuses one detailed detection result, and returns an explicit `canBypassSequentialGate` decision with a stable reason. Only reliable native evidence may resolve an AUTO source or authorize bilingual swapping; explicit sources bypass both. Mixed-language distribution or mixed-script operation evidence keeps source AUTO, disables swapping, and denies sequential-gate bypass. That mixed-risk decision remains in force through structured-operation first-batch fallback, sibling batches, and parent recovery, and through the Page session's unresolved source handoffs; later local detection cannot promote AUTO or apply bilingual swapping. The existing first-provider-batch gate and serialized Page handoff remain in place. Page samples are drawn only from the first batch, not the entire lazily discovered page, so they do not establish the language of unseen content or guarantee detection of mixed-language pages. A Page session reuses only a trusted resolved canonical source/target pair for sibling batches.
+`src/features/translation/core/OperationSourceLanguageResolver.js` builds one bounded representative sample, reuses one detailed detection result, and returns an explicit `canBypassSequentialGate` decision with a stable reason. For Select Element, Whole Page, and PDF page/block translation, only reliable native evidence may locally resolve an AUTO source or authorize a swap; explicit sources bypass both. Mixed-language distribution or mixed-script operation evidence keeps source AUTO, disables swapping, and denies sequential-gate bypass. That mixed-risk decision remains in force through structured-operation first-batch fallback, sibling batches, and parent recovery, and through the Page session's unresolved source handoffs. The existing first-provider-batch gate and serialized Page handoff remain in place. A structured fallback can reuse a complete effective pair, never a source-only or display detection result. Page samples are drawn only from the first batch, not the entire lazily discovered page, so they do not establish the language of unseen content or guarantee detection of mixed-language pages.
 
 Only a reliable, high-confidence native result can qualify for the stateless AUTO fast path:
 
@@ -107,7 +113,7 @@ A Vue composable providing reactive direction state for components (`direction`,
 
 Native results are normalized through the shared language-code mappings, then rejected if the normalized code is not in the extension's language catalog. Known aliases include legacy Hebrew `iw`, Norwegian Bokmål `nb`, and Chinese language/script/region variants.
 
-Only the primary native candidate is considered; a supported secondary candidate cannot replace an unsupported primary. A reliable unsupported primary remains unknown. For absent or unreliable native detection, preferences may supply low-confidence advisory metadata when the sample contains exactly one supported script family and the selected language is allowed for that preference. Clearly incompatible native script results are rejected, and a compatible preference may then be used as advisory metadata. Preference results never authorize source resolution, bilingual swapping, same-language skip, or sequential-gate bypass. For example, an Arabic-script preference may serve as advisory metadata for `سلام` or `مرحبا`, but it is not proof that the text is Persian or Arabic. Mixed scripts, including Cyrillic/Latin or other unrecognized-script/Latin mixtures, do not use a preference fallback.
+Only the primary native candidate is considered; a supported secondary candidate cannot replace an unsupported primary. A reliable unsupported primary remains unknown. For absent or unreliable native detection, preferences may supply low-confidence advisory metadata when the sample contains exactly one supported script family and the selected language is allowed for that preference. Clearly incompatible native script results are rejected, and a compatible preference may then be used. For example, an Arabic-script preference can select interactive direction for `سلام` or `مرحبا`, but it is not proof that the text is Persian or Arabic. Mixed scripts, including Cyrillic/Latin or other unrecognized-script/Latin mixtures, do not use a preference fallback.
 
 ---
 
@@ -115,7 +121,7 @@ Only the primary native candidate is considered; a supported secondary candidate
 
 ### Detection vs. Provider Support
 
-Detection does not imply that every provider supports the detected code. In Auto mode, weak, mixed, or unknown detection leaves the source as `auto` for providers that declare Auto support. A translation source is made concrete only from reliable native evidence; weak candidates and preferences remain internal metadata/advisory results. Provider-specific adapters retain their own Auto encoding and capability constraints.
+Detection does not imply that every provider supports the detected code. Outside an authorized interactive swap, weak, mixed, or unknown detection leaves the source as `auto` for providers that declare Auto support. Provider-specific adapters retain their own Auto encoding and capability constraints.
 
 ---
 

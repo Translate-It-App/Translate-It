@@ -10,6 +10,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { LanguageSwappingService } from "@/features/translation/providers/LanguageSwappingService.js";
 import { LanguageDetectionService, isTrustedSourceDetection } from "@/shared/services/LanguageDetectionService.js";
+import { isStructuredBatchMode } from "@/features/translation/utils/translationModeHelper.js";
 import { AIResponseParser } from "@/features/translation/providers/utils/AIResponseParser.js";
 import { TranslationMode } from "@/shared/config/config.js";
 import { getProviderConfiguration } from "@/features/translation/core/ProviderConfigurations.js";
@@ -30,6 +31,7 @@ export class ProviderCoordinator {
     const providerName = provider.providerName;
     const { messageId, engine, sessionId, mode } = options;
     const translateMode = mode || TranslationMode.Selection;
+    const autoSource = sourceLang === AUTO_DETECT_VALUE;
     const languagePairResolved = options.languagePairResolved === true;
     const mixedLanguageRisk = options.mixedLanguageRisk === true;
 
@@ -67,14 +69,19 @@ export class ProviderCoordinator {
       const manifest = findProviderById(providerId);
       const supportsBilingual = manifest?.features?.includes('bilingual') ?? true;
 
-      // Explicit source selections are authoritative; only AUTO may use detection.
-      const detection = !mixedLanguageRisk && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE
+      // Only AUTO uses detection for source resolution. For explicit inputs the
+      // swap service may detect solely to choose interactive direction.
+      const detection = !mixedLanguageRisk && !languagePairResolved && autoSource
         ? await LanguageDetectionService.detectDetailed(sampleText, { url: options.url })
         : null;
       const trustedDetectedLanguage = isTrustedSourceDetection(detection) ? detection.language : null;
+      const structured = isStructuredBatchMode(translateMode) || isStructuredBatchMode(options.originalMode);
+      const subtitle = translateMode === TranslationMode.Subtitle;
+      if (detection?.mixedLanguage) options.mixedLanguageRisk = true;
 
       // 1a. Apply Language Swapping (Bilingual Logic)
-      if (!options.explicitWindowTarget && !mixedLanguageRisk && supportsBilingual && !languagePairResolved && sourceLang === AUTO_DETECT_VALUE && !detection?.mixedLanguage) {
+      if (!options.explicitWindowTarget && !options.mixedLanguageRisk && supportsBilingual && !languagePairResolved
+        && (autoSource || (!structured && !subtitle))) {
         const [swappedSource, swappedTarget] = await LanguageSwappingService.applyLanguageSwapping(
           sampleText,
           sourceLang,
@@ -84,7 +91,8 @@ export class ProviderCoordinator {
             providerName, 
             mode: translateMode,
             originalMode: options.originalMode, // Prioritize original interaction mode
-            detectedLanguage: trustedDetectedLanguage,
+            ...(autoSource && { detection }),
+            ...(subtitle && { requireTrustedDetection: true }),
           }
         );
 
@@ -104,7 +112,7 @@ export class ProviderCoordinator {
           // we force it back to 'auto' for traditional providers.
           // This allows Google/Bing to handle per-item detection within the batch,
           // preventing the skipping of English items in a "mostly Farsi" batch.
-          if ((translateMode === TranslationMode.Page || translateMode === TranslationMode.Select_Element || translateMode === TranslationMode.PDF) && detectedLanguage === processedTargetLang) {
+          if (structured && detectedLanguage === processedTargetLang) {
             logger.debug(`[Coordinator] Source matches target in ${translateMode} mode (${detectedLanguage}). Forcing auto to prevent skipping.`);
             processedSourceLang = AUTO_DETECT_VALUE;
           } else {

@@ -802,7 +802,13 @@ describe('OptimizedJsonHandler', () => {
       const fragment1 = { t: `${m3}C`, i: 'n1', blockId: 'g1', isV3Fragment: true, parentId: 'g1', fragmentIndex: 1, fragmentCount: 2, fragmentJoinerBefore: ' ' };
       mockEngine.createIntelligentBatches = vi.fn(() => [[fragment0], [fragment1]]);
       mockProvider.translate
-        .mockResolvedValueOnce({ translatedText: [`A${m2}B`], detectedLanguage: 'en' })
+        .mockResolvedValueOnce({
+          translatedText: [`A${m2}B`],
+          detectedLanguage: 'de',
+          providerDetectedSourceLanguage: 'ja',
+          sourceLanguage: 'fa',
+          targetLanguage: 'en',
+        })
         .mockResolvedValueOnce({ translatedText: [`${m3}${m3}C`] })
         .mockResolvedValueOnce({ translatedText: [
           { id: 'parent-1-0', i: 'parent-1-0', text: 'A' },
@@ -819,19 +825,19 @@ describe('OptimizedJsonHandler', () => {
       expect(result.success).toBe(true);
       expect(mockProvider.translate).toHaveBeenCalledTimes(3);
 
-      // First batch runs unresolved; it proves 'en' via detectedLanguage.
+      // First batch runs unresolved, then returns the effective fa→en pair.
       expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
       expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
 
       // Second batch inherits the resolved pair.
-      expect(mockProvider.translate.mock.calls[1].slice(1, 3)).toEqual(['en', 'fa']);
+      expect(mockProvider.translate.mock.calls[1].slice(1, 3)).toEqual(['fa', 'en']);
       expect(mockProvider.translate.mock.calls[1][3].languagePairResolved).toBe(true);
 
       // PARENT_RECOVERY inherits the parent batch's resolved pair and skips
       // semantic swap/detection, without re-running the bypass decision.
       const recoveryCall = mockProvider.translate.mock.calls[2];
       expect(recoveryCall[3].callPurpose).toBe(TranslationCallPurpose.PARENT_RECOVERY);
-      expect(recoveryCall.slice(1, 3)).toEqual(['en', 'fa']);
+      expect(recoveryCall.slice(1, 3)).toEqual(['fa', 'en']);
       expect(recoveryCall[3].languagePairResolved).toBe(true);
     });
 
@@ -848,7 +854,13 @@ describe('OptimizedJsonHandler', () => {
         bypassReason: 'MIXED_LANGUAGE_RISK',
       });
       mockProvider.translate
-        .mockResolvedValueOnce({ translatedText: [`A${m2}B`], detectedLanguage: 'en' })
+         .mockResolvedValueOnce({
+           translatedText: [`A${m2}B`],
+           detectedLanguage: 'en',
+           providerDetectedSourceLanguage: 'fr',
+           sourceLanguage: 'fa',
+           targetLanguage: 'en',
+         })
         .mockResolvedValueOnce({ translatedText: [`${m3}${m3}C`] })
         .mockResolvedValueOnce({ translatedText: [
           { id: 'parent-1-0', i: 'parent-1-0', text: 'A' },
@@ -2012,11 +2024,13 @@ describe('OptimizedJsonHandler', () => {
     const mockSender = { tab: { id: 123 } };
 
     it('should execute translation batches and update detected language', async () => {
-      // Mock first call with detectedLanguage
+      // The first response proves an effective execution pair.
       mockProvider.translate
         .mockResolvedValueOnce({ 
           translatedText: ['t1'], 
-          detectedLanguage: 'fr' 
+          detectedLanguage: 'fr',
+          sourceLanguage: 'fr',
+          targetLanguage: 'fa',
         })
         .mockResolvedValueOnce({ 
           translatedText: ['t2'] 
@@ -2255,7 +2269,12 @@ describe('OptimizedJsonHandler', () => {
 
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(1));
 
-      firstBatch.resolve({ translatedText: ['t1'], detectedLanguage: 'fr' });
+      firstBatch.resolve({
+        translatedText: ['t1'],
+        detectedLanguage: 'fr',
+        sourceLanguage: 'fr',
+        targetLanguage: 'fa',
+      });
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(2));
       expect(mockProvider.translate.mock.calls[1][1]).toBe('fr');
 
@@ -2381,7 +2400,13 @@ describe('OptimizedJsonHandler', () => {
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(1));
       expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
       expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
-      firstBatch.resolve({ translatedText: ['t1'], detectedLanguage: 'en' });
+      firstBatch.resolve({
+        translatedText: ['t1'],
+        detectedLanguage: 'en',
+        providerDetectedSourceLanguage: 'fr',
+        sourceLanguage: 'en',
+        targetLanguage: 'fa',
+      });
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(2));
 
       // Batch 1 resolved the semantic pair; later batches inherit the resolved
@@ -2442,7 +2467,7 @@ describe('OptimizedJsonHandler', () => {
       await execution;
     });
 
-    it('keeps later batches unresolved when the first batch returns no detection', async () => {
+    it('keeps later batches unresolved when the first batch returns only a partial pair', async () => {
       const firstBatch = createDeferred();
       const secondBatch = createDeferred();
       mockProvider.translate
@@ -2452,12 +2477,74 @@ describe('OptimizedJsonHandler', () => {
       const execution = handler.execute(mockEngine, mockData, mockProvider, 'auto', 'fa', 'msg-auto-no-detection', mockSender);
 
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(1));
-      firstBatch.resolve({ translatedText: ['t1'] });
+      // Neither display detection nor a source-only effective value is enough
+      // to establish the execution pair.
+      firstBatch.resolve({
+        translatedText: ['t1'],
+        detectedLanguage: 'en',
+        sourceLanguage: 'en',
+      });
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(2));
       expect(mockProvider.translate.mock.calls[1].slice(1, 3)).toEqual(['auto', 'fa']);
       expect(mockProvider.translate.mock.calls[1][3].languagePairResolved).toBeUndefined();
       secondBatch.resolve({ translatedText: ['t2'] });
       await execution;
+    });
+
+    it('keeps concurrent AUTO batch pairs local and streams each effective pair', async () => {
+      vi.useRealTimers();
+      const browser = (await import('webextension-polyfill')).default;
+      browser.tabs.sendMessage.mockClear();
+      const firstBatch = createDeferred();
+      const secondBatch = createDeferred();
+      const thirdBatch = createDeferred();
+      mockEngine.createIntelligentBatches = vi.fn((items) => items.map((item) => [item]));
+      mockProvider.translate
+        .mockImplementationOnce(() => firstBatch.promise)
+        .mockImplementationOnce(() => secondBatch.promise)
+        .mockImplementationOnce(() => thirdBatch.promise);
+
+      const execution = handler.execute(
+        mockEngine,
+        { ...mockData, text: JSON.stringify(['s1', 's2', 's3']) },
+        mockProvider,
+        'auto',
+        'fa',
+        'msg-auto-concurrent-pairs',
+        mockSender,
+      );
+
+      await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(1));
+      firstBatch.resolve({ translatedText: ['t1'] });
+      await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(3));
+      expect(mockProvider.translate.mock.calls.slice(1).map((call) => call.slice(1, 3)))
+        .toEqual([['auto', 'fa'], ['auto', 'fa']]);
+
+      // Complete in reverse order with distinct effective pairs. Neither may
+      // become shared operation state or affect its in-flight sibling.
+      thirdBatch.resolve({
+        translatedText: ['t3'],
+        sourceLanguage: 'de',
+        targetLanguage: 'en',
+      });
+      await vi.waitFor(() => expect(browser.tabs.sendMessage.mock.calls.some(
+        ([, message]) => message.data?.batchIndex === 2,
+      )).toBe(true));
+      secondBatch.resolve({
+        translatedText: ['t2'],
+        sourceLanguage: 'fr',
+        targetLanguage: 'fa',
+      });
+      const result = await execution;
+
+      expect(result.results).toEqual(['t1', 't2', 't3']);
+      const updates = browser.tabs.sendMessage.mock.calls
+        .map(([, message]) => message.data)
+        .filter((data) => data?.batchIndex > 0);
+      expect(updates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ batchIndex: 1, sourceLanguage: 'fr', targetLanguage: 'fa' }),
+        expect.objectContaining({ batchIndex: 2, sourceLanguage: 'de', targetLanguage: 'en' }),
+      ]));
     });
 
     it('should keep high-confidence AUTO operations sequential when history is enabled', async () => {

@@ -8,6 +8,7 @@ import {
   sanitizeDetectionSample,
 } from '@/shared/services/LanguageDetectionService.js';
 import { LanguageSwappingService } from '@/features/translation/providers/LanguageSwappingService.js';
+import { isStructuredBatchMode } from '@/features/translation/utils/translationModeHelper.js';
 import { TranslationMode } from '@/shared/config/config.js';
 
 const MAX_SAMPLE_ITEMS = 8;
@@ -170,12 +171,13 @@ export const resolveOperationSourceLanguage = async ({
   }
 
   const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
+  const trusted = isTrustedSourceDetection(detection);
   const mixedLanguageRisk = detection.mixedLanguage === true
     || getRepresentativeScriptFamilies(
       operationInput,
-      isTrustedSourceDetection(detection) ? detection.language : null,
+      trusted ? detection.language : null,
     ).size > 1;
-  const swapResult = supportsBilingual && !mixedLanguageRisk
+  const swapResult = supportsBilingual && trusted && !mixedLanguageRisk
     ? await LanguageSwappingService.applyLanguageSwapping(
       sample,
       requestedSourceLanguage,
@@ -185,19 +187,16 @@ export const resolveOperationSourceLanguage = async ({
         providerName,
         mode,
         originalMode,
-          detectedLanguage: isTrustedSourceDetection(detection) && !detection.mixedLanguage ? detection.language : null,
+        detection,
+        requireTrustedDetection: true,
       },
     )
     : [requestedSourceLanguage, targetLanguage];
 
   let [effectiveSourceLanguage, effectiveTargetLanguage] = swapResult;
   if (mixedLanguageRisk) effectiveSourceLanguage = AUTO_DETECT_VALUE;
-  if (effectiveSourceLanguage === AUTO_DETECT_VALUE && isTrustedSourceDetection(detection) && !mixedLanguageRisk) {
-    const sameLanguageStructuredMode = [
-      TranslationMode.Page,
-      TranslationMode.Select_Element,
-      TranslationMode.PDF,
-    ].includes(mode) && detection.language === effectiveTargetLanguage;
+  if (effectiveSourceLanguage === AUTO_DETECT_VALUE && trusted && !mixedLanguageRisk) {
+    const sameLanguageStructuredMode = isStructuredBatchMode(mode) && detection.language === effectiveTargetLanguage;
 
     if (!sameLanguageStructuredMode) effectiveSourceLanguage = detection.language;
   }
