@@ -35,6 +35,7 @@
     "i18n:purge": "node scripts/localization/purge-notes.cjs",
     "analyze": "node scripts/dev/analyze-bundles.js",
     "perf:monitor": "node scripts/dev/performance-monitor.js",
+    "benchmark:language-detection": "node scripts/dev/language-detection-benchmark/build.mjs",
     "test": "vitest",
     "test:run": "vitest run",
     "test:ui": "vitest --ui",

@@ -150,6 +150,10 @@ import { useTextDirection } from '@/composables/shared/useTextDirection.js';
 const { textDirectionStyle } = useTextDirection(text, langCode);
 ```
 
+### Benchmark
+
+The [Language Detection Benchmark README](../../scripts/dev/language-detection-benchmark/README.md) is the source of truth for building and running the manual Chrome and Firefox benchmark. It measures language-detection accuracy and detector metadata; it does not measure whether Bilingual chose the correct translation direction.
+
 ### How to add a new Language (Full Support)
 1.  **SSOT Registration**: Add to `LANGUAGE_NAME_TO_CODE_MAP` and `RTL_LANGUAGES` (if applicable) in `src/shared/config/languageConstants.js`.
 2.  **Provider Mapping**: Add the code to the relevant provider lists in `PROVIDER_SUPPORTED_LANGUAGES`.
