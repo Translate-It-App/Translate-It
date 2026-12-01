@@ -180,10 +180,13 @@ export class OptimizedJsonHandler {
 
       let bypassAutoSequentialGate = false;
       let mixedLanguageRisk = false;
-      if (!historyEnabled && sourceLanguage === 'auto' && batches.length > 0) {
+      if ((mode === TranslationMode.Select_Element || !historyEnabled)
+          && sourceLanguage === 'auto'
+          && batches.length > 0) {
         const providerId = nameToRegistryId(providerInstance.providerName) || providerInstance.providerName;
         const providerManifest = findProviderById(providerId);
-        const supportsBilingual = providerManifest?.features?.includes('bilingual') ?? true;
+          const supportsBilingual = mode !== TranslationMode.Page
+            && (providerManifest?.features?.includes('bilingual') ?? true);
 
         try {
           const operationResolution = await resolveOperationSourceLanguage({
@@ -195,16 +198,18 @@ export class OptimizedJsonHandler {
             mode,
             providerName: providerInstance.providerName,
             supportsBilingual,
-            historyEnabled: false,
+            historyEnabled,
             url: options?.url ?? data.url,
             tabId: options?.tabId ?? tabId,
           });
 
           mixedLanguageRisk = operationResolution.mixedLanguageRisk === true;
-          bypassAutoSequentialGate = operationResolution.canBypassSequentialGate === true && !mixedLanguageRisk;
+          bypassAutoSequentialGate = !historyEnabled
+            && operationResolution.canBypassSequentialGate === true
+            && !mixedLanguageRisk;
           if (bypassAutoSequentialGate) {
             detectedSourceLanguage = operationResolution.effectiveSourceLanguage;
-            targetLanguage = operationResolution.effectiveTargetLanguage;
+            if (mode !== TranslationMode.Page) targetLanguage = operationResolution.effectiveTargetLanguage;
             logger.debug('[JsonHandler] AUTO source resolved locally before dispatch', {
               language: detectedSourceLanguage,
               provenance: operationResolution.detection?.provenance,
@@ -235,6 +240,7 @@ export class OptimizedJsonHandler {
       // parent recovery inherit this fact so ProviderCoordinator does not
       // re-run semantic swap/detection per batch.
       let languagePairResolved = bypassAutoSequentialGate;
+      let operationPairInvalid = false;
       const autoLanguagePairPending = sourceLanguage === 'auto' && !bypassAutoSequentialGate;
 
       const self = this;
@@ -777,12 +783,24 @@ export class OptimizedJsonHandler {
 
              let parent = fragmentedUnits.get(parentId);
              if (!parent) {
-               parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false };
+                parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false, effectiveTargetLanguage: null };
                fragmentedUnits.set(parentId, parent);
              }
 
-             if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
-             parent.fragments.set(fragmentIndex, result);
+              if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
+              if (mode === TranslationMode.Select_Element
+                  && parent.fragments.size
+                  && parent.effectiveTargetLanguage !== result._fragmentEffectiveTargetLanguage) {
+                operationPairInvalid = true;
+                parent.failed = true;
+                parent.fragments.clear();
+                appendFragmentDiagnostic('INCOMPLETE_FRAGMENT_EVENT_SUPPRESSED', parentId);
+                continue;
+              }
+              if (mode === TranslationMode.Select_Element) {
+                parent.effectiveTargetLanguage = result._fragmentEffectiveTargetLanguage;
+              }
+              parent.fragments.set(fragmentIndex, result);
 
              if (parent.fragments.size !== parent.expectedCount) continue;
 
@@ -805,8 +823,9 @@ export class OptimizedJsonHandler {
              delete logicalItem.fragmentIndex;
              delete logicalItem.fragmentCount;
           delete logicalItem.fragmentJoinerBefore;
-          delete logicalItem.isV2Unit;
-          delete logicalItem.wireId;
+           delete logicalItem.isV2Unit;
+           delete logicalItem.wireId;
+           delete logicalItem._fragmentEffectiveTargetLanguage;
            validateAndAdd({ ...logicalItem, i: parentId, t: translatedText, text: translatedText });
               parent.emitted = true;
               parent.fragments.clear();
@@ -823,12 +842,24 @@ export class OptimizedJsonHandler {
 
              let parent = fragmentedUnits.get(parentId);
              if (!parent) {
-               parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false };
+                parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false, effectiveTargetLanguage: null };
                fragmentedUnits.set(parentId, parent);
              }
 
-             if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
-             parent.fragments.set(fragmentIndex, result);
+              if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
+               if (mode === TranslationMode.Select_Element
+                   && parent.fragments.size
+                   && parent.effectiveTargetLanguage !== result._fragmentEffectiveTargetLanguage) {
+                operationPairInvalid = true;
+                parent.failed = true;
+                parent.fragments.clear();
+                appendFragmentDiagnostic('INCOMPLETE_FRAGMENT_EVENT_SUPPRESSED', parentId);
+                continue;
+              }
+               if (mode === TranslationMode.Select_Element) {
+                 parent.effectiveTargetLanguage = result._fragmentEffectiveTargetLanguage;
+               }
+              parent.fragments.set(fragmentIndex, result);
 
              if (parent.fragments.size !== parent.expectedCount) continue;
 
@@ -866,7 +897,9 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
                     parentError.parentRecovery.resumeIndex = index;
                     throw parentError;
               }
-               validateAndAdd(buildV3ParentResult(orderedFragments[0], translatedText), `v3:${parentId}`);
+                const parentResult = buildV3ParentResult(orderedFragments[0], translatedText);
+                delete parentResult._fragmentEffectiveTargetLanguage;
+                validateAndAdd(parentResult, `v3:${parentId}`);
               parent.emitted = true;
               parent.fragments.clear();
               appendFragmentDiagnostic('FRAGMENTED_UNIT_COMPLETED', parentId);
@@ -1162,7 +1195,12 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
             ? translatedBatchResponse.translatedText
             : translatedBatchResponse;
 
-           const mappedResults = self._mapResults(batchPayload, translatedBatch, executionContext);
+           const mappedResults = self._mapResults(batchPayload, translatedBatch, executionContext).map((item) => (
+             mode === TranslationMode.Select_Element
+               && (item?.isSplitFragment === true || item?.isV3Fragment === true)
+               ? { ...item, _fragmentEffectiveTargetLanguage: batchLanguagePair.targetLanguage }
+               : item
+           ));
             let completeResults;
             let collectionState;
             let parentRecoveryCount = 0;
@@ -1223,6 +1261,7 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
               }
             }
           checkCancellation();
+          if (sourceLanguage === 'auto' && !languagePairResolved) operationPairInvalid = true;
           await publishResults(completeResults, batchExecutionContext, i, batchLanguagePair);
           
           const statsAfter = statsManager.getSessionSummary(sessionId);
@@ -1368,6 +1407,13 @@ hasErrors = true;
         metadata: {
           batchCount: batches.length
         },
+        ...(mode === TranslationMode.Select_Element
+          && !mixedLanguageRisk && !operationPairInvalid && languagePairResolved
+          && detectedSourceLanguage !== 'auto'
+          && typeof targetLanguage === 'string'
+          && targetLanguage.toLowerCase() !== 'auto'
+          ? { sourceLanguage: detectedSourceLanguage, targetLanguage }
+          : {}),
         ...(conversationAcceptanceRegistered && { conversationAcceptance: true })
       };
     } finally {

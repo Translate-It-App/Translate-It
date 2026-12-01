@@ -325,7 +325,6 @@ export const CONFIG = {
     [TranslationMode.Select_Element]: true,
     [TranslationMode.Field]: true,
     [TranslationMode.Selection]: true, // WindowsManager
-    [TranslationMode.Page]: false,     // Default disabled for whole page to prevent checkerboarding
     [TranslationMode.PDF]: false,
     [TranslationMode.Dictionary_Translation]: true,
     [TranslationMode.ScreenCapture]: true,

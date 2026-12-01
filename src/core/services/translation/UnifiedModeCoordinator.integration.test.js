@@ -491,7 +491,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     expect(state.activeRequests).toBe(0);
   });
 
-  it('applies the locally resolved bilingual fa→en swap to the owner and siblings before HTTP', async () => {
+  it('keeps Page AUTO translation forward-only with legacy Bilingual settings enabled', async () => {
     settings.bilingual = true;
     settings.bilingualModes = { [TranslationMode.Page]: true };
     settings.responseDelay = 10000;
@@ -499,7 +499,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     const provider = await engine.getProvider();
     const calls = vi.spyOn(provider, 'translate');
     const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
-    const representativeText = 'متن فارسی برای تشخیص زبان و ترجمه صفحه. '.repeat(8);
+    const representativeText = 'This English sample verifies safe AUTO source resolution and Page concurrency. '.repeat(8);
     const pending = Array.from({ length: 4 }, (_, index) => runBatch(index, {
       sourceLanguage: 'auto', targetLanguage: 'fa', text: representativeText,
     }));
@@ -507,12 +507,30 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     for (let step = 0; step < 20 && attempts.length < 4; step++) await advance(0);
     expect(attempts).toHaveLength(4);
     expect(attempts.every(attempt => attempt.end === null)).toBe(true);
-    expect(calls.mock.calls.slice(0, 4).map(call => call.slice(1, 3))).toEqual(Array(4).fill(['fa', 'en']));
-    expect(await detections.mock.results[0].value).toMatchObject({ language: 'fa', provenance: 'statistical', confidence: 'high', reliable: true });
+    expect(calls.mock.calls.slice(0, 4).map(call => call.slice(1, 3))).toEqual(Array(4).fill(['en', 'fa']));
+    expect(await detections.mock.results[0].value).toMatchObject({ language: 'en', provenance: 'statistical', confidence: 'high', reliable: true });
     await advance(15000);
     expect((await Promise.all(pending)).every(result => result.success)).toBe(true);
     expect(attempts).toHaveLength(4);
     expect(state.activeRequests).toBe(0);
+  });
+
+  it('does not reverse trusted Persian AUTO input in Page with legacy Bilingual settings', async () => {
+    settings.bilingual = true;
+    settings.bilingualModes = { [TranslationMode.Page]: true };
+    installHttp();
+    const provider = await engine.getProvider();
+    const translate = vi.spyOn(provider, 'translate');
+    const result = runBatch(0, {
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      text: 'متن فارسی برای آزمون ترجمه صفحه. '.repeat(8),
+    });
+
+    await advance(1000);
+    expect((await result).success).toBe(true);
+    expect(translate).toHaveBeenCalled();
+    expect(translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
   });
 
   it('bounds repeated successful no-pair AUTO handoffs to one transport per batch', async () => {

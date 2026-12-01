@@ -2674,12 +2674,78 @@ describe('DomTranslatorAdapter', () => {
         return { success: true, streaming: true };
       });
 
-      const { applyElementDirection } = await import('@/utils/dom/DomDirectionManager.js');
+      const { applyElementDirection, applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
 
-      await adapter.translateElement(testElement);
+      await adapter.translateElement(testElement, { targetLanguage: 'fa' });
       
-      // Verify finalization used the detected language
+      // The accepted result and root presentation use the stream's effective target,
+      // not the explicit request override.
+      expect(applyNodeDirection).toHaveBeenCalledWith(
+        expect.anything(),
+        'ja',
+        expect.anything(),
+        expect.anything(),
+      );
       expect(applyElementDirection).toHaveBeenCalledWith(testElement, 'ja');
+    });
+
+    it('preserves per-parent streamed targets without inventing a terminal operation target', async () => {
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      const { getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
+      const { applyElementDirection, applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+      enableFontPolicyStyles();
+      const firstParent = document.createElement('span');
+      const secondParent = document.createElement('span');
+      const first = document.createTextNode('A');
+      const second = document.createTextNode('B');
+      firstParent.append(first);
+      secondParent.append(second);
+      testElement.replaceChildren(firstParent, secondParent);
+      collectTextNodes.mockReturnValueOnce([
+        { node: first, text: 'A', uid: 'n1', blockId: 'b1', role: 'div' },
+        { node: second, text: 'B', uid: 'n2', blockId: 'b2', role: 'div' },
+      ]);
+      getSelectElementUseTranslationFontAsync.mockResolvedValueOnce(true);
+      getTranslationFontFamilyAsync.mockResolvedValueOnce('auto');
+      resolveTranslationFontFamily.mockReset();
+      resolveTranslationFontFamily.mockImplementation((_font, language) => ({
+        ja: 'Noto Sans JP',
+        ar: 'Noto Naskh Arabic',
+      })[language]);
+
+      let streamCallbacks;
+      registerTranslation.mockImplementationOnce((_id, callbacks) => { streamCallbacks = callbacks; });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({ success: true, streaming: true });
+
+      const translation = adapter.translateElement(testElement, { targetLanguage: 'fa' });
+      await vi.waitFor(() => expect(streamCallbacks).toBeDefined());
+      streamCallbacks.onStreamUpdate({
+        success: true,
+        targetLanguage: 'ja',
+        data: [{ t: 'こんにちは', i: 'n1' }],
+      });
+      streamCallbacks.onStreamUpdate({
+        success: true,
+        targetLanguage: 'ar',
+        data: [{ t: 'مرحبا', i: 'n2' }],
+      });
+      streamCallbacks.onStreamEnd({ success: true });
+
+      const result = await translation;
+      resolveTranslationFontFamily.mockImplementation(() => 'system-ui');
+      expect(result).toMatchObject({ success: true, committedParentCount: 2 });
+      expect(result).not.toHaveProperty('targetLanguage');
+      expect(applyNodeDirection.mock.calls.map(([node, language]) => [node, language])).toEqual([
+        [first, 'ja'],
+        [second, 'ar'],
+      ]);
+      expect(applyElementDirection).not.toHaveBeenCalled();
+      expect(resolveTranslationFontFamily).toHaveBeenCalledWith('auto', 'ja');
+      expect(resolveTranslationFontFamily).toHaveBeenCalledWith('auto', 'ar');
+      expect(firstParent.style.fontFamily).toBe('"Noto Sans JP"');
+      expect(secondParent.style.fontFamily).toBe('"Noto Naskh Arabic"');
+      expect(globalSelectElementState.currentTranslation?.targetLanguage).not.toBe('ja');
+      expect(globalSelectElementState.currentTranslation?.targetLanguage).not.toBe('ar');
     });
 
     it('should retain successful batches when stream end fails after complete commit', async () => {

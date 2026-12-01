@@ -284,6 +284,16 @@ function migrateBilingualModeKeys(currentSettings, updates, migrationLog) {
   const modes = { ...currentSettings.BILINGUAL_TRANSLATION_MODES };
   let changed = false;
 
+  // Page Bilingual Translation is retired; never migrate legacy aliases into
+  // a setting that can influence the forward-only Page pipeline.
+  for (const pageKey of ['page', TranslationMode.Page]) {
+    if (pageKey in modes) {
+      delete modes[pageKey];
+      changed = true;
+      migrationLog.push(`Removed obsolete BILINGUAL_TRANSLATION_MODES.${pageKey}`);
+    }
+  }
+
   const MAPPING = {
     'select_element': TranslationMode.Select_Element,
     'popup_translate': TranslationMode.Popup_Translate,
@@ -292,7 +302,6 @@ function migrateBilingualModeKeys(currentSettings, updates, migrationLog) {
     'screen-capture': TranslationMode.ScreenCapture,
     'selection': TranslationMode.Selection,
     'field': TranslationMode.Field,
-    'page': TranslationMode.Page,
     'dictionary': TranslationMode.Dictionary_Translation
   };
 

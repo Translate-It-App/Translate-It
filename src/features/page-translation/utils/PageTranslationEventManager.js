@@ -12,7 +12,7 @@ import { findProviderById } from '@/features/translation/providers/ProviderManif
 import { ApiKeyManager } from '@/features/translation/providers/ApiKeyManager.js';
 
 const TRANSLATION_SETTING_KEYS = new Set([
-  'SOURCE_LANGUAGE', 'TARGET_LANGUAGE', 'OPTIMIZATION_LEVEL', 'BILINGUAL_TRANSLATION',
+  'SOURCE_LANGUAGE', 'TARGET_LANGUAGE', 'OPTIMIZATION_LEVEL',
   'AI_CONTEXT_TRANSLATION_ENABLED', 'SMART_CONTEXT_TRANSLATION_ENABLED',
   'PROMPT_TEMPLATE', 'PROMPT_TEMPLATE_AUTO', 'PROMPT_BASE_BATCH',
   'PROMPT_BASE_AI_BATCH', 'PROMPT_BASE_AI_BATCH_AUTO',
@@ -95,8 +95,6 @@ export class PageTranslationEventManager {
       if (key === 'PROVIDER_OPTIMIZATION_LEVELS') {
         affectsTranslation = newValue?.[providerId] !== oldValue?.[providerId]
           || (provider?.name && newValue?.[provider.name] !== oldValue?.[provider.name]);
-      } else if (key === 'BILINGUAL_TRANSLATION_MODES') {
-        affectsTranslation = newValue?.[TranslationMode.Page] !== oldValue?.[TranslationMode.Page];
       } else if (providerId && key.startsWith(`${providerId.toUpperCase()}_`)) {
         affectsTranslation = /_(API_KEY|API_URL|API_MODEL|MODEL|THINKING_MODE|API_TIER|FORMALITY|BETA_LANGUAGES_ENABLED)$/.test(key);
         if (affectsTranslation && key.endsWith('_API_KEY')) {

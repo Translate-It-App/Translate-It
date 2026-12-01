@@ -34,7 +34,7 @@ Sibling contract: [TRANSLATION_IDENTITY_AND_FRAGMENT_CONTRACT.md](TRANSLATION_ID
 
 The following invariants hold for every feature unless a section below explicitly overrides them.
 
-**Interactive Bilingual Translation** can reverse an ordinary AUTO or explicit-source request when the provider and interaction allow it, trusted detection or a compatible language preference matches the target, and there is no known mixed-language risk. A reverse destination must be distinct from the target. Preferences do not authorize structured swapping or AUTO source-resolution shortcuts. See [Language Detection and Direction](../LANGUAGE_DETECTION.md#interactive-bilingual-direction).
+**Interactive Bilingual Translation** can reverse an ordinary AUTO or explicit-source request when the provider and interaction allow it, trusted detection or a compatible language preference matches the target, and there is no known mixed-language risk. Select Element structured translation permits trusted AUTO reversal but not preference-based reversal; PDF policy is unchanged. Page Translation never reverses, regardless of persisted legacy settings. A reverse destination must be distinct from the target. See [Language Detection and Direction](../LANGUAGE_DETECTION.md#interactive-bilingual-direction).
 
 ```text
 valid complete result
@@ -136,6 +136,7 @@ Modes: `Select_Element`.
 - **Shortcut activation is independent of the Text Field shortcut setting.** Shared Escape/revert infrastructure remains subject to extension enablement and URL exclusions; `ENABLE_SHORTCUT_FOR_TEXT_FIELDS` only controls field translation through `FieldShortcutManager`.
 - **Revert** (`SelectElementManager.revertTranslations`) restores the **original text and direction metadata** (`restoreElementDirection`, removes `data-has-original`).
 - **Block-group reconstruction is atomic.** `BlockGroupReconstructor` validates first (segment markers, node connectivity/content), then commits all units synchronously. Atomicity is enforced through validation plus transactional rollback: validation occurs before mutation, mutation may then begin, and a mutation-phase failure triggers best-effort rollback of the affected transaction. Rollback failures are aggregated as secondary diagnostics and never replace the primary mutation failure.
+- **Effective target controls DOM formatting.** Accepted streaming batch metadata determines result direction and language hints, even when the request carried an explicit target override; requested settings remain distinct from effective result metadata.
 
 Revert can be invoked for a partial state: `preserveTranslations` keeps intervening decomposable successes; only reverted on explicit user action.
 

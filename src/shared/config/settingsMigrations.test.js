@@ -61,6 +61,21 @@ describe('Settings Migrations', () => {
     expect(currentSettings.TEXT_FIELD_SHORTCUT).toBe('Alt+T');
   });
 
+  it('removes legacy and canonical Page Bilingual keys without changing other modes', async () => {
+    const { updates } = await runSettingsMigrations({
+      BILINGUAL_TRANSLATION_MODES: {
+        page: true,
+        [TranslationMode.Page]: true,
+        [TranslationMode.Select_Element]: true,
+      },
+    });
+
+    expect(updates.BILINGUAL_TRANSLATION_MODES).toEqual({
+      [TranslationMode.Select_Element]: true,
+    });
+    expect(CONFIG.BILINGUAL_TRANSLATION_MODES[TranslationMode.Page]).toBeUndefined();
+  });
+
   it('adds default hidden providers only when the persisted key is missing', async () => {
     const defaults = [
       ProviderRegistryIds.BING,
