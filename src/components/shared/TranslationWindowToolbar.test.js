@@ -461,6 +461,12 @@ describe('TranslationWindowToolbar.vue', () => {
     expect(styles).toMatch(/\.ti-target-language-label,[\s\S]*?\.ti-detected-language-label\s*\{[^}]*max-width:\s*80px/);
     expect(styles).toMatch(/\.ti-window\.is-docked \.ti-header-close\s*\{[\s\S]*?\.ti-target-language-label,[\s\S]*?\.ti-detected-language-label\s*\{[^}]*max-width:\s*none\s*;/);
     expect(styles).toMatch(/\.ti-action-btn,[\s\S]*?width:\s*28px[\s\S]*?flex:\s*0 0 28px/);
+    expect(styles).toMatch(/\.ti-window-language-pair\s*\{[^}]*height:\s*28px[^}]*box-sizing:\s*border-box/);
+    expect(styles).toMatch(/\.ti-window-language-pair-wrap\s*\{[^}]*flex:\s*0 1 auto/);
+    expect(styles).toMatch(/\.ti-window-language-pair,[\s\S]*?border-radius:\s*6px;[\s\S]*?transition:\s*background-color 0\.2s ease/);
+    expect(styles).toMatch(/&\.light\s*\{[\s\S]*?\.ti-window-language-pair\s*\{[^}]*background-color:\s*#f0f0f0[^}]*color:\s*#555/);
+    expect(styles).toMatch(/&\.dark\s*\{[\s\S]*?\.ti-window-language-pair\s*\{[^}]*background-color:\s*#424242[^}]*color:\s*#e0e0e0/);
+    expect(styles).toMatch(/\.ti-window-language-pair:hover\s*\{[^}]*background:\s*rgb\(255 255 255 \/ 10%\)/);
   });
 
   it('keeps the floating swap icon neutral in light and dark themes without changing shared defaults', () => {

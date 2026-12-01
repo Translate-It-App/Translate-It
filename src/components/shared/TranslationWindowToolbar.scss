@@ -18,6 +18,11 @@
       color: #555 !important;
     }
 
+    .ti-window-language-pair {
+      background-color: #f0f0f0;
+      color: #555;
+    }
+
     .ti-detected-language-label,
     .ti-target-language-label {
       background-color: #f1f3f4 !important;
@@ -36,6 +41,11 @@
     &.pdf-windows-host__toolbar .ti-window-provider-selector .ti-provider-icon-button {
       background-color: #424242 !important;
       color: #e0e0e0 !important;
+    }
+
+    .ti-window-language-pair {
+      background-color: #424242;
+      color: #e0e0e0;
     }
 
     .ti-detected-language-label,
@@ -80,8 +90,9 @@
 
   .ti-window-language-pair {
     border: 0;
-    border-radius: 10px;
-    padding: 3px 7px;
+    height: 28px;
+    box-sizing: border-box;
+    padding: 0 7px;
     font-size: 10px;
     font-weight: 700;
     white-space: nowrap;
@@ -89,10 +100,20 @@
     color: inherit;
     direction: ltr;
     unicode-bidi: isolate;
-    background: rgb(127 127 127 / 16%);
     display: inline-flex;
     align-items: center;
     gap: 3px;
+  }
+
+  .ti-window-language-pair,
+  .ti-action-btn,
+  .ti-smart-tts-btn {
+    border-radius: 6px;
+    transition: background-color 0.2s ease;
+  }
+
+  .ti-window-language-pair:hover {
+    background: rgb(255 255 255 / 10%);
   }
 
   .ti-language-pair-arrow {
