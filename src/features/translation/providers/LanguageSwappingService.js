@@ -1,9 +1,10 @@
-import { LanguageDetectionService, isTrustedSourceDetection } from "@/shared/services/LanguageDetectionService.js";
+import { DETECTION_PROVENANCE, LanguageDetectionService, isTrustedSourceDetection } from "@/shared/services/LanguageDetectionService.js";
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync, TranslationMode } from "@/shared/config/config.js";
 import { LANGUAGE_NAME_TO_CODE_MAP, getCanonicalCode } from "@/shared/config/languageConstants.js";
+import { isStructuredBatchMode } from "@/features/translation/utils/translationModeHelper.js";
 
 const logger = getScopedLogger(LOG_COMPONENTS.PROVIDERS, 'LanguageSwappingService');
 
@@ -21,96 +22,49 @@ export class LanguageSwappingService {
     return lower;
   }
 
-  /**
-   * Get detected language for a text using centralized service
-   */
-  static async getDetectedLanguage(text) {
-    const detection = await LanguageDetectionService.detectDetailed(text);
-    return isTrustedSourceDetection(detection) ? detection.language : null;
-  }
-
   static async applyLanguageSwapping(text, sourceLang, targetLang, originalSourceLang = 'English', options = {}) {
-    const { providerName = 'LanguageSwapping', mode, originalMode } = options;
+    const { providerName = 'LanguageSwapping', mode, originalMode, requireTrustedDetection } = options;
+    const unchanged = [sourceLang, targetLang];
 
     try {
-      if (this._normalizeLangValue(sourceLang) !== AUTO_DETECT_VALUE) return [sourceLang, targetLang];
-
-      const bilingualEnabled = await getBilingualTranslationEnabledAsync();
-      const bilingualModes = await getBilingualTranslationModesAsync();
-
-      // Check the switch for the CURRENT mode and the ORIGINAL mode
-      // If we're in Dictionary mode but came from MouseHover, we must respect the MouseHover switch
       const effectiveMode = originalMode || mode;
-      
-      // Determine if bilingual mode is enabled for this specific interaction
-      let isModeEnabled = effectiveMode ? (bilingualModes[effectiveMode] === true) : true;
-      
-      // Backward compatibility: Handle legacy 'field' key if 'content' (TranslationMode.Field) is not found
-      if (!isModeEnabled && effectiveMode === TranslationMode.Field && bilingualModes['field'] === true) {
-        isModeEnabled = true;
-      }
+      const strict = requireTrustedDetection || isStructuredBatchMode(mode) || isStructuredBatchMode(effectiveMode);
+      const source = this._normalizeLangValue(sourceLang);
+      const isAutoSource = source === AUTO_DETECT_VALUE;
+      if (strict && !isAutoSource) return unchanged;
 
-      const isDictionaryMode = mode === TranslationMode.Dictionary_Translation;
+      const [enabled, modes] = await Promise.all([
+        getBilingualTranslationEnabledAsync(),
+        getBilingualTranslationModesAsync(),
+      ]);
+      const bilingual = enabled && (!effectiveMode || modes[effectiveMode] === true
+        || (effectiveMode === TranslationMode.Field && modes.field === true));
+      // Dictionary lookup can force a swap even when ordinary Bilingual is off.
+      const dictionary = mode === TranslationMode.Dictionary_Translation && isAutoSource;
+      if (!bilingual && !dictionary) return unchanged;
 
-      // If bilingual is disabled AND it's not a dictionary-specific swap, skip detection
-      if ((!bilingualEnabled || !isModeEnabled) && !isDictionaryMode) {
-        return [sourceLang, targetLang];
-      }
+      const detection = Object.hasOwn(options, 'detection')
+        ? options.detection
+        : await LanguageDetectionService.detectDetailed(text);
+      if (!detection?.language || detection.mixedLanguage) return unchanged;
 
-      // Detection is only needed if bilingual is active OR it's dictionary mode
-      // Operation-level callers can reuse one detailed detection result. The
-      // legacy path still detects here when no result is supplied.
-      const hasSuppliedDetection = Object.prototype.hasOwnProperty.call(options, 'detectedLanguage');
-      const accurateDetectedLang = hasSuppliedDetection
-        ? options.detectedLanguage
-        : await this.getDetectedLanguage(text);
+      // A compatible preference can choose direction, but never resolve AUTO or enable a batch fast path.
+      if (!isTrustedSourceDetection(detection)
+        && !(bilingual && !strict && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE)) return unchanged;
 
-      if (accurateDetectedLang) {
-        const detectedLangCode = getCanonicalCode(accurateDetectedLang);
-        const targetNorm = this._normalizeLangValue(targetLang);
-        const targetLangCode = getCanonicalCode(targetNorm);
+      const target = this._normalizeLangValue(targetLang);
+      const targetCode = getCanonicalCode(target);
+      if (getCanonicalCode(detection.language) !== targetCode) return unchanged;
 
-        // --- DICTIONARY MODE SPECIAL HANDLING ---
-        // In dictionary mode, if detected language matches target language, we MUST swap to get dictionary data
-        // Google Translate API doesn't return dictionary info when source and target are the same
-        const shouldSwapForDictionary = isDictionaryMode && detectedLangCode === targetLangCode;
+      const reverseTarget = [this._normalizeLangValue(originalSourceLang), source, 'en']
+        .find((language) => language !== AUTO_DETECT_VALUE && getCanonicalCode(language) !== targetCode);
+      if (!reverseTarget) return unchanged;
 
-        // --- BILINGUAL & AUTO-SWAP LOGIC ---
-        // BILINGUAL_TRANSLATION is the master switch.
-        // We swap if detected language MATCHES target (meaning text is ALREADY in target language).
-        // This path only runs for AUTO sources; explicit sources return unchanged above.
-        const shouldSwap = bilingualEnabled && isModeEnabled && detectedLangCode === targetLangCode;
-
-        if (shouldSwap || shouldSwapForDictionary) {
-           let newTargetLang;
-           const originalSourceNorm = this._normalizeLangValue(originalSourceLang);
-           
-           // If original source was not auto, and it's different from what we just detected, use it as new target
-           if (originalSourceNorm !== AUTO_DETECT_VALUE && getCanonicalCode(originalSourceNorm) !== detectedLangCode) {
-             newTargetLang = originalSourceNorm;
-           } else {
-             // Fallback to English when the original source was auto-detect or already matches the detected language.
-             // This prevents auto-detect flows from incorrectly routing English text to Persian.
-             newTargetLang = 'en';
-           }
-
-           const swapReason = shouldSwapForDictionary ? 'Dictionary swap' : 'Bilingual swap';
-           logger.debug(`${providerName}: ${swapReason} applied for mode ${mode}. Detected ${detectedLangCode} matches target ${targetLangCode}. Swapping target to ${newTargetLang}`);
-           return [targetNorm, newTargetLang];
-        } else {
-          // CRITICAL FIX: No language swapping needed - return original languages WITHOUT calling fallback
-          // The fallback was causing incorrect swaps when detected != target
-          logger.debug(`${providerName}: No swap needed (detected: ${detectedLangCode} != target: ${targetLangCode})`);
-          return [sourceLang, targetLang];
-        }
-      } else {
-        return [sourceLang, targetLang];
-      }
+      logger.debug(`${providerName}: ${dictionary ? 'Dictionary' : 'Bilingual'} swap for ${effectiveMode}: ${target} → ${reverseTarget}`);
+      return [target, reverseTarget];
     } catch (error) {
-        logger.error(`${providerName}: Language detection failed:`, error);
-
-        // CRITICAL FIX: On error, return original languages WITHOUT swapping
-        return [sourceLang, targetLang];
-      }
+      logger.error(`${providerName}: Language detection failed:`, error);
+      return unchanged;
+    }
   }
 }

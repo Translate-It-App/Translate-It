@@ -11,15 +11,19 @@ vi.mock('webextension-polyfill', () => ({
   }
 }));
 
-vi.mock('@/shared/config/config.js', () => ({
-  CONFIG: { GEMINI_API_URL: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-pro' },
-  getGeminiApiKeysAsync: vi.fn().mockResolvedValue(['key-1', 'key-2']),
-  getGeminiModelAsync: vi.fn().mockResolvedValue('gemini-pro'),
-  getGeminiThinkingModeAsync: vi.fn().mockResolvedValue('default'),
-  getGeminiApiUrlAsync: vi.fn().mockResolvedValue(''),
-  getGeminiModelSourceAsync: vi.fn().mockResolvedValue('legacy'),
-  getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
-}));
+vi.mock('@/shared/config/config.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    CONFIG: { GEMINI_API_URL: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-pro' },
+    getGeminiApiKeysAsync: vi.fn().mockResolvedValue(['key-1', 'key-2']),
+    getGeminiModelAsync: vi.fn().mockResolvedValue('gemini-pro'),
+    getGeminiThinkingModeAsync: vi.fn().mockResolvedValue('default'),
+    getGeminiApiUrlAsync: vi.fn().mockResolvedValue(''),
+    getGeminiModelSourceAsync: vi.fn().mockResolvedValue('legacy'),
+    getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
+    TranslationMode: actual.TranslationMode,
+  };
+});
 
 vi.mock('@/shared/proxy/ProxySettings.js', () => ({
   getProxySettingsAsync: vi.fn().mockResolvedValue({}),

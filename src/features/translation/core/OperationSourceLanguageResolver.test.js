@@ -86,6 +86,18 @@ describe('OperationSourceLanguageResolver', () => {
     expect(denied.canBypassSequentialGate).toBe(false);
   });
 
+  it.each(['select-element', 'page-translation-batch', 'pdf-translation'])(
+    'does not use a matching preference for swapping or bypass in %s', async (mode) => {
+      detectDetailed.mockResolvedValue(detection('fa', 'low', 'user-language', false));
+      const result = await resolveOperationSourceLanguage({ text: 'کتاب', targetLanguage: 'fa', mode });
+      expect(applyLanguageSwapping).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        effectiveSourceLanguage: 'auto', effectiveTargetLanguage: 'fa',
+        swapApplied: false, canBypassSequentialGate: false,
+      });
+    },
+  );
+
   it('keeps AUTO when detection is unknown', async () => {
     detectDetailed.mockResolvedValue(detection(null, 'unknown', 'unknown', false));
 
@@ -112,7 +124,7 @@ describe('OperationSourceLanguageResolver', () => {
       'auto',
       'fa',
       'auto',
-      expect.objectContaining({ detectedLanguage: 'fa' }),
+      expect.objectContaining({ detection: expect.objectContaining({ language: 'fa' }), requireTrustedDetection: true }),
     );
     expect(result.effectiveSourceLanguage).toBe('fa');
     expect(result.effectiveTargetLanguage).toBe('en');
@@ -160,7 +172,7 @@ describe('OperationSourceLanguageResolver', () => {
       'auto',
       'ja',
       'auto',
-      expect.objectContaining({ detectedLanguage: 'ja' }),
+      expect.objectContaining({ detection: expect.objectContaining({ language: 'ja' }), requireTrustedDetection: true }),
     );
     expect(result.effectiveSourceLanguage).toBe('ja');
     expect(result.effectiveTargetLanguage).toBe('en');

@@ -159,7 +159,10 @@ export class TranslationEngine {
     }
 
     const providerClass = providerInstance.constructor;
-    const originalMode = mode; // Preserve the original mode (e.g., MouseHover)
+    // Popup and Sidepanel can select Dictionary before sending the request.
+    const originalMode = mode === TranslationMode.Dictionary_Translation
+      && (uiContext === TranslationMode.Popup_Translate || uiContext === TranslationMode.Sidepanel_Translate)
+      ? uiContext : mode;
 
     // 1. Dictionary / Mode Downgrade logic
     mode = await this._resolveTranslationMode(data, providerClass);

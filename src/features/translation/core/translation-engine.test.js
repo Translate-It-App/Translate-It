@@ -91,7 +91,8 @@ vi.mock("@/shared/config/config.js", () => ({
     PDF: 'pdf-translation',
     MouseHover: 'mouse_hover',
     Field: 'field',
-    Popup_Translate: 'popup'
+    Popup_Translate: 'popup',
+    Sidepanel_Translate: 'sidepanel',
   }
 }));
 
@@ -581,6 +582,17 @@ describe('TranslationEngine', () => {
   });
 
   describe('Mode Resolution & Dictionary Upgrade', () => {
+    it.each(['popup', 'sidepanel'])('keeps %s as the interaction mode for a preselected Dictionary request', async (context) => {
+      const provider = await engine.getProvider('google');
+      await engine.executeTranslation({
+        text: 'book', provider: 'google', sourceLanguage: 'auto', targetLanguage: 'fa', mode: 'dictionary',
+      }, {}, context);
+
+      expect(provider.translate).toHaveBeenCalledWith(
+        'book', 'auto', 'fa', expect.objectContaining({ mode: 'dictionary', originalMode: context }),
+      );
+    });
+
     it('should upgrade MouseHover with single word to dictionary mode', async () => {
       const mockProvider = await engine.getProvider('google');
       mockProvider.constructor.supportsDictionary = true;

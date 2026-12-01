@@ -11,28 +11,32 @@ vi.mock('webextension-polyfill', () => ({
   }
 }));
 
-vi.mock('@/shared/config/config.js', () => ({
-  CONFIG: {
-    DEEPSEEK_API_MODEL: 'deepseek-flash',
-    DEEPSEEK_MODELS: [
-      { value: 'deepseek-flash', supportsThinking: true },
-      { value: 'deepseek-v4-pro', supportsThinking: true },
-      { value: 'deepseek-chat', supportsThinking: false },
-      { value: 'custom' },
-    ],
-    DEEPSEEK_THINKING_MODE_OPTIONS: [
-      { value: 'disabled' },
-      { value: 'low' },
-      { value: 'high' },
-      { value: 'max' },
-    ],
-  },
-  getDeepSeekApiKeysAsync: vi.fn().mockResolvedValue(['ds-key-1', 'ds-key-2']),
-  getDeepSeekApiUrlAsync: vi.fn().mockResolvedValue('https://api.deepseek.com/chat/completions'),
-  getDeepSeekApiModelAsync: vi.fn().mockResolvedValue('deepseek-flash'),
-  getDeepSeekThinkingModeAsync: vi.fn().mockResolvedValue('disabled'),
-  getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
-}));
+vi.mock('@/shared/config/config.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    CONFIG: {
+      DEEPSEEK_API_MODEL: 'deepseek-flash',
+      DEEPSEEK_MODELS: [
+        { value: 'deepseek-flash', supportsThinking: true },
+        { value: 'deepseek-v4-pro', supportsThinking: true },
+        { value: 'deepseek-chat', supportsThinking: false },
+        { value: 'custom' },
+      ],
+      DEEPSEEK_THINKING_MODE_OPTIONS: [
+        { value: 'disabled' },
+        { value: 'low' },
+        { value: 'high' },
+        { value: 'max' },
+      ],
+    },
+    getDeepSeekApiKeysAsync: vi.fn().mockResolvedValue(['ds-key-1', 'ds-key-2']),
+    getDeepSeekApiUrlAsync: vi.fn().mockResolvedValue('https://api.deepseek.com/chat/completions'),
+    getDeepSeekApiModelAsync: vi.fn().mockResolvedValue('deepseek-flash'),
+    getDeepSeekThinkingModeAsync: vi.fn().mockResolvedValue('disabled'),
+    getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
+    TranslationMode: actual.TranslationMode,
+  };
+});
 
 vi.mock('@/shared/proxy/ProxySettings.js', () => ({
   getProxySettingsAsync: vi.fn().mockResolvedValue({}),

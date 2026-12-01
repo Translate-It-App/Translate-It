@@ -34,9 +34,13 @@ vi.mock('@/shared/proxy/ProxyManager.js', () => ({
   },
 }));
 
-vi.mock('@/shared/config/config.js', () => ({
-  getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve(3)),
-}));
+vi.mock('@/shared/config/config.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve(3)),
+    TranslationMode: actual.TranslationMode,
+  };
+});
 
 vi.mock('@/shared/proxy/ProxySettings.js', () => ({
   getProxySettingsAsync: vi.fn().mockResolvedValue({}),

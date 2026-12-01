@@ -1,304 +1,159 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync, getLanguageDetectionPreferencesAsync, TranslationMode } from '@/shared/config/config.js';
+import { LanguageDetectionService } from '@/shared/services/LanguageDetectionService.js';
 import { LanguageSwappingService } from './LanguageSwappingService.js';
-import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
 
-const { browserMock } = vi.hoisted(() => ({
-  browserMock: { i18n: { detectLanguage: vi.fn() } },
-}));
-
-vi.mock('webextension-polyfill', () => ({ __esModule: true, default: browserMock }));
-
-// Mock dependencies
-vi.mock('@/shared/logging/logger.js', () => ({
-  getScopedLogger: () => ({
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn()
-  })
-}));
-
-vi.mock("@/shared/services/LanguageDetectionService.js", () => ({
-  isTrustedSourceDetection: (detection) => detection?.provenance === 'statistical' && detection.confidence === 'high' && detection.reliable === true,
-  LanguageDetectionService: {
-    detectDetailed: vi.fn()
-  }
-}));
-
-vi.mock("@/shared/config/config.js", () => ({
-  getBilingualTranslationEnabledAsync: vi.fn(() => Promise.resolve(true)),
-  getBilingualTranslationModesAsync: vi.fn(() => Promise.resolve({
-    selection: true,
-    popup: true,
-    'select-element': true
-  })),
+const { nativeDetect } = vi.hoisted(() => ({ nativeDetect: vi.fn() }));
+vi.mock('webextension-polyfill', () => ({ default: { i18n: { detectLanguage: nativeDetect } } }));
+vi.mock('@/shared/logging/logger.js', () => ({ getScopedLogger: () => ({ debug: vi.fn(), error: vi.fn() }) }));
+vi.mock('@/shared/config/config.js', () => ({
+  getBilingualTranslationEnabledAsync: vi.fn(),
+  getBilingualTranslationModesAsync: vi.fn(),
+  getLanguageDetectionPreferencesAsync: vi.fn(),
   TranslationMode: {
-    Dictionary_Translation: 'dictionary',
-    Field: 'content',
     Selection: 'selection',
+    MouseHover: 'mouse_hover',
+    Field: 'content',
     Popup_Translate: 'popup',
-    Select_Element: 'select-element'
-  }
+    Sidepanel_Translate: 'sidepanel',
+    ScreenCapture: 'capture-manager',
+    Dictionary_Translation: 'dictionary',
+    Select_Element: 'select-element',
+    Page: 'page-translation-batch',
+    PDF: 'pdf-translation',
+  },
 }));
 
-vi.mock("@/shared/config/languageConstants.js", () => ({
-  LANGUAGE_CODE_TO_NAME_MAP: { ja: 'Japanese' },
-  LANGUAGE_NAME_TO_CODE_MAP: { 
-    'english': 'en', 
-    'farsi': 'fa',
-    'en': 'en',
-    'fa': 'fa'
-  },
-  getCanonicalCode: vi.fn(lang => lang)
-}));
+const { Selection, MouseHover, Field, Popup_Translate, Sidepanel_Translate, ScreenCapture,
+  Dictionary_Translation, Select_Element, Page, PDF } = TranslationMode;
+const native = (isReliable, ...results) => ({
+  isReliable,
+  languages: results.map(([language, percentage]) => ({ language, percentage })),
+});
+const swap = (text, source, target, original = source, options = {}) =>
+  LanguageSwappingService.applyLanguageSwapping(text, source, target, original, { mode: Selection, ...options });
 
 describe('LanguageSwappingService', () => {
-  beforeEach(async () => {
-    vi.clearAllMocks();
-
-    const { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync } = await import('@/shared/config/config.js');
+  beforeEach(() => {
+    vi.resetAllMocks();
     getBilingualTranslationEnabledAsync.mockResolvedValue(true);
-    getBilingualTranslationModesAsync.mockResolvedValue({
-      selection: true,
-      popup: true,
-      'select-element': true
-    });
+    getBilingualTranslationModesAsync.mockResolvedValue(Object.fromEntries(
+      Object.values(TranslationMode).map((mode) => [mode, true]),
+    ));
+    getLanguageDetectionPreferencesAsync.mockResolvedValue({});
   });
 
-  describe('applyLanguageSwapping', () => {
-    it('swaps trusted Japanese detected by the production classifier', async () => {
-      const actual = await vi.importActual("@/shared/services/LanguageDetectionService.js");
-      browserMock.i18n.detectLanguage.mockResolvedValue({
-        isReliable: true,
-        languages: [{ language: 'ja', percentage: 100 }],
-      });
-      const detection = await actual.LanguageDetectionService.detectDetailed('コーヒーｰ漢字');
-      expect(detection).toMatchObject({ language: 'ja', mixedLanguage: false, reliable: true });
-      expect(actual.isTrustedSourceDetection(detection)).toBe(true);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'コーヒーｰ漢字', AUTO_DETECT_VALUE, 'ja', 'auto', {
-          mode: 'selection',
-          detectedLanguage: detection.language,
-        },
-      );
-
-      expect(src).toBe('ja');
-      expect(tgt).toBe('en');
-    });
-
-    it('should swap languages when detected matches target and source is auto', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
-
-      // Setup: Text is Farsi, Target is Farsi, Source is Auto
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
-      getCanonicalCode.mockImplementation(l => l === 'fa' ? 'fa' : l);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام دنیا', AUTO_DETECT_VALUE, 'fa', 'en', { mode: 'selection' }
-      );
-
-      // Expected: Swap to Farsi -> English
-      expect(src).toBe('fa');
-      expect(tgt).toBe('en');
-    });
-
-    it('does not swap on an unreliable native guess', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      LanguageDetectionService.detectDetailed.mockResolvedValue({
-        language: 'fa', confidence: 'low', provenance: 'statistical', reliable: false,
-      });
-
-      await expect(LanguageSwappingService.applyLanguageSwapping(
-        'سلام دنیا', AUTO_DETECT_VALUE, 'fa', 'en', { mode: 'selection' },
-      )).resolves.toEqual([AUTO_DETECT_VALUE, 'fa']);
-    });
-
-    it('should reuse supplied detection without performing a second detection pass', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
-
-      getCanonicalCode.mockImplementation(l => l);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام دنیا', AUTO_DETECT_VALUE, 'fa', 'en', {
-          mode: 'selection',
-          detectedLanguage: 'fa',
-        }
-      );
-
-      expect(src).toBe('fa');
-      expect(tgt).toBe('en');
-      expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
-    });
-
-    it('should NOT swap when detected does NOT match target', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      
-      // Setup: Text is English, Target is Farsi, Source is Auto
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'en', confidence: 'high', provenance: 'statistical', reliable: true });
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'Hello World', AUTO_DETECT_VALUE, 'fa', 'en', { mode: 'selection' }
-      );
-
-      // Expected: Keep Auto -> Farsi
-      expect(src).toBe(AUTO_DETECT_VALUE);
-      expect(tgt).toBe('fa');
-    });
-
-    it('should preserve an explicit source even if text matches the target', async () => {
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام', 'en', 'fa', 'en', { mode: 'selection' }
-      );
-
-      expect(src).toBe('en');
-      expect(tgt).toBe('fa');
-    });
-
-    it('should handle legacy "field" mode key for backward compatibility', async () => {
-      const { getBilingualTranslationModesAsync } = await import("@/shared/config/config.js");
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      
-      // Setup: BILINGUAL_TRANSLATION_MODES only contains 'field' (legacy) but NOT 'content' (new)
-      getBilingualTranslationModesAsync.mockResolvedValue({ 'field': true });
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام', 'auto', 'fa', 'en', { mode: 'content' } // TranslationMode.Field is 'content'
-      );
-
-      // Expected: Should still swap because it falls back to 'field' key
-      expect(src).toBe('fa');
-      expect(tgt).toBe('en');
-    });
-
-    it('should NOT swap when bilingual feature is disabled', async () => {
-      const { getBilingualTranslationEnabledAsync } = await import("@/shared/config/config.js");
-      getBilingualTranslationEnabledAsync.mockResolvedValue(false);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام', AUTO_DETECT_VALUE, 'fa', 'en', { mode: 'selection' }
-      );
-
-      expect(src).toBe(AUTO_DETECT_VALUE);
-      expect(tgt).toBe('fa');
-    });
-
-    it('should fallback to English if originalSourceLang is auto and swap occurs', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
-      const { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync } = await import("@/shared/config/config.js");
-      
-      // Setup
-      getBilingualTranslationEnabledAsync.mockResolvedValue(true);
-      getBilingualTranslationModesAsync.mockResolvedValue({ selection: true });
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
-      getCanonicalCode.mockImplementation(l => l);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام', 'auto', 'fa', 'auto', { mode: 'selection' }
-      );
-
-      expect(src).toBe('fa');
-      expect(tgt).toBe('en');
-    });
-
-    it('should fallback to English when detected text is English and target is English', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
-      
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'en', confidence: 'high', provenance: 'statistical', reliable: true });
-      getCanonicalCode.mockImplementation(l => l);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'Hello', 'auto', 'en', 'auto', { mode: 'selection' }
-      );
-
-      // Expected: en -> en (Fallback stays in English for auto-detect flows)
-      expect(src).toBe('en');
-      expect(tgt).toBe('en');
-    });
-
-    it('should not swap an explicitly selected manual source', async () => {
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام', 'de', 'fa', 'de', { mode: 'selection' }
-      );
-
-      expect(src).toBe('de');
-      expect(tgt).toBe('fa');
-    });
-
-    it('should use the original source language as the swap target in Select Element mode when available', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
-
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
-      getCanonicalCode.mockImplementation(l => l);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام', 'auto', 'fa', 'de', { mode: 'select-element' }
-      );
-
-      expect(src).toBe('fa');
-      expect(tgt).toBe('de');
-    });
-
-    it('should keep the English fallback in Select Element mode when originalSourceLang is auto', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      const { getCanonicalCode } = await import("@/shared/config/languageConstants.js");
-
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'fa', confidence: 'high', provenance: 'statistical', reliable: true });
-      getCanonicalCode.mockImplementation(l => l);
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'سلام', 'auto', 'fa', 'auto', { mode: 'select-element' }
-      );
-
-      expect(src).toBe('fa');
-      expect(tgt).toBe('en');
-    });
-
-    it('should ALWAYS swap in Dictionary mode if detected matches target, even if bilingual is disabled for that mode', async () => {
-      const { getBilingualTranslationModesAsync } = await import("@/shared/config/config.js");
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      
-      // Setup: Bilingual is DISABLED for dictionary mode in settings
-      getBilingualTranslationModesAsync.mockResolvedValue({ 'dictionary': false });
-      LanguageDetectionService.detectDetailed.mockResolvedValue({ language: 'en', confidence: 'high', provenance: 'statistical', reliable: true });
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'book', 'auto', 'en', 'en', { mode: 'dictionary' }
-      );
-
-      // Expected: Dictionary mode still swaps, but auto-source now falls back to English
-      expect(src).toBe('en');
-      expect(tgt).toBe('en');
-    });
-
-    it('should return original languages if detection fails', async () => {
-      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
-      LanguageDetectionService.detectDetailed.mockRejectedValue(new Error('Detection Error'));
-
-      const [src, tgt] = await LanguageSwappingService.applyLanguageSwapping(
-        'test', AUTO_DETECT_VALUE, 'fa', 'en'
-      );
-
-      expect(src).toBe(AUTO_DETECT_VALUE);
-      expect(tgt).toBe('fa');
-    });
+  it.each([
+    ['امروز بعد از پایان کلاس، بچه‌ها از راه پارک به خانه برگشتند.', 'auto', 'fa', 'auto', 'en', 100],
+    ['The children walked home through the park after their lessons.', 'auto', 'en', 'fa', 'fa', 98],
+    ['امروز بعد از پایان کلاس، بچه‌ها از راه پارک به خانه برگشتند.', 'de', 'fa', 'de', 'de', 99],
+    ['The children walked home through the park after their lessons.', 'fa', 'en', 'auto', 'fa', 100],
+  ])('reverses a trusted match for %s, source %s', async (text, source, target, original, reverse, percentage) => {
+    nativeDetect.mockResolvedValue(native(true, [target, percentage]));
+    await expect(swap(text, source, target, original)).resolves.toEqual([target, reverse]);
+    expect(nativeDetect).toHaveBeenCalledTimes(1);
   });
 
-  describe('_normalizeLangValue', () => {
-    it('should normalize auto-detect aliases', () => {
-      expect(LanguageSwappingService._normalizeLangValue('Auto-Detect')).toBe(AUTO_DETECT_VALUE);
-      expect(LanguageSwappingService._normalizeLangValue('detect')).toBe(AUTO_DETECT_VALUE);
-    });
-
-    it('should map language names to codes', () => {
-      expect(LanguageSwappingService._normalizeLangValue('English')).toBe('en');
-      expect(LanguageSwappingService._normalizeLangValue('Farsi')).toBe('fa');
-    });
+  // Actual native results recorded in Chrome 158 and Firefox 161 during the audit.
+  it.each([
+    ['Chrome', 'کتاب', native(false, ['fa', 100]), 'arabic-script', 'fa', 'en'],
+    ['Firefox', 'صبح بخیر', native(false), 'arabic-script', 'fa', 'en'],
+    ['Chrome', 'hello', native(false, ['sr', 100]), 'latin-script', 'en', 'fa'],
+    ['Firefox', 'hello', native(false), 'latin-script', 'en', 'fa'],
+  ])('%s: a compatible preference can reverse %s', async (_browser, text, detection, script, target, reverse) => {
+    nativeDetect.mockResolvedValue(detection);
+    getLanguageDetectionPreferencesAsync.mockResolvedValue({ [script]: target });
+    await expect(swap(text, 'auto', target, reverse)).resolves.toEqual([target, reverse]);
+    await expect(swap(text, reverse, target)).resolves.toEqual([target, reverse]);
   });
+
+  it.each([Selection, MouseHover, Field, Popup_Translate, Sidepanel_Translate, ScreenCapture])(
+    'uses a compatible preference in %s', async (mode) => {
+      nativeDetect.mockResolvedValue(native(false));
+      getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });
+      await expect(swap('کتاب', 'auto', 'fa', 'auto', { mode })).resolves.toEqual(['fa', 'en']);
+    },
+  );
+
+  it.each([
+    ['weak matching native result', 'thank you', native(false, ['en', 100]), {}, 'en'],
+    ['wrong matching native result', 'مرحبا', native(false, ['fa', 100]), {}, 'fa'],
+    ['unknown', '12345 !!!', native(false), { 'arabic-script': 'fa' }, 'fa'],
+    ['incompatible preference', 'hello', native(false), { 'latin-script': 'fa' }, 'fa'],
+    ['mixed scripts', 'English text فارسی', native(true, ['fa', 100]), { 'arabic-script': 'fa' }, 'fa'],
+    ['mixed native result', 'English and French text', native(true, ['fr', 57], ['en', 42]), {}, 'fr'],
+    ['trusted language differs', 'English text', native(true, ['en', 98]), { 'latin-script': 'fr' }, 'fr'],
+  ])('does not reverse on %s', async (_reason, text, result, preferences, target) => {
+    nativeDetect.mockResolvedValue(result);
+    getLanguageDetectionPreferencesAsync.mockResolvedValue(preferences);
+    await expect(swap(text, 'auto', target)).resolves.toEqual(['auto', target]);
+  });
+
+  it.each([Select_Element, Page, PDF])('keeps %s strict', async (mode) => {
+    nativeDetect.mockResolvedValue(native(false, ['fa', 100]));
+    getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });
+    await expect(swap('کتاب', 'auto', 'fa', 'en', { mode })).resolves.toEqual(['auto', 'fa']);
+    nativeDetect.mockResolvedValue(native(true, ['fa', 99]));
+    await expect(swap('متن فارسی', 'auto', 'fa', 'de', { mode })).resolves.toEqual(['fa', 'de']);
+    nativeDetect.mockClear();
+    await expect(swap('متن فارسی', 'de', 'fa', 'de', { mode })).resolves.toEqual(['de', 'fa']);
+    expect(nativeDetect).not.toHaveBeenCalled();
+  });
+
+  it('reuses supplied detailed detection without another native call', async () => {
+    nativeDetect.mockResolvedValue(native(true, ['ja', 100]));
+    const detection = await LanguageDetectionService.detectDetailed('コーヒーｰ漢字');
+    await expect(swap('コーヒーｰ漢字', 'auto', 'ja', 'auto', { detection })).resolves.toEqual(['ja', 'en']);
+    expect(nativeDetect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('does not detect for ordinary explicit-source requests when a switch is off (global=%s)', async (global) => {
+    getBilingualTranslationEnabledAsync.mockResolvedValue(global);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [Selection]: !global });
+    await expect(swap('سلام', 'en', 'fa')).resolves.toEqual(['en', 'fa']);
+    expect(nativeDetect).not.toHaveBeenCalled();
+  });
+
+  it('honors the legacy field switch', async () => {
+    getBilingualTranslationModesAsync.mockResolvedValue({ field: true });
+    nativeDetect.mockResolvedValue(native(true, ['fa', 98]));
+    await expect(swap('سلام', 'auto', 'fa', 'en', { mode: Field })).resolves.toEqual(['fa', 'en']);
+  });
+
+  it('preserves the Dictionary exception for trusted AUTO input only', async () => {
+    getBilingualTranslationEnabledAsync.mockResolvedValue(false);
+    nativeDetect.mockResolvedValue(native(true, ['fa', 99]));
+    const options = { mode: Dictionary_Translation };
+    await expect(swap('کتاب', 'auto', 'fa', 'en', options)).resolves.toEqual(['fa', 'en']);
+    await expect(swap('کتاب', 'en', 'fa', 'en', options)).resolves.toEqual(['en', 'fa']);
+    nativeDetect.mockResolvedValue(native(false));
+    getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });
+    await expect(swap('کتاب', 'auto', 'fa', 'en', options)).resolves.toEqual(['auto', 'fa']);
+  });
+
+  it('uses the original interaction switch for ordinary preference-based reversal in Dictionary', async () => {
+    getBilingualTranslationModesAsync.mockResolvedValue({ [MouseHover]: false, [Dictionary_Translation]: true });
+    nativeDetect.mockResolvedValue(native(false));
+    getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });
+    const options = { mode: Dictionary_Translation, originalMode: MouseHover };
+    await expect(swap('کتاب', 'auto', 'fa', 'en', options)).resolves.toEqual(['auto', 'fa']);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [MouseHover]: true, [Dictionary_Translation]: false });
+    await expect(swap('کتاب', 'auto', 'fa', 'en', options)).resolves.toEqual(['fa', 'en']);
+  });
+
+  it.each([Selection, Dictionary_Translation])('does not report an English-to-English reversal in %s', async (mode) => {
+    nativeDetect.mockResolvedValue(native(true, ['en', 98]));
+    await expect(swap('English text', 'auto', 'English', 'en', { mode })).resolves.toEqual(['auto', 'English']);
+  });
+
+  it('keeps the requested pair if the decision fails', async () => {
+    getBilingualTranslationModesAsync.mockRejectedValue(new Error('Settings unavailable'));
+    await expect(swap('کتاب', 'auto', 'fa')).resolves.toEqual(['auto', 'fa']);
+  });
+
+  it.each([['Auto-Detect', 'auto'], ['detect', 'auto'], ['English', 'en'], ['Farsi', 'fa']])(
+    'normalizes %s to %s', (input, expected) => {
+      expect(LanguageSwappingService._normalizeLangValue(input)).toBe(expected);
+    },
+  );
 });

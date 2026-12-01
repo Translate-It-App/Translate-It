@@ -541,7 +541,7 @@ describe('AIConversationHelper', () => {
   it('uses the non-auto batch prompt when bilingual auto prompts are disabled', async () => {
     const { getPromptAsync, getPromptAutoAsync, getPromptBASEAIBatchAsync, getPromptBASEAIBatchAutoAsync } = await import('@/shared/config/config.js');
 
-    getPromptAsync.mockResolvedValue('INSTRUCTIONS: translate from $_{SOURCE} to $_{TARGET}');
+      getPromptAsync.mockResolvedValue('INSTRUCTIONS: translate from $_{SOURCE} to $_{TARGET}');
     getPromptAutoAsync.mockResolvedValue('INSTRUCTIONS_AUTO: translate into $_{TARGET}');
     getPromptBASEAIBatchAsync.mockResolvedValue('BATCH: translate from _{SOURCE} to _{TARGET}\n$_{PROMPT_INSTRUCTIONS}\n$_{TEXT}');
     getPromptBASEAIBatchAutoAsync.mockResolvedValue('BATCH_AUTO: translate into _{TARGET}\n$_{PROMPT_INSTRUCTIONS}\n$_{TEXT}');
@@ -558,9 +558,182 @@ describe('AIConversationHelper', () => {
     expect(getPromptAutoAsync).not.toHaveBeenCalled();
     expect(getPromptBASEAIBatchAsync).toHaveBeenCalled();
     expect(getPromptBASEAIBatchAutoAsync).not.toHaveBeenCalled();
-    expect(systemPrompt).toContain('BATCH: translate from English to Persian');
+    expect(systemPrompt).toContain('BATCH: translate from the input language to Persian');
+    expect(systemPrompt).not.toContain('English');
     expect(systemPrompt).not.toContain('BATCH_AUTO');
     expect(userText).toContain('"translations"');
+  });
+
+  it.each([
+    ['explicit window target', { explicitWindowTarget: true }],
+    ['known mixed-language risk', { mixedLanguageRisk: true }],
+    ['nested explicit window target', { contextMetadata: { explicitWindowTarget: true } }],
+    ['nested mixed-language risk', { contextMetadata: { mixedLanguageRisk: true } }],
+  ])('uses forward instructions and batch template for AUTO with %s', async (_label, intent) => {
+    const config = await import('@/shared/config/config.js');
+    const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+    shouldUseAutoPromptAsync.mockResolvedValue(true);
+    config.getPromptAsync.mockResolvedValue('FORWARD INSTRUCTIONS $_{SOURCE} to $_{TARGET}');
+    config.getPromptAutoAsync.mockResolvedValue('REVERSE INSTRUCTIONS $_{TARGET}');
+    config.getPromptBASEAIBatchAsync.mockResolvedValue('FORWARD BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+    config.getPromptBASEAIBatchAutoAsync.mockResolvedValue('REVERSE BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+
+    const { systemPrompt } = await AIConversationHelper.preparePromptAndText(
+      ['mixed source'], 'auto', 'fa', 'select-element', 'ai', null, intent,
+    );
+
+    expect(systemPrompt).toContain('FORWARD BATCH');
+    expect(systemPrompt).toContain('FORWARD INSTRUCTIONS the input language to Persian');
+    expect(systemPrompt).not.toContain('REVERSE');
+    expect(systemPrompt).toMatch(/swap\/reverse the language direction|swap or reverse the language direction/);
+    if (_label.includes('mixed-language')) {
+      expect(systemPrompt).toContain('may contain multiple source languages');
+    }
+    shouldUseAutoPromptAsync.mockResolvedValue(false);
+  });
+
+  it.each(['select-element', 'page', 'pdf-translation'])(
+    'uses forward batch template for unresolved structured AUTO in %s but keeps unrestricted Field AUTO reverse prompt',
+    async (mode) => {
+      const config = await import('@/shared/config/config.js');
+      const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+      shouldUseAutoPromptAsync.mockResolvedValue(true);
+      config.getPromptAsync.mockResolvedValue('FORWARD INSTRUCTIONS $_{SOURCE} to $_{TARGET}');
+      config.getPromptAutoAsync.mockResolvedValue('REVERSE INSTRUCTIONS $_{TARGET}');
+      config.getPromptBASEAIBatchAsync.mockResolvedValue('FORWARD BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+      config.getPromptBASEAIBatchAutoAsync.mockResolvedValue('REVERSE BATCH $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+      config.getPromptBASEFieldAsync.mockResolvedValue('FORWARD FIELD $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+      config.getPromptBASEFieldAutoAsync.mockResolvedValue('REVERSE FIELD $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+
+      const { systemPrompt: structuredPrompt } = await AIConversationHelper.preparePromptAndText(
+        ['structured source'], 'auto', 'fa', mode, 'ai',
+      );
+      const { systemPrompt: fieldPrompt } = await AIConversationHelper.preparePromptAndText(
+        'ordinary source', 'auto', 'fa', 'content', 'ai',
+      );
+
+      expect(structuredPrompt).toContain('FORWARD BATCH');
+      expect(structuredPrompt).not.toContain('REVERSE');
+      expect(fieldPrompt).toContain('REVERSE FIELD');
+      expect(fieldPrompt).toContain('REVERSE INSTRUCTIONS Persian');
+      shouldUseAutoPromptAsync.mockResolvedValue(false);
+    },
+  );
+
+  it('adds one direction constraint to scalar recovery and keeps custom editable templates', async () => {
+    const config = await import('@/shared/config/config.js');
+    const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+    shouldUseAutoPromptAsync.mockResolvedValue(true);
+    config.getPromptAsync.mockResolvedValue('FORWARD $_{SOURCE} to $_{TARGET}');
+    config.getPromptAutoAsync.mockResolvedValue('REVERSE into $_{TARGET}');
+    config.getPromptBASEFieldAsync.mockResolvedValue('<custom>$_{PROMPT_INSTRUCTIONS} $_{TEXT}</custom>');
+    config.getPromptBASEFieldAutoAsync.mockResolvedValue('AUTO FIELD $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+    const metadata = {
+      callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY,
+      expectedFormat: ResponseFormat.STRING,
+      explicitWindowTarget: true,
+    };
+
+    const result = await AIConversationHelper.preparePromptAndText(
+      'source', 'auto', 'fa', 'select-element', 'ai', null, metadata,
+    );
+
+    expect(result.systemPrompt).toContain('<custom>');
+    expect(result.systemPrompt).toContain('FORWARD the input language to Persian');
+    expect(result.systemPrompt).not.toContain('REVERSE');
+    expect(result.systemPrompt.match(/Request constraint:/g)).toHaveLength(1);
+    shouldUseAutoPromptAsync.mockResolvedValue(false);
+  });
+
+  it('uses original interactive mode for AUTO prompt selection on Dictionary routes', async () => {
+    const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+    shouldUseAutoPromptAsync.mockResolvedValue(true);
+    const config = await import('@/shared/config/config.js');
+    config.getPromptAsync.mockResolvedValue('FORWARD instructions');
+    config.getPromptAutoAsync.mockResolvedValue('AUTO instructions');
+    config.getPromptDictionaryAsync.mockResolvedValue('DICT $_{PROMPT_INSTRUCTIONS} $_{TEXT}');
+
+    const result = await AIConversationHelper.preparePromptAndText(
+      'source', 'auto', 'fa', 'dictionary', 'ai', null, { originalMode: 'popup' },
+    );
+
+    expect(shouldUseAutoPromptAsync).toHaveBeenCalledWith('auto', 'popup');
+    expect(result.systemPrompt).toContain('AUTO instructions');
+    shouldUseAutoPromptAsync.mockResolvedValue(false);
+  });
+
+  it('renders restricted AUTO with actual stock field, batch, follow-up, and recovery templates', async () => {
+    const config = await import('@/shared/config/config.js');
+    const actual = await vi.importActual('@/shared/config/config.js');
+    const originalConfig = { ...config.CONFIG };
+    Object.assign(config.CONFIG, actual.CONFIG);
+    config.getPromptAsync.mockResolvedValue(actual.CONFIG.PROMPT_TEMPLATE);
+    config.getPromptAutoAsync.mockResolvedValue(actual.CONFIG.PROMPT_TEMPLATE_AUTO);
+    config.getPromptBASEFieldAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_FIELD);
+    config.getPromptBASEFieldAutoAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_FIELD_AUTO);
+    config.getPromptBASEAIBatchAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_AI_BATCH);
+    config.getPromptBASEAIBatchAutoAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_AI_BATCH_AUTO);
+    config.getPromptBASEAIFollowupAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_AI_FOLLOWUP);
+    config.getPromptBASEAIFollowupAutoAsync.mockResolvedValue(actual.CONFIG.PROMPT_BASE_AI_FOLLOWUP_AUTO);
+    config.getSourceLanguageAsync.mockClear();
+    const { shouldUseAutoPromptAsync } = await import('@/features/translation/utils/bilingualPromptHelper.js');
+    shouldUseAutoPromptAsync.mockResolvedValue(true);
+
+    const explicitField = await AIConversationHelper.preparePromptAndText(
+      'Hello', 'auto', 'fa', 'content', 'ai', null, { explicitWindowTarget: true },
+    );
+    const mixedField = await AIConversationHelper.preparePromptAndText(
+      'Hello', 'auto', 'fa', 'content', 'ai', null, { mixedLanguageRisk: true },
+    );
+    const structured = await AIConversationHelper.preparePromptAndText(
+      ['Hello'], 'auto', 'fa', 'select-element', 'ai',
+    );
+    const session = translationSessionManager.getOrCreateSession('stock-followup', 'OpenAI');
+    session.history.push({ role: 'user', content: 'old' }, { role: 'assistant', content: 'translated' });
+    config.getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+    const followup = await AIConversationHelper.preparePromptAndText(
+      ['Hello'], 'auto', 'fa', 'select-element', 'ai', session.id,
+    );
+    const recovery = await AIConversationHelper.preparePromptAndText(
+      'Hello', 'auto', 'fa', 'select-element', 'ai', null,
+      { callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY, expectedFormat: ResponseFormat.STRING },
+    );
+    const fieldRecovery = await AIConversationHelper.preparePromptAndText(
+      'Hello', 'auto', 'fa', 'content', 'ai', null,
+      { callPurpose: TranslationCallPurpose.STRUCTURED_RECOVERY, expectedFormat: ResponseFormat.STRING },
+    );
+    const parentRecovery = await AIConversationHelper.preparePromptAndText(
+      ['Hello'], 'auto', 'fa', 'select-element', 'ai', null,
+      { callPurpose: TranslationCallPurpose.PARENT_RECOVERY },
+    );
+    expect(config.getSourceLanguageAsync).not.toHaveBeenCalled();
+    shouldUseAutoPromptAsync.mockResolvedValue(true);
+    const unrestricted = await AIConversationHelper.preparePromptAndText(
+      'Already translated text', 'auto', 'fa', 'content', 'ai',
+    );
+
+    for (const prompt of [explicitField.systemPrompt, mixedField.systemPrompt, structured.systemPrompt, followup.systemPrompt, recovery.systemPrompt, fieldRecovery.systemPrompt, parentRecovery.systemPrompt]) {
+      expect(prompt).not.toContain('from English');
+      expect(prompt).not.toContain('between Detected source language and Persian');
+      expect(prompt).not.toContain('from Persian into');
+      expect(prompt).toContain('Persian');
+    }
+    expect(explicitField.systemPrompt).toContain('target language is authoritative');
+    expect(mixedField.systemPrompt).toContain('may contain multiple source languages');
+    expect(structured.systemPrompt).toContain('Translate each input item into Persian.');
+    expect(followup.systemPrompt).toContain('Continue translating each input item into Persian.');
+    expect(recovery.systemPrompt).toContain('accurately and fluently translate text into Persian.');
+    expect(fieldRecovery.systemPrompt).toContain('accurately and fluently translate text into Persian.');
+    expect(fieldRecovery.systemPrompt).not.toContain('from Persian into');
+    expect(parentRecovery.systemPrompt).toContain('Translate each input item into Persian.');
+    expect(explicitField.systemPrompt.match(/Request constraint:/g)).toHaveLength(1);
+    expect(unrestricted.systemPrompt).toContain('from Persian into English');
+    expect(unrestricted.systemPrompt).not.toContain('Request constraint:');
+
+    shouldUseAutoPromptAsync.mockResolvedValue(false);
+    config.getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
+    for (const key of Object.keys(config.CONFIG)) delete config.CONFIG[key];
+    Object.assign(config.CONFIG, originalConfig);
   });
 
   it('normalizes canonical and legacy language placeholders without prefixing dollar signs', async () => {
@@ -628,7 +801,7 @@ describe('AIConversationHelper', () => {
     );
 
     expect(getPromptBASEAIBatchAsync).toHaveBeenCalled();
-    expect(systemPrompt).toContain('PDF_BATCH: translate from English to Persian');
+    expect(systemPrompt).toContain('PDF_BATCH: translate from the input language to Persian');
     expect(systemPrompt).not.toContain('select');
     expect(userText).toContain('"translations"');
   });
@@ -764,7 +937,8 @@ describe('AIConversationHelper', () => {
       'ai',
       'followup-session'
     );
-    expect(legacyAutoFollowup.systemPrompt).toContain('FOLLOWUP_AUTO:');
+    expect(legacyAutoFollowup.systemPrompt).toContain('FOLLOWUP:');
+    expect(legacyAutoFollowup.systemPrompt).not.toContain('FOLLOWUP_AUTO:');
     expect(legacyAutoFollowup.systemPrompt).toContain(newlineInstruction);
     expect(legacyAutoFollowup.systemPrompt).toContain('Preserve every segment marker that begins with @@TI_SEG_');
 

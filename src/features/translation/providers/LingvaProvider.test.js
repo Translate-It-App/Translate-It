@@ -10,10 +10,14 @@ vi.mock('@/shared/logging/logger.js', () => ({
     init: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()
   })
 }));
-vi.mock('@/shared/config/config.js', () => ({
-  getLingvaApiUrlAsync: vi.fn().mockResolvedValue('https://lingva.test'),
-  getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
-}));
+vi.mock('@/shared/config/config.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    getLingvaApiUrlAsync: vi.fn().mockResolvedValue('https://lingva.test'),
+    getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
+    TranslationMode: actual.TranslationMode,
+  };
+});
 vi.mock('@/shared/config/languageConstants.js', () => ({
   getProviderLanguageCode: vi.fn((lang) => lang),
   GLOBAL_TRUSTED_LANGUAGES: [],
