@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   settingsOnChange: vi.fn(),
   settingsCallbacks: new Map(),
   settingValues: new Map(),
+  storageChangeListener: null,
   pageEventBusOn: vi.fn(),
   pageEventBusEmit: vi.fn(),
 }));
@@ -50,22 +51,25 @@ vi.mock('@/core/memory/ResourceTracker.js', () => ({
 
 vi.mock('@/shared/managers/SettingsManager.js', () => ({
   settingsManager: {
+    initialize: vi.fn().mockResolvedValue(undefined),
+    refreshSettings: vi.fn().mockResolvedValue(undefined),
     get: (...args) => mocks.settingsGet(...args),
     onChange: (...args) => mocks.settingsOnChange(...args),
     isExtensionEnabled: vi.fn(() => true),
   },
 }));
 
-vi.mock('@/features/exclusion/core/ExclusionChecker.js', () => ({
-  ExclusionChecker: {
-    getInstance: vi.fn(() => ({
-      isFeatureAllowed: vi.fn(() => Promise.resolve(true)),
-    })),
-  },
-}));
-
 vi.mock('@/features/exclusion/utils/exclusion-utils.js', () => ({
   checkUrlExclusionAsync: vi.fn(() => Promise.resolve(false)),
+}));
+
+vi.mock('@/shared/storage/core/StorageCore.js', () => ({
+  storageManager: {
+    on: vi.fn((event, listener) => {
+      mocks.storageChangeListener = listener;
+    }),
+    off: vi.fn(),
+  },
 }));
 
 vi.mock('@/core/PageEventBus.js', () => ({
@@ -111,6 +115,10 @@ vi.mock('@/utils/UtilsFactory.js', () => ({
     getBrowserUtils: vi.fn(() => Promise.resolve({
       detectPlatform: vi.fn(() => 'WINDOWS'),
     })),
+    getUIUtils: vi.fn(() => Promise.resolve({
+      isUrlExcluded: () => false,
+      isUrlExcluded_TEXT_FIELDS_ICON: () => false,
+    })),
   },
 }));
 
@@ -134,6 +142,7 @@ import interactionCoordinator from './InteractionCoordinator.js';
 import { ShortcutHandler } from '@/features/shortcuts/handlers/ShortcutHandler.js';
 import { shortcutManager } from '@/core/managers/content/shortcuts/ShortcutManager.js';
 import { FieldShortcutManager } from '@/features/text-field-interaction/managers/FieldShortcutManager.js';
+import { FeatureManager } from '@/core/managers/content/FeatureManager.js';
 
 const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -162,6 +171,13 @@ function changeSetting(key, value) {
   for (const callback of mocks.settingsCallbacks.get(key) || []) callback(value, undefined, key);
 }
 
+async function changeSettingAndWait(key, value) {
+  mocks.settingValues.set(key, value);
+  await Promise.all(Array.from(mocks.settingsCallbacks.get(key) || [], callback => (
+    callback(value, undefined, key)
+  )));
+}
+
 function createEvent(key = '/', modifiers = {}) {
   return new KeyboardEvent('keydown', {
     key,
@@ -179,6 +195,7 @@ function createEvent(key = '/', modifiers = {}) {
 describe('Ctrl+/ dispatch characterization', () => {
   let coordinator;
   let handler;
+  let featureManager;
   let executeSpy;
   let delegatedKeyboardSpy;
   let textarea;
@@ -201,6 +218,7 @@ describe('Ctrl+/ dispatch characterization', () => {
 
   afterEach(async () => {
     coordinator?.cleanup();
+    if (featureManager) await FeatureManager.resetInstance();
     if (handler?.isActive) await handler.deactivate();
     ShortcutHandler.destroyInstance();
     if (shortcutManager.initialized) shortcutManager.cleanup();
@@ -284,20 +302,44 @@ describe('Ctrl+/ dispatch characterization', () => {
     expect(secondEscape.defaultPrevented).toBe(false);
   });
 
-  it('keeps Double Escape available when text-field shortcut settings change at runtime', async () => {
-    await activateShortcutWiring();
-    changeSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false);
-    changeSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', true);
-    changeSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false);
+  it('keeps Double Escape active after the FeatureManager processes a runtime text-field shortcut change', async () => {
+    featureManager = FeatureManager.getInstance();
+    mocks.loadFeature.mockImplementation((featureName, force) => (
+      featureManager.requestFeatureActivation(featureName, force)
+    ));
+    handler = await featureManager.requestFeatureActivation('shortcut');
+    await coordinator.initialize();
+    coordinator.revertMightBeNeeded = true;
+    await coordinator.sync();
+
+    expect(featureManager.isFeatureActive('shortcut')).toBe(true);
+    expect(handler.isActive).toBe(true);
+
+    await changeSettingAndWait('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false);
+    await mocks.storageChangeListener({
+      key: 'ENABLE_SHORTCUT_FOR_TEXT_FIELDS',
+      newValue: false,
+    });
+
+    expect(featureManager.isFeatureActive('shortcut')).toBe(true);
+    expect(handler.isActive).toBe(true);
+    expect(shortcutManager.initialized).toBe(true);
+
     const revertExecute = vi.spyOn(shortcutManager.revertShortcut, 'execute').mockResolvedValue({ success: true });
 
     document.dispatchEvent(createEvent('Escape'));
     await nextTask();
     document.dispatchEvent(createEvent('Escape'));
     await nextTask();
+    await vi.waitFor(() => expect(revertExecute).toHaveBeenCalledTimes(1));
+
+    document.dispatchEvent(createEvent());
+    await nextTask();
+    await nextTask();
 
     expect(revertExecute).toHaveBeenCalledTimes(1);
-    expect(shortcutManager.shortcuts.get('escape')).toBe(shortcutManager.revertShortcut);
+    expect(executeSpy).not.toHaveBeenCalled();
+    expect(mocks.translateFieldViaSmartHandler).not.toHaveBeenCalled();
   });
 
   it('does not manually redispatch Escape after ShortcutManager is initialized', async () => {
