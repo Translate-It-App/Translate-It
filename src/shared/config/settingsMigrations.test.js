@@ -71,8 +71,10 @@ describe('Settings Migrations', () => {
     });
 
     expect(updates.BILINGUAL_TRANSLATION_MODES).toEqual({
+      ...CONFIG.BILINGUAL_TRANSLATION_MODES,
       [TranslationMode.Select_Element]: true,
     });
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty(TranslationMode.Page);
     expect(CONFIG.BILINGUAL_TRANSLATION_MODES[TranslationMode.Page]).toBeUndefined();
   });
 
@@ -1143,6 +1145,27 @@ describe('Settings Migrations', () => {
     // Remap renamed the legacy key BEFORE nested backfill; the legacy key must not return
     expect(updates.MODE_PROVIDERS[TranslationMode.Select_Element]).toBe('google');
     expect(updates.MODE_PROVIDERS['select_element']).toBeUndefined();
+  });
+
+  it('backfills Bilingual defaults after remapping without overwriting false or restoring Page', async () => {
+    const currentSettings = {
+      BILINGUAL_TRANSLATION_MODES: {
+        select_element: true,
+        [TranslationMode.Popup_Translate]: false,
+        page: true,
+        [TranslationMode.Page]: false,
+      },
+    };
+
+    const { updates } = await runSettingsMigrations(currentSettings);
+    expect(updates.BILINGUAL_TRANSLATION_MODES).toEqual({
+      ...CONFIG.BILINGUAL_TRANSLATION_MODES,
+      [TranslationMode.Select_Element]: true,
+      [TranslationMode.Popup_Translate]: false,
+    });
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty('select_element');
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty('page');
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty(TranslationMode.Page);
   });
 
   it('should preserve an existing empty-string nested member', async () => {

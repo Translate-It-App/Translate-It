@@ -66,6 +66,63 @@ function createAbortError(signal, message = 'Translation task cancelled') {
   return error;
 }
 
+function createOperationTimeoutError() {
+  const error = new Error(`Batch translation timed out after ${TRANSLATION_BATCH_EXECUTION_TIMEOUT_MS}ms`);
+  error.type = ErrorTypes.TRANSLATION_TIMEOUT;
+  return error;
+}
+
+function waitForOperationResolution(resolution, abortController, deadlineAt) {
+  return new Promise((resolve, reject) => {
+    const { signal } = abortController;
+    const pendingResolution = Promise.resolve(resolution);
+    // Attach a rejection handler even if cancellation/deadline wins before the
+    // normal settlement handlers are registered.
+    pendingResolution.then(() => {}, () => {});
+    let timeoutId;
+    let terminalError;
+
+    const cleanup = () => {
+      clearTimeout(timeoutId);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(terminalError || createAbortError(signal));
+    };
+
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      reject(createOperationTimeoutError());
+      return;
+    }
+
+    signal.addEventListener('abort', onAbort, { once: true });
+    timeoutId = setTimeout(() => {
+      terminalError = createOperationTimeoutError();
+      if (!signal.aborted) abortController.abort('timeout');
+      cleanup();
+      reject(terminalError);
+    }, remainingMs);
+
+    pendingResolution.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 function getParentRecoveryCharacterLimit(primaryFragmentLimit) {
   // Halve marker density without producing tiny recovery calls; never exceed primary policy.
   return Math.min(primaryFragmentLimit, Math.max(500, Math.floor(primaryFragmentLimit / 2)));
@@ -189,7 +246,20 @@ export class OptimizedJsonHandler {
             && (providerManifest?.features?.includes('bilingual') ?? true);
 
         try {
-          const operationResolution = await resolveOperationSourceLanguage({
+          if (abortController.signal.aborted || engine.isCancelled(messageId)) {
+            return {
+              success: false,
+              streaming: true,
+              error: createAbortError(abortController.signal),
+            };
+          }
+          if (operationDeadlineAt - Date.now() <= 0) {
+            const timeout = createOperationTimeoutError();
+            if (!abortController.signal.aborted) abortController.abort('timeout');
+            throw timeout;
+          }
+
+          const resolutionPromise = resolveOperationSourceLanguage({
             items: segments,
             sourceLanguage,
             targetLanguage,
@@ -202,6 +272,19 @@ export class OptimizedJsonHandler {
             url: options?.url ?? data.url,
             tabId: options?.tabId ?? tabId,
           });
+          const operationResolution = await waitForOperationResolution(
+            resolutionPromise,
+            abortController,
+            operationDeadlineAt,
+          );
+          if (abortController.signal.aborted || engine.isCancelled(messageId)) {
+            throw createAbortError(abortController.signal);
+          }
+          if (operationDeadlineAt - Date.now() <= 0) {
+            const timeout = createOperationTimeoutError();
+            if (!abortController.signal.aborted) abortController.abort('timeout');
+            throw timeout;
+          }
 
           mixedLanguageRisk = operationResolution.mixedLanguageRisk === true;
           bypassAutoSequentialGate = !historyEnabled
@@ -224,6 +307,28 @@ export class OptimizedJsonHandler {
             });
           }
         } catch (resolutionError) {
+          if (operationDeadlineAt - Date.now() <= 0
+              || resolutionError?.type === ErrorTypes.TRANSLATION_TIMEOUT) {
+            const timeout = resolutionError?.type === ErrorTypes.TRANSLATION_TIMEOUT
+              ? resolutionError
+              : createOperationTimeoutError();
+            if (!abortController.signal.aborted) abortController.abort('timeout');
+            throw timeout;
+          }
+          if (abortController.signal.aborted || engine.isCancelled(messageId)) {
+            return {
+              success: false,
+              streaming: true,
+              error: createAbortError(abortController.signal),
+            };
+          }
+          if (resolutionError?.name === 'AbortError'
+              || resolutionError?.operationAborted === true
+              || resolutionError?.isCancelled === true
+              || resolutionError?.type === ErrorTypes.USER_CANCELLED
+              || resolutionError?.type === ErrorTypes.TRANSLATION_CANCELLED) {
+            throw resolutionError;
+          }
           logger.debug('[JsonHandler] AUTO source resolution unavailable; using first-batch fallback', {
             reason: resolutionError?.message || 'UNKNOWN_RESOLUTION_ERROR',
             batchCount: batches.length,

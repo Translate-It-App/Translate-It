@@ -447,6 +447,16 @@ function runMainMigration(currentSettings, explicitSettingsKeys = null) {
     }
   });
 
+  // The Bilingual key remap happens before generic defaults; merge its updated
+  // value so renamed keys keep their values while new canonical members appear.
+  if (updates.BILINGUAL_TRANSLATION_MODES) {
+    const merged = mergeMissingNestedMembers(
+      updates.BILINGUAL_TRANSLATION_MODES,
+      persistedDefaults.BILINGUAL_TRANSLATION_MODES,
+    );
+    if (merged !== null) updates.BILINGUAL_TRANSLATION_MODES = merged;
+  }
+
   // Migrate and remove the legacy Gemini thinking toggle.
   const thinkingMode = currentSettings.GEMINI_THINKING_MODE;
   if (thinkingMode !== 'default' && thinkingMode !== 'minimal') {

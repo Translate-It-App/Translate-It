@@ -2338,6 +2338,136 @@ describe('OptimizedJsonHandler', () => {
       expect(result.results).not.toContain('de');
     });
 
+    it('aborts pending source resolution without dispatch and consumes late settlement', async () => {
+      const resolution = createDeferred();
+      const abortController = new AbortController();
+      mockAbortController = abortController;
+      mockEngine.lifecycleRegistry.getAbortController.mockReturnValue(abortController);
+      resolveOperationSourceLanguage.mockReturnValueOnce(resolution.promise);
+
+      const execution = handler.execute(mockEngine, mockData, mockProvider, 'auto', 'fa', 'msg-auto-preflight-abort', mockSender);
+      await vi.waitFor(() => expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1));
+      abortController.abort('user-cancelled');
+
+      const result = await execution;
+      expect(result.error).toMatchObject({
+        type: ErrorTypes.USER_CANCELLED,
+        isCancelled: true,
+      });
+      resolution.resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en' });
+      await Promise.resolve();
+      expect(mockProvider.translate).not.toHaveBeenCalled();
+    });
+
+    it('checks history-enabled Select Element cancellation before source resolution', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('@/shared/config/config.js');
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+      const abortController = new AbortController();
+      abortController.abort('user-cancelled');
+      mockAbortController = abortController;
+      mockEngine.lifecycleRegistry.getAbortController.mockReturnValue(abortController);
+
+      try {
+        const result = await handler.execute(
+          mockEngine,
+          mockData,
+          mockProvider,
+          'auto',
+          'fa',
+          'msg-history-preflight-cancel',
+          mockSender,
+        );
+        expect(result.error).toMatchObject({ type: ErrorTypes.USER_CANCELLED, isCancelled: true });
+        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+        expect(mockProvider.translate).not.toHaveBeenCalled();
+      } finally {
+        getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
+      }
+    });
+
+    it('checks history-enabled Select Element deadline before source resolution', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('@/shared/config/config.js');
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+
+      try {
+        await expect(handler.execute(
+          mockEngine,
+          mockData,
+          mockProvider,
+          'auto',
+          'fa',
+          'msg-history-preflight-timeout',
+          mockSender,
+          'unknown',
+          { deadlineAt: Date.now() - 1 },
+        )).rejects.toMatchObject({ type: ErrorTypes.TRANSLATION_TIMEOUT });
+        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+        expect(mockProvider.translate).not.toHaveBeenCalled();
+      } finally {
+        getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
+      }
+    });
+
+    it('preserves typed resolver cancellation instead of dispatching the fallback', async () => {
+      const cancellation = Object.assign(new Error('cancelled during source resolution'), {
+        type: ErrorTypes.USER_CANCELLED,
+        isCancelled: true,
+      });
+      resolveOperationSourceLanguage.mockRejectedValueOnce(cancellation);
+
+      await expect(handler.execute(
+        mockEngine,
+        mockData,
+        mockProvider,
+        'auto',
+        'fa',
+        'msg-auto-preflight-typed-cancel',
+        mockSender,
+      )).rejects.toBe(cancellation);
+      expect(mockProvider.translate).not.toHaveBeenCalled();
+    });
+
+    it('uses first-batch fallback after an ordinary source-resolution failure', async () => {
+      resolveOperationSourceLanguage.mockRejectedValueOnce(new Error('detection unavailable'));
+      mockProvider.translate.mockResolvedValue({ translatedText: ['translated'] });
+
+      await handler.execute(mockEngine, mockData, mockProvider, 'auto', 'fa', 'msg-auto-preflight-fallback', mockSender);
+
+      expect(mockProvider.translate).toHaveBeenCalled();
+      expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
+    });
+
+    it('times out pending source resolution at the operation deadline without dispatch', async () => {
+      const resolution = createDeferred();
+      const abortController = new AbortController();
+      mockAbortController = abortController;
+      mockEngine.lifecycleRegistry.getAbortController.mockReturnValue(abortController);
+      resolveOperationSourceLanguage.mockReturnValueOnce(resolution.promise);
+
+      const execution = handler.execute(
+        mockEngine,
+        mockData,
+        mockProvider,
+        'auto',
+        'fa',
+        'msg-auto-preflight-timeout',
+        mockSender,
+        'unknown',
+        { deadlineAt: Date.now() + 50 },
+      );
+      const executionResult = execution.then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+      await vi.waitFor(() => expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1));
+
+      const { error } = await executionResult;
+      expect(error).toMatchObject({ type: ErrorTypes.TRANSLATION_TIMEOUT });
+      resolution.reject(new Error('late resolver failure'));
+      await Promise.resolve();
+      expect(mockProvider.translate).not.toHaveBeenCalled();
+    });
+
     it('should propagate one swapped source/target pair to every bypassed batch', async () => {
       const firstBatch = createDeferred();
       const secondBatch = createDeferred();
@@ -3461,7 +3591,7 @@ describe('OptimizedJsonHandler', () => {
           expect.anything(),
           expect.objectContaining({ type: 'BATCH_TIMEOUT' })
         );
-        expect(mockAbortController.signal.removeEventListener).toHaveBeenCalledTimes(2);
+        expect(mockAbortController.signal.removeEventListener).toHaveBeenCalledTimes(3);
       } finally {
         vi.useRealTimers();
       }
