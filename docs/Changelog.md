@@ -1,3 +1,23 @@
+#### v1.29.0 – Released on December 2, 2026
+
+##### Added
+
+- Added source and target language selection to the Floating Translation Window on web pages and PDFs.
+
+##### Changed
+
+- Improved Bilingual Translation accuracy and reliability.
+
+##### Removed
+
+- Removed Bilingual Translation support from Page Translation.
+
+##### Fixed
+
+- Various bug fixes and usability improvements.
+
+---
+
 #### v1.28.1 – Released on November 30, 2026
 
 ##### Fixed
