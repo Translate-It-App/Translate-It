@@ -1158,7 +1158,6 @@ describe("EventCoordinator iframe window creation error boundary", () => {
     expect(state.setWindowLanguagePair).toHaveBeenCalledWith({
       sourceLanguage: "auto",
       targetLanguage: "it",
-      explicitTarget: false,
     });
   });
 
@@ -1393,7 +1392,7 @@ describe("EventCoordinator retry error boundary", () => {
     expect(state.originalText).toBe("edited without Enter");
     expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
       "edited without Enter", "window-1",
-      { sourceLanguage: "auto", targetLanguage: "fa", explicitWindowTarget: true },
+      { sourceLanguage: "auto", targetLanguage: "fa" },
     );
     for (const [, update] of mockUpdateWindow.mock.calls) {
       expect(update).toMatchObject({
@@ -1407,7 +1406,7 @@ describe("EventCoordinator retry error boundary", () => {
     await coordinator._handleRetryRequest({ id: "window-1" });
     expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
       "edited without Enter", "window-1",
-      { sourceLanguage: "auto", targetLanguage: "fa", explicitWindowTarget: true },
+      { sourceLanguage: "auto", targetLanguage: "fa" },
     );
     expect(mockUpdateWindow.mock.calls[0][1]).toMatchObject({
       sourceLanguage: "auto", requestedSourceLanguage: "auto",
@@ -1433,7 +1432,7 @@ describe("EventCoordinator retry error boundary", () => {
     });
   });
 
-  it("commits submitted text for one translation and publishes it in successful history state", async () => {
+  it("retains the requested pair through manual submission and a later source edit", async () => {
     const state = {
       activeWindowId: "window-1",
       originalText: "previous source",
@@ -1447,8 +1446,9 @@ describe("EventCoordinator retry error boundary", () => {
         state.translationHistory = [{ sourceText }];
         state.historyIndex = 0;
         return {
-          _requestId: 3, translatedText: "translated", sourceLanguage: "de",
-          targetLanguage: "it", provider: "provider", mode: "selection",
+          _requestId: 3, translatedText: "translated", sourceLanguage: "fa",
+          requestedSourceLanguage: "en", targetLanguage: "en", requestedTargetLanguage: "fa",
+          provider: "provider", mode: "selection",
         };
       }),
       _isCurrentTranslation: vi.fn(() => true),
@@ -1466,19 +1466,31 @@ describe("EventCoordinator retry error boundary", () => {
     });
 
     await coordinator._handleLanguagePair({
-      id: "window-1", text: "unchanged source", sourceLanguage: "de", targetLanguage: "it",
+      id: "window-1", text: "فارسی", sourceLanguage: "en", targetLanguage: "fa",
     });
 
     expect(facade._startTranslationProcess).toHaveBeenCalledTimes(1);
-    expect(facade._startTranslationProcess).toHaveBeenCalledWith("unchanged source", "window-1", {
-      sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true,
+    expect(facade._startTranslationProcess).toHaveBeenCalledWith("فارسی", "window-1", {
+      sourceLanguage: "en", targetLanguage: "fa",
     });
-    expect(state.originalText).toBe("unchanged source");
+    expect(state.originalText).toBe("فارسی");
     expect(mockUpdateWindow).toHaveBeenNthCalledWith(1, "window-1", expect.objectContaining({
-      selectedText: "unchanged source", requestedSourceLanguage: "de", requestedTargetLanguage: "it",
+      selectedText: "فارسی", sourceLanguage: "en", requestedSourceLanguage: "en",
+      targetLanguage: "fa", requestedTargetLanguage: "fa",
     }));
     expect(mockUpdateWindow).toHaveBeenNthCalledWith(2, "window-1", expect.objectContaining({
-      selectedText: "unchanged source", historyIndex: 0, historyLength: 1,
+      selectedText: "فارسی", sourceLanguage: "fa", requestedSourceLanguage: "en",
+      targetLanguage: "en", requestedTargetLanguage: "fa", historyIndex: 0, historyLength: 1,
+    }));
+
+    const edited = "فارسی ویرایش‌شده";
+    await coordinator._handleConfirmSource({ id: "window-1", text: edited });
+    expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(edited, "window-1", {
+      sourceLanguage: "en", targetLanguage: "fa",
+    });
+    expect(mockUpdateWindow).toHaveBeenLastCalledWith("window-1", expect.objectContaining({
+      selectedText: edited, sourceLanguage: "fa", requestedSourceLanguage: "en",
+      targetLanguage: "en", requestedTargetLanguage: "fa",
     }));
   });
 

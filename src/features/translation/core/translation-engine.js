@@ -203,7 +203,6 @@ export class TranslationEngine {
       messageId: data.messageId,
       sessionId: data.sessionId || data.messageId,
       textLength: text.length,
-      explicitWindowTarget: data.options?.explicitWindowTarget === true,
       engine: this,
        sender: sender,
        executionContext

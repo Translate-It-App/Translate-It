@@ -501,7 +501,6 @@ export class EventCoordinator {
     return pair ? {
       sourceLanguage: pair.sourceLanguage,
       targetLanguage: pair.targetLanguage,
-      explicitWindowTarget: pair.explicitTarget === true,
     } : {};
   }
 
@@ -511,7 +510,7 @@ export class EventCoordinator {
     if (this.state.activeWindowId && windowId !== this.state.activeWindowId) return;
     if (!windowId || typeof text !== "string" || !text.trim() || !sourceLanguage || !targetLanguage) return;
     this.state.setOriginalText(text);
-    this.state.setWindowLanguagePair({ sourceLanguage, targetLanguage, explicitTarget: true });
+    this.state.setWindowLanguagePair({ sourceLanguage, targetLanguage });
     WindowsManagerEvents.updateWindow(windowId, {
       isLoading: true, isError: false, initialTranslatedText: '', selectedText: text,
       sourceLanguage: sourceLanguage || "auto",
@@ -737,7 +736,6 @@ export class EventCoordinator {
       this.state.setWindowLanguagePair?.({
         sourceLanguage: "auto",
         targetLanguage: settingsManager.get("TARGET_LANGUAGE", "fa"),
-        explicitTarget: false,
       });
       this.state.setActiveWindowId(windowId);
       this.state.setInitialLoadingWindow?.(windowId);

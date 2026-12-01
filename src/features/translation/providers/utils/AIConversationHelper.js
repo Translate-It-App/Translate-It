@@ -336,7 +336,6 @@ export const AIConversationHelper = {
         ...contextMetadata,
         ...nestedMetadata,
         // Request-scoped safety intent must not be erased by nested context.
-        explicitWindowTarget: contextMetadata.explicitWindowTarget === true || nestedMetadata.explicitWindowTarget === true,
         mixedLanguageRisk: contextMetadata.mixedLanguageRisk === true || nestedMetadata.mixedLanguageRisk === true,
       }
       : contextMetadata;
@@ -361,8 +360,7 @@ export const AIConversationHelper = {
       ? metadata.originalMode
       : effectiveTranslateMode;
     const autoPromptEnabled = await shouldUseAutoPromptAsync(sourceLang, bilingualMode);
-    const hasReversePromptRestriction = metadata?.explicitWindowTarget === true
-      || metadata?.mixedLanguageRisk === true;
+    const hasReversePromptRestriction = metadata?.mixedLanguageRisk === true;
     const isRecoveryCall = metadata?.callPurpose === TranslationCallPurpose.STRUCTURED_RECOVERY
       || metadata?.callPurpose === TranslationCallPurpose.PARENT_RECOVERY;
     const isStructuredAutoUnresolved = sourceLang === 'auto'
@@ -430,7 +428,6 @@ export const AIConversationHelper = {
         providerType,
         {
           instructionsOnly: true,
-          explicitWindowTarget: metadata?.explicitWindowTarget === true,
           mixedLanguageRisk: metadata?.mixedLanguageRisk === true,
           forceForwardPrompt: hasReversePromptRestriction || isStructuredAutoUnresolved,
           originalMode: metadata?.originalMode,
@@ -588,7 +585,6 @@ export const AIConversationHelper = {
 
     let finalSystemPrompt = systemPrompt;
     const directionConstraint = getPromptDirectionConstraint({
-      explicitWindowTarget: metadata?.explicitWindowTarget === true,
       mixedLanguageRisk: metadata?.mixedLanguageRisk === true,
       forceForwardPrompt: sourceUnresolved,
     });

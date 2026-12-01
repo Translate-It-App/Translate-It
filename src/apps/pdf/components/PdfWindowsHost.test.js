@@ -987,8 +987,8 @@ describe('PdfWindowsHost', () => {
     expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('EN')
   })
 
-  it('submits a selection-local pair through the shared toolbar, retries with it, and resets it for fresh text', async () => {
-    await showSelectionIcon('Pair selection')
+  it('retains the requested English-to-Persian pair across retries and provider changes', async () => {
+    await showSelectionIcon('فارسی')
     await openWindowFromSelectionIcon(wrapper)
     await flushPromises()
 
@@ -1002,37 +1002,34 @@ describe('PdfWindowsHost', () => {
     sendRegularMessageMock.mockResolvedValueOnce({
       success: false, error: { message: 'Pair translation failed' }
     })
-    toolbar.vm.$emit('language-pair-submit', { sourceLanguage: 'de', targetLanguage: 'it' })
+    toolbar.vm.$emit('language-pair-submit', { sourceLanguage: 'en', targetLanguage: 'fa' })
     await flushPromises()
     expect(sendRegularMessageMock.mock.calls.at(-1)[0].data).toMatchObject({
-      text: 'Pair selection', sourceLanguage: 'de', targetLanguage: 'it',
-      options: { explicitWindowTarget: true }
+      text: 'فارسی', sourceLanguage: 'en', targetLanguage: 'fa',
     })
-    expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('DE → IT')
-    expect(toolbar.props()).toMatchObject({ requestedSourceLanguage: 'de', requestedTargetLanguage: 'it' })
+    expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('EN → FA')
+    expect(toolbar.props()).toMatchObject({ requestedSourceLanguage: 'en', requestedTargetLanguage: 'fa' })
 
     sendRegularMessageMock.mockResolvedValueOnce({
       success: true,
       translatedText: 'Effective pair result',
-      sourceLanguage: 'fr',
-      detectedSourceLanguage: 'fr',
-      targetLanguage: 'es'
+      sourceLanguage: 'fa',
+      detectedSourceLanguage: 'fa',
+      targetLanguage: 'en'
     })
     await wrapper.get('.pdf-windows-host__state--error .retry-btn').trigger('click')
     await flushPromises()
     expect(sendRegularMessageMock.mock.calls.at(-1)[0].data).toMatchObject({
-      text: 'Pair selection', sourceLanguage: 'de', targetLanguage: 'it',
-      options: { explicitWindowTarget: true }
+      text: 'فارسی', sourceLanguage: 'en', targetLanguage: 'fa',
     })
-    expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('FR → ES')
-    expect(toolbar.props()).toMatchObject({ requestedSourceLanguage: 'de', requestedTargetLanguage: 'it' })
+    expect(wrapper.get('[data-testid="translation-window-language-pair"]').text()).toContain('FA → EN')
+    expect(toolbar.props()).toMatchObject({ requestedSourceLanguage: 'en', requestedTargetLanguage: 'fa' })
     expect(wrapper.find('.retry-btn').exists()).toBe(false)
 
     toolbar.vm.$emit('provider-change', 'deepl')
     await flushPromises()
     expect(sendRegularMessageMock.mock.calls.at(-1)[0].data).toMatchObject({
-      text: 'Pair selection', provider: 'deepl', sourceLanguage: 'de', targetLanguage: 'it',
-      options: { explicitWindowTarget: true }
+      text: 'فارسی', provider: 'deepl', sourceLanguage: 'en', targetLanguage: 'fa',
     })
 
     await wrapper.vm.openTranslation({
@@ -1042,7 +1039,6 @@ describe('PdfWindowsHost', () => {
     await flushPromises()
     expect(sendRegularMessageMock.mock.calls.at(-1)[0].data).toMatchObject({
       text: 'Fresh PDF selection', sourceLanguage: 'auto', targetLanguage: 'fa',
-      options: { explicitWindowTarget: false }
     })
   })
 
@@ -1086,7 +1082,6 @@ describe('PdfWindowsHost', () => {
     expect(sendRegularMessageMock.mock.calls.at(-1)[0].data).toMatchObject({
       sourceLanguage: 'auto',
       targetLanguage: 'fa',
-      options: { explicitWindowTarget: false }
     })
     expect(wrapper.vm.requestedSourceLanguage).toBe('auto')
     expect(wrapper.vm.requestedTargetLanguage).toBe('fa')

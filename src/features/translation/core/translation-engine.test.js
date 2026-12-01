@@ -146,7 +146,7 @@ describe('TranslationEngine', () => {
       expect(provider.translate).toHaveBeenCalled();
     });
 
-    it('passes window-only explicit-target intent through standard provider execution', async () => {
+    it('does not propagate retired window-only explicit-target intent to standard provider execution', async () => {
       const provider = await engine.getProvider('google');
       await engine.executeTranslation({
         text: 'A short phrase',
@@ -154,11 +154,10 @@ describe('TranslationEngine', () => {
         sourceLanguage: 'auto',
         targetLanguage: 'fa',
         mode: 'selection',
-        options: { explicitWindowTarget: true },
       }, {});
 
       expect(provider.translate).toHaveBeenCalledWith(
-        'A short phrase', 'auto', 'fa', expect.objectContaining({ explicitWindowTarget: true }),
+        'A short phrase', 'auto', 'fa', expect.not.objectContaining({ explicitWindowTarget: expect.anything() }),
       );
     });
 

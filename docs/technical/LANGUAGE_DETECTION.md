@@ -44,9 +44,9 @@ The service has no language-detection result cache, short/long text split, uniqu
 
 ### Interactive Bilingual Direction
 
-For a capable provider and an enabled interaction, `LanguageSwappingService` may reverse an AUTO or ordinary explicit-source request when trusted detection or a script-compatible preference matches the requested target. The reverse destination is a distinct configured source, a distinct requested source if needed, or English when it is distinct. Unreliable native guesses alone, unknown results, mixed-language risk, and window-explicit targets do not authorize a local reversal. The trusted AUTO-only Dictionary exception still applies when ordinary Bilingual is off. A preference selects direction only; it does not promote an otherwise unswapped AUTO source, enable same-language skips, or influence scheduling.
+For a capable provider and an enabled interaction, `LanguageSwappingService` may reverse an AUTO or ordinary explicit-source request when trusted detection or a script-compatible preference matches the requested target. The same policy applies to web and PDF floating selection windows, including manually selected language pairs. The reverse destination is a distinct configured source, a distinct requested source if needed, or English when it is distinct. Unreliable native guesses alone, unknown results, and mixed-language risk do not authorize a local reversal. The trusted AUTO-only Dictionary exception still applies when ordinary Bilingual is off. A preference selects direction only; it does not promote an otherwise unswapped AUTO source, enable same-language skips, or influence scheduling.
 
-An explicit window target remains authoritative even when it equals the default. For an explicit target, known mixed-language input, or unresolved structured work (including recovery), stock AI prompts direct translation only into the requested target. An unresolved AUTO source stays unspecified; the prompt does not substitute the configured source or English.
+When Bilingual does not authorize reversal, the requested target remains effective. Known mixed-language input and unresolved structured work (including recovery) retain forward-only stock AI prompts; an unresolved AUTO source stays unspecified, and the prompt does not substitute the configured source or English.
 
 ---
 

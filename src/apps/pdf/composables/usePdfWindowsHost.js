@@ -123,7 +123,6 @@ export function usePdfWindowsHost(options = {}) {
   const effectiveSourceLanguage = ref(AUTO_DETECT_VALUE)
   const sourceLanguageOverride = ref(null)
   const targetLanguageOverride = ref(null)
-  const explicitTargetOverride = ref(false)
   const isIconVisible = ref(false)
   const isIconTransitionPending = ref(false)
   const translationMode = ref(TranslationMode.Selection)
@@ -397,7 +396,6 @@ export function usePdfWindowsHost(options = {}) {
     isTranslating.value = false
     sourceLanguageOverride.value = sourceLanguage
     targetLanguageOverride.value = targetLanguage
-    explicitTargetOverride.value = true
     return translateSelection()
   }
 
@@ -481,7 +479,6 @@ export function usePdfWindowsHost(options = {}) {
     selectedText.value = normalizedText
     sourceLanguageOverride.value = null
     targetLanguageOverride.value = null
-    explicitTargetOverride.value = false
     selectionPosition.value = position
     hideIconStage()
 
@@ -597,7 +594,6 @@ export function usePdfWindowsHost(options = {}) {
     selectedText.value = text
     sourceLanguageOverride.value = null
     targetLanguageOverride.value = null
-    explicitTargetOverride.value = false
     selectionPosition.value = position
     hideIconStage()
 
@@ -707,7 +703,6 @@ export function usePdfWindowsHost(options = {}) {
           provider,
           sourceLanguage: sourceLanguage || AUTO_DETECT_VALUE,
           targetLanguage,
-          options: { explicitWindowTarget: explicitTargetOverride.value },
           // PDF selection uses the standard selection route, but provider resolution stays PDF-specific.
           mode: TranslationMode.Selection,
           isExplicitProvider: true

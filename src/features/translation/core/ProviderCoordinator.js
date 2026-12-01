@@ -80,7 +80,7 @@ export class ProviderCoordinator {
       if (detection?.mixedLanguage) options.mixedLanguageRisk = true;
 
       // 1a. Apply Language Swapping (Bilingual Logic)
-      if (!options.explicitWindowTarget && !options.mixedLanguageRisk && supportsBilingual && !languagePairResolved
+      if (!options.mixedLanguageRisk && supportsBilingual && !languagePairResolved
         && (autoSource || (!structured && !subtitle))) {
         const [swappedSource, swappedTarget] = await LanguageSwappingService.applyLanguageSwapping(
           sampleText,

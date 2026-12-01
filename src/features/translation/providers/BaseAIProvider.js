@@ -968,7 +968,6 @@ export class BaseAIProvider extends BaseProvider {
     const effectiveContextMetadata = {
       ...options,
       ...inheritedContextMetadata,
-      explicitWindowTarget: options.explicitWindowTarget === true || inheritedContextMetadata.explicitWindowTarget === true,
       mixedLanguageRisk: options.mixedLanguageRisk === true || inheritedContextMetadata.mixedLanguageRisk === true,
       callPurpose,
       expectedFormat: effectiveExpectedFormat,

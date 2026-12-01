@@ -121,7 +121,7 @@ describe('ProviderCoordinator', () => {
       expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
     });
 
-    it('honors a window-selected target without changing ordinary Bilingual swapping', async () => {
+    it('applies Bilingual swapping to window language-pair selections', async () => {
       const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
       LanguageSwappingService.applyLanguageSwapping.mockResolvedValue(['fr', 'en']);
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
@@ -130,12 +130,12 @@ describe('ProviderCoordinator', () => {
       });
 
       const selected = await providerCoordinator.execute(
-        mockProvider, 'Bonjour', AUTO_DETECT_VALUE, 'fa', { explicitWindowTarget: true },
+        mockProvider, 'Bonjour', AUTO_DETECT_VALUE, 'fa',
       );
-      expect(selected.targetLanguage).toBe('fa');
+      expect(selected.targetLanguage).toBe('en');
       expect(selected.sourceLanguage).toBe('fr');
       expect(LanguageDetectionService.detectDetailed).toHaveBeenCalled();
-      expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
+      expect(LanguageSwappingService.applyLanguageSwapping).toHaveBeenCalled();
 
       const ordinary = await providerCoordinator.execute(mockProvider, 'Bonjour', AUTO_DETECT_VALUE, 'fa');
       expect(LanguageSwappingService.applyLanguageSwapping).toHaveBeenCalled();
@@ -170,7 +170,7 @@ describe('ProviderCoordinator', () => {
       expect(result).toMatchObject({ sourceLanguage: AUTO_DETECT_VALUE, targetLanguage: 'en' });
     });
 
-    it.each([AUTO_DETECT_VALUE, 'en'])('keeps an explicit window target with source %s', async (source) => {
+    it.each([AUTO_DETECT_VALUE, 'en'])('applies Bilingual policy for a window pair with source %s', async (source) => {
       const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       LanguageDetectionService.detectDetailed.mockResolvedValue({
@@ -178,12 +178,26 @@ describe('ProviderCoordinator', () => {
       });
       LanguageSwappingService.applyLanguageSwapping.mockResolvedValue(['fa', 'en']);
       const result = await providerCoordinator.execute(
-        mockProvider, 'کتاب', source, 'fa', { explicitWindowTarget: true },
+        mockProvider, 'کتاب', source, 'fa',
       );
-      expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ sourceLanguage: source, targetLanguage: 'fa' });
+      expect(LanguageSwappingService.applyLanguageSwapping).toHaveBeenCalledWith(
+        'کتاب', source, 'fa', source, expect.anything(),
+      );
+      expect(result).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
       expect(mockProvider.translate).toHaveBeenCalledWith(
-        expect.anything(), source, 'fa', expect.objectContaining({ explicitWindowTarget: true }),
+        expect.anything(), 'fa', 'en', expect.anything(),
+      );
+    });
+
+    it('keeps the requested pair when the shared Bilingual policy does not authorize a reversal', async () => {
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+      LanguageSwappingService.applyLanguageSwapping.mockResolvedValue(['en', 'fa']);
+
+      const result = await providerCoordinator.execute(mockProvider, 'Hello', 'en', 'fa');
+
+      expect(result).toMatchObject({ sourceLanguage: 'en', targetLanguage: 'fa' });
+      expect(mockProvider.translate).toHaveBeenCalledWith(
+        expect.anything(), 'en', 'fa', expect.anything(),
       );
     });
 

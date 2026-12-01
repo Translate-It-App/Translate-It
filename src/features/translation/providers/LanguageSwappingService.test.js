@@ -114,6 +114,17 @@ describe('LanguageSwappingService', () => {
     expect(nativeDetect).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('reverses Persian for the requested English-to-Persian pair only when Bilingual is enabled (enabled=%s)', async (enabled) => {
+    getBilingualTranslationEnabledAsync.mockResolvedValue(enabled);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [Selection]: enabled });
+    nativeDetect.mockResolvedValue(native(true, ['fa', 100]));
+
+    await expect(swap('فارسی', 'en', 'fa')).resolves.toEqual(
+      enabled ? ['fa', 'en'] : ['en', 'fa'],
+    );
+    expect(nativeDetect).toHaveBeenCalledTimes(enabled ? 1 : 0);
+  });
+
   it('honors the legacy field switch', async () => {
     getBilingualTranslationModesAsync.mockResolvedValue({ field: true });
     nativeDetect.mockResolvedValue(native(true, ['fa', 98]));
