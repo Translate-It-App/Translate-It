@@ -20,6 +20,7 @@ import { MissingDeepLLanguageKeyError } from '@/features/translation/providers/D
 const deepLLanguageDiscoveryMocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   fetchFailover: vi.fn(),
+  fetchFromBackground: vi.fn(),
   identity: vi.fn(),
 }));
 
@@ -32,6 +33,10 @@ vi.mock('@/features/translation/providers/DeepLLanguageDiscovery.js', async (imp
     getDeepLLanguageIdentity: (...args) => deepLLanguageDiscoveryMocks.identity(...args),
   };
 });
+
+vi.mock('@/features/translation/providers/DeepLLanguageDiscoveryPort.js', () => ({
+  fetchDeepLLanguageCatalogFromBackground: (...args) => deepLLanguageDiscoveryMocks.fetchFromBackground(...args),
+}));
 
 // Mock Dependencies
 vi.mock('@/shared/storage/core/StorageCore.js', () => ({
@@ -2327,6 +2332,29 @@ describe('Settings Store', () => {
       const result = store.validateSettings();
       expect(result.errors.filter(e => e.includes('deepl'))).toHaveLength(0);
       expect(Object.getOwnPropertyDescriptor(store.settings, 'DEEPL_BETA_LANGUAGES_ENABLED').get).not.toHaveBeenCalled();
+    });
+
+    it('routes content-script discovery through background and keeps extension pages direct', async () => {
+      const store = useSettingsStore();
+      setupDeepL(store, { source: 'en', target: 'de' });
+      const identity = deepLLanguageDiscoveryMocks.identity(store.settings.DEEPL_API_KEY, store.settings.DEEPL_API_TIER);
+      deepLLanguageDiscoveryMocks.fetchFromBackground.mockResolvedValueOnce({
+        catalog: [entry('en'), entry('de')], identity, fetchedAt: Date.now(),
+      });
+
+      ExtensionContextManager.isContentScript.mockReturnValue(true);
+      await store.refreshDeepLLanguageCapabilities();
+      expect(deepLLanguageDiscoveryMocks.fetchFromBackground).toHaveBeenCalledOnce();
+      expect(deepLLanguageDiscoveryMocks.fetchFailover).not.toHaveBeenCalled();
+
+      ExtensionContextManager.isContentScript.mockReturnValue(false);
+      deepLLanguageDiscoveryMocks.fetchFailover.mockResolvedValueOnce({
+        catalog: [entry('en'), entry('de')], identity, fetchedAt: Date.now(),
+      });
+      store.settings.PROXY_HOST = 'draft.proxy';
+      await store.refreshDeepLLanguageCapabilities();
+      expect(deepLLanguageDiscoveryMocks.fetchFailover).toHaveBeenCalledOnce();
+      expect(deepLLanguageDiscoveryMocks.fetchFailover.mock.calls[0][0].proxySettings.PROXY_HOST).toBe('draft.proxy');
     });
 
     it('uses direction flags and preserves exact BCP47 variants in errors', async () => {

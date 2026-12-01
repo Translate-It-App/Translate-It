@@ -31,17 +31,16 @@ export function useLanguages() {
   const loadLanguages = async () => {
     // Return immediately if languages are already loaded globally
     if (sharedState.isLoaded) {
-      // Update local state from shared state if needed
-      if (!isLoaded.value && sharedState.languageList) {
-        languages.value = sharedState.languageList;
-        isLoaded.value = true;
-      }
+      languages.value = sharedState.languageList || [];
+      isLoaded.value = true;
       return;
     }
 
     // Return existing loading promise to prevent duplicate requests
     if (sharedState.loadingPromise) {
       await sharedState.loadingPromise;
+      languages.value = sharedState.languageList || [];
+      isLoaded.value = true;
       return;
     }
 

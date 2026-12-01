@@ -82,11 +82,17 @@ vi.mock('@/shared/logging/logger.js', () => ({
   })
 }))
 
-vi.mock('@/shared/config/languageConstants.js', () => ({
-  PROVIDER_SUPPORTED_LANGUAGES: { google: ['en', 'fa', 'fr'] },
-  PROVIDER_LANGUAGE_PAIRS: { restricted: { en: ['fa'], fa: ['en'] } },
-  getProviderLanguageCode: (code) => code
-}))
+vi.mock('@/shared/config/languageConstants.js', async (importOriginal) => {
+  const original = await importOriginal()
+  return {
+    ...original,
+    PROVIDER_SUPPORTED_LANGUAGES: {
+      ...original.PROVIDER_SUPPORTED_LANGUAGES,
+      google: ['en', 'fa', 'fr'],
+    },
+    PROVIDER_LANGUAGE_PAIRS: { restricted: { en: ['fa'], fa: ['en'] } },
+  }
+})
 
 vi.mock('@/features/translation/providers/ProviderManifest.js', () => ({
   findProviderById: (id) => id === 'google' || id === 'googlev2' ? { features: ['autoDetect'] } : null
@@ -192,6 +198,104 @@ describe('LanguageSelector', () => {
     expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
     await wrapper.setProps({ sourceLanguage: 'en' })
     expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+  })
+
+  it('validates Bing Norwegian aliases without rewriting the retained selection', () => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'no', name: 'Norwegian' }]
+    const wrapper = mountSelector({
+      provider: 'bing',
+      sourceLanguage: 'nb',
+      targetLanguage: 'nb',
+      validateSelectedPair: true,
+    })
+
+    expect(wrapper.find('.ti-language-control-group--source option[value="nb"]').text()).not.toContain('Unsupported')
+    expect(wrapper.find('.ti-language-control-group--target option[value="nb"]').exists()).toBe(true)
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+    expect(wrapper.emitted('update:sourceLanguage')).toBeUndefined()
+    wrapper.unmount()
+
+    mockLanguages.value = [...originalLanguages, { code: 'nb', name: 'Norwegian Bokmål' }]
+    const reverseAlias = mountSelector({
+      provider: 'bing',
+      sourceLanguage: 'no',
+      targetLanguage: 'nb',
+      validateSelectedPair: true,
+    })
+    expect(reverseAlias.find('.ti-language-control-group--source option[value="no"]').text()).not.toContain('Unsupported')
+    expect(reverseAlias.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+    expect(reverseAlias.emitted('update:sourceLanguage')).toBeUndefined()
+    reverseAlias.unmount()
+    mockLanguages.value = originalLanguages
+  })
+
+  it('accepts another real mapped alias but rejects lossy fallbacks and unsupported variants', () => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'he', name: 'Hebrew' }, { code: 'zh', name: 'Chinese' }]
+    const hebrew = mountSelector({
+      provider: 'bing',
+      sourceLanguage: 'iw',
+      targetLanguage: 'he',
+      validateSelectedPair: true,
+    })
+    expect(hebrew.find('.ti-language-control-group--source option[value="iw"]').text()).not.toContain('Unsupported')
+    expect(hebrew.emitted('update:sourceLanguage')).toBeUndefined()
+
+    const lingvaFallback = mountSelector({
+      provider: 'lingva',
+      sourceLanguage: 'yue',
+      targetLanguage: 'zh',
+      validateSelectedPair: true,
+    })
+    expect(lingvaFallback.find('.ti-language-control-group--source option[value="yue"]').text()).toContain('Unsupported')
+    expect(lingvaFallback.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    mockLanguages.value = originalLanguages
+  })
+
+  it('does not treat a distinct unsupported language variant as a supported alias', () => {
+    const wrapper = mountSelector({
+      provider: 'google',
+      sourceLanguage: 'en-GB',
+      targetLanguage: 'fa',
+      validateSelectedPair: true,
+    })
+
+    expect(wrapper.find('.ti-language-control-group--source option[value="en-GB"]').text()).toContain('Unsupported')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+  })
+
+  it.each(['bing', 'edge'])('offers and validates Serbian and Tagalog with %s without rewriting them', async (provider) => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'sr', name: 'Serbian' }, { code: 'tl', name: 'Tagalog' }]
+    const wrapper = mountSelector({ provider, validateSelectedPair: true })
+    try {
+      expect(wrapper.get('.ti-language-control-group--source option[value="sr"]').text()).toBe('Serbian')
+      expect(wrapper.get('.ti-language-control-group--target option[value="tl"]').text()).toBe('Tagalog')
+      await wrapper.setProps({ sourceLanguage: 'sr', targetLanguage: 'tl' })
+      expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+      expect(wrapper.emitted('update:sourceLanguage')).toBeUndefined()
+      expect(wrapper.emitted('update:targetLanguage')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+      mockLanguages.value = originalLanguages
+    }
+  })
+
+  it('does not offer a lossy fallback but retains it as unsupported when selected', async () => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'ps', name: 'Pashto' }]
+    const wrapper = mountSelector({ provider: 'yandex', validateSelectedPair: true })
+    try {
+      const option = '.ti-language-control-group--source option[value="ps"]'
+      expect(wrapper.find(option).exists()).toBe(false)
+      await wrapper.setProps({ sourceLanguage: 'ps' })
+      expect(wrapper.get(option).text()).toContain('Unsupported')
+      expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    } finally {
+      wrapper.unmount()
+      mockLanguages.value = originalLanguages
+    }
   })
 
   it('enforces restricted directions and provider Auto-Detect capability', async () => {

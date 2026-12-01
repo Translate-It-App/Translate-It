@@ -199,6 +199,7 @@ import {
   PROVIDER_SUPPORTED_LANGUAGES,
   PROVIDER_LANGUAGE_PAIRS,
   getProviderLanguageCode,
+  getCanonicalCode,
 } from "@/shared/config/languageConstants.js";
 import { findProviderById } from "@/features/translation/providers/ProviderManifest.js";
 import { useSettingsStore } from "@/features/settings/stores/settings.js";
@@ -367,6 +368,45 @@ const targetLanguage = computed({
 
 const providerInfo = computed(() => findProviderById(props.provider));
 const isDeepLProvider = computed(() => props.provider?.toLowerCase().includes('deepl'));
+const providerLanguageProfile = computed(() => {
+  const originalKey = props.provider?.toLowerCase() || '';
+  let providerKey = originalKey;
+  let mappingKey = 'GOOGLE';
+  if (providerKey.includes('google')) {
+    providerKey = 'google';
+  } else if (providerKey.includes('lingva')) {
+    providerKey = 'google';
+    mappingKey = 'LINGVA';
+  } else if (providerKey.includes('bing') || providerKey.includes('edge')) {
+    providerKey = 'bing';
+    mappingKey = 'BING';
+  } else if (providerKey.includes('yandex')) {
+    providerKey = 'yandex';
+    mappingKey = 'YANDEX';
+  } else if (providerKey.includes('browser')) {
+    providerKey = 'browserapi';
+    mappingKey = 'BROWSER';
+  }
+  return {
+    mappingKey,
+    supportedCodes: PROVIDER_SUPPORTED_LANGUAGES[providerKey],
+  };
+});
+
+const supportsStaticProviderLanguage = (code, { supportedCodes, mappingKey }) => {
+  const wireCode = getProviderLanguageCode(code, mappingKey);
+  const normalizedCode = code.toLowerCase();
+  const normalizedWireCode = wireCode.toLowerCase();
+  // Bing uses Cyrillic for unspecified Serbian and Filipino for Tagalog.
+  const bingEquivalent = mappingKey === 'BING'
+    && ((normalizedCode === 'sr' && normalizedWireCode === 'sr-cyrl')
+      || (normalizedCode === 'tl' && normalizedWireCode === 'fil'));
+  return (bingEquivalent || getCanonicalCode(code) === getCanonicalCode(wireCode))
+    && supportedCodes.some(supported => {
+      const normalized = supported.toLowerCase();
+      return normalized === normalizedCode || normalized === normalizedWireCode;
+    });
+};
 
 // Reactive TTL clock so freshness degrades as the snapshot ages even without
 // a store change; the expiry tick also requests fresh capabilities so the
@@ -499,11 +539,7 @@ const providerBaseLanguages = computed(() => {
   const all = languages.allLanguages.value || [];
   if (!props.provider) return all;
 
-  // Resolve effective keys for standard providers
-  let providerKey = props.provider.toLowerCase();
-  let mappingKey = "GOOGLE";
-
-  if (providerKey.includes("deepl")) {
+  if (props.provider.toLowerCase().includes("deepl")) {
     const capabilities = settingsStore.deepLLanguageCapabilities;
     if (hasFreshDeepLCatalog.value) {
       return orderDeepLLanguages(capabilities.catalog.map(entry => ({ code: entry.lang, normalizedTag: entry.normalizedTag, name: deepLDisplayNameFor(entry, entry.lang), isBeta: entry.metadataValid === true && entry.status === 'beta', usableAsSource: entry.usableAsSource, usableAsTarget: entry.usableAsTarget })));
@@ -516,25 +552,14 @@ const providerBaseLanguages = computed(() => {
       }
       return entries;
     }, [...all]);
-  } else if (providerKey.includes("google")) {
-    providerKey = "google";
-    mappingKey = "GOOGLE";
-  } else if (providerKey.includes("lingva")) {
-    providerKey = "google";
-    mappingKey = "LINGVA";
-  } else if (providerKey.includes("bing") || providerKey.includes("edge")) {
-    providerKey = "bing";
-    mappingKey = "BING";
-  } else if (providerKey.includes("yandex")) {
-    providerKey = "yandex";
-    mappingKey = "YANDEX";
-  } else if (providerKey.includes("browser")) {
-    providerKey = "browserapi";
-    mappingKey = "BROWSER";
   }
 
-  const supportedCodes = PROVIDER_SUPPORTED_LANGUAGES[providerKey];
+  const profile = providerLanguageProfile.value;
+  const { supportedCodes, mappingKey } = profile;
   if (supportedCodes) {
+    if (props.validateSelectedPair) {
+      return all.filter(language => supportsStaticProviderLanguage(language.code, profile));
+    }
     return all.filter((lang) => {
       const providerCode = getProviderLanguageCode(lang.code, mappingKey);
       return (
@@ -577,7 +602,11 @@ const languageSupportStatus = (code, direction) => {
     const status = matchDeepLLanguage(settingsStore.deepLLanguageCapabilities.catalog, code, direction);
     return status === 'supported' ? 'supported' : status === 'unsupported' ? 'unsupported' : 'unverified';
   }
-  if (!providerBaseLanguages.value.some(language => language.code === code)) return 'unsupported';
+  const profile = providerLanguageProfile.value;
+  const supportedLanguage = profile.supportedCodes
+    ? supportsStaticProviderLanguage(code, profile)
+    : providerBaseLanguages.value.some(language => language.code === code);
+  if (!supportedLanguage) return 'unsupported';
   const restrictedMap = PROVIDER_LANGUAGE_PAIRS[props.provider];
   if (!restrictedMap) return 'supported';
   const supported = direction === 'source'
@@ -654,11 +683,12 @@ const preserveUnsupportedSelection = (list, code, direction) => {
     code,
     name: deepLDisplayNameFor(undefined, code),
     isBeta: false,
-    invalidReason: status,
+    invalidReason: status === 'supported' ? '' : status,
   }];
 };
 const selectedPairValidation = computed(() => {
   if (!props.validateSelectedPair) return { valid: true, reason: '' };
+  if (!isDeepLProvider.value && !languages.isLoaded.value) return { valid: false, reason: 'unverified' };
   const sourceStatus = languageSupportStatus(sourceLanguage.value, 'source');
   const targetStatus = languageSupportStatus(targetLanguage.value, 'target');
   if (sourceStatus !== 'supported' || targetStatus !== 'supported') {
