@@ -39,7 +39,7 @@ function summarize(rows, field) {
     mixedLanguage: rows.filter(row => row[field].mixedLanguage === true).length,
     trustedSource: field === 'service' ? rows.filter(row => row[field].trustedSource === true).length : null,
     errors: scored.filter(row => row[field].status === 'error').length,
-    latency: latency(scored.map(row => row[field].ms).filter(Number.isFinite)),
+    latency: latency(rows.map(row => row[field].ms).filter(Number.isFinite)),
     perLanguage: Object.fromEntries(Object.entries(perLanguage).map(([code, value]) => [code, { ...value, accuracy: value.total ? value.correct / value.total : null }])),
     incorrect: scored.filter(row => !matchesExpected(row, row[field].language) && row[field].status === 'supported')
       .map(row => ({ id: row.id, expected: row.expected, detected: row[field].language, text: row.text })),

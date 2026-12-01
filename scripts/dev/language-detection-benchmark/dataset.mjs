@@ -167,6 +167,11 @@ for (const [word, candidates] of ambiguousWords) {
   if (candidates.length > 1) ambiguousWords.set(word, candidates);
   else ambiguousWords.delete(word);
 }
+// Shared greeting senses: https://en.wiktionary.org/wiki/salut and https://en.wiktionary.org/wiki/sveiki
+for (const [word, candidates] of Object.entries({
+  salut: ['ca', 'fr', 'ro'],
+  sveiki: ['lv', 'lt'],
+})) ambiguousWords.set(word, candidates);
 
 export const supportedLanguages = [...new Set(Object.values(LANGUAGE_NAME_TO_CODE_MAP).map(getCanonicalCode))].sort();
 // Sorani greetings: https://www.thekurdishacademy.com/blogs/learn-kurdish/how-to-learn-sorani-kurdish

@@ -35,6 +35,35 @@ describe('language benchmark report', () => {
     expect(report.rows[0].service).toMatchObject({ confidence: 'high', reliable: true, percentage: 100 });
   });
 
+  it('keeps shared short greetings ambiguous with explicit language candidates', () => {
+    for (const [language, word, candidates] of [
+      ['ro', 'salut', ['ca', 'fr', 'ro']],
+      ['lv', 'sveiki', ['lv', 'lt']],
+      ['ca', 'hola', ['ca', 'es']],
+      ['es', 'hola', ['ca', 'es']],
+      ['af', 'hallo', ['af', 'de', 'nl']],
+      ['de', 'hallo', ['af', 'de', 'nl']],
+      ['nl', 'hallo', ['af', 'de', 'nl']],
+      ['fi', 'hei', ['fi', 'no']],
+      ['no', 'hei', ['fi', 'no']],
+      ['da', 'hej', ['da', 'sv']],
+      ['sv', 'hej', ['da', 'sv']],
+      ['zh-cn', '你好', ['zh-cn', 'zh-tw', 'yue']],
+      ['zh-tw', '你好', ['zh-cn', 'zh-tw', 'yue']],
+      ['yue', '你好', ['zh-cn', 'zh-tw', 'yue']],
+    ]) {
+      const sample = dataset.find(row => row.id === `${language}-word`);
+      expect(sample).toMatchObject({ text: word, expected: null, category: 'ambiguous-word' });
+      expect(sample.candidates).toEqual(expect.arrayContaining(candidates));
+      expect(isStrictScored(sample)).toBe(false);
+    }
+    for (const [language, word] of [['fr', 'bonjour'], ['lt', 'labas']]) {
+      const sample = dataset.find(row => row.id === `${language}-word`);
+      expect(sample).toMatchObject({ text: word, expected: language, category: 'word' });
+      expect(isStrictScored(sample)).toBe(true);
+    }
+  });
+
   it('accepts tl and fil detections for overlapping samples without changing raw codes', () => {
     const fil = { expected: 'fil', acceptableLanguages: ['tl', 'fil'], category: 'sentence' };
     const tl = { expected: 'tl', acceptableLanguages: ['tl', 'fil'], category: 'sentence' };
@@ -64,6 +93,17 @@ describe('language benchmark report', () => {
     expect(report.summary.mixedLanguageStatus).toMatch(/not a Bilingual direction verdict/);
   });
 
+  it('includes finite latency from unlabeled custom input without scoring its accuracy', () => {
+    const report = makeReport({ rows: [
+      { id: 'scored', expected: 'en', category: 'sentence', service: { language: 'en', status: 'supported', ms: 1 }, native: { language: 'en', status: 'supported', ms: 2 } },
+      { id: 'custom-unlabeled', expected: null, category: 'ambiguous-custom', service: { language: 'fr', status: 'supported', ms: 5 }, native: { language: 'fr', status: 'supported', ms: 8 } },
+      { id: 'unmeasured', expected: null, category: 'ambiguous', service: { language: null, status: 'unknown', ms: null }, native: { language: null, status: 'unknown', ms: Number.NaN } },
+    ] });
+    expect(report.summary.scoredSamples).toBe(1);
+    expect(report.summary.service).toMatchObject({ total: 1, correct: 1, accuracy: 1, latency: { count: 2, meanMs: 3 } });
+    expect(report.summary.native).toMatchObject({ total: 1, correct: 1, accuracy: 1, latency: { count: 2, meanMs: 5 } });
+  });
+
   it('derives the expected language set from production definitions and declares dataset gaps', () => {
     const scoredLanguages = new Set(dataset.filter(isStrictScored).map(row => row.expected));
     expect([...scoredLanguages].sort()).toEqual([...supportedLanguages.filter(code => !datasetGaps.includes(code))].sort());
@@ -72,6 +112,7 @@ describe('language benchmark report', () => {
     expect(datasetGaps).toEqual([]);
     expect(baseDataset).toHaveLength(392);
     expect(dataset).toHaveLength(402);
+    expect(dataset.filter(isStrictScored)).toHaveLength(372);
     expect(new Set(dataset.map(row => row.id)).size).toBe(dataset.length);
     expect(regressionSamples.filter(row => row.expected != null)).toHaveLength(5);
     expect(regressionSamples.filter(row => row.expected == null && row.category === 'mixed-language')).toHaveLength(2);

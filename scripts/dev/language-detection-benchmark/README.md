@@ -17,7 +17,7 @@ The benchmark bundles the current production `LanguageDetectionService` and also
 
 Accuracy only uses records with an expected language, excluding `accuracyScope: "out-of-map"`. Ambiguous, mixed-language, and non-linguistic samples are not scored. Mixed-language status and trusted-source status are separately reported detector properties; neither means a Bilingual direction is correct. This benchmark measures language detection only.
 
-The benchmark includes 402 samples, of which 374 are scored, covering all 73 supported language codes. Kurdish samples include both Latin and Arabic scripts.
+The benchmark includes 402 samples, of which 372 are scored, covering all 73 supported language codes. Kurdish samples include both Latin and Arabic scripts.
 
 Seven detector-focused samples from the Bilingual investigation corpus are included separately: five labeled technical/mixed-script controls and two mixed-language holdouts excluded from accuracy. Historical Bilingual direction outcomes are not detection labels. The samples are a small evidence corpus, not proof of general language competence; independently review labels before drawing conclusions.
 
