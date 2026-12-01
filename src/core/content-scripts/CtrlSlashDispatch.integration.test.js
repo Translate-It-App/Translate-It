@@ -265,6 +265,41 @@ describe('Ctrl+/ dispatch characterization', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('keeps Double Escape available while text-field shortcuts are disabled', async () => {
+    changeSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false);
+    await activateShortcutWiring();
+    const revertExecute = vi.spyOn(shortcutManager.revertShortcut, 'execute').mockResolvedValue({ success: true });
+    const firstEscape = createEvent('Escape');
+    const secondEscape = createEvent('Escape');
+
+    document.dispatchEvent(createEvent());
+    document.dispatchEvent(firstEscape);
+    await nextTask();
+    document.dispatchEvent(secondEscape);
+    await nextTask();
+
+    expect(mocks.translateFieldViaSmartHandler).not.toHaveBeenCalled();
+    expect(revertExecute).toHaveBeenCalledTimes(1);
+    expect(firstEscape.defaultPrevented).toBe(false);
+    expect(secondEscape.defaultPrevented).toBe(false);
+  });
+
+  it('keeps Double Escape available when text-field shortcut settings change at runtime', async () => {
+    await activateShortcutWiring();
+    changeSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false);
+    changeSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', true);
+    changeSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false);
+    const revertExecute = vi.spyOn(shortcutManager.revertShortcut, 'execute').mockResolvedValue({ success: true });
+
+    document.dispatchEvent(createEvent('Escape'));
+    await nextTask();
+    document.dispatchEvent(createEvent('Escape'));
+    await nextTask();
+
+    expect(revertExecute).toHaveBeenCalledTimes(1);
+    expect(shortcutManager.shortcuts.get('escape')).toBe(shortcutManager.revertShortcut);
+  });
+
   it('does not manually redispatch Escape after ShortcutManager is initialized', async () => {
     await activateShortcutWiring();
     const dispatchSpy = vi.spyOn(shortcutManager, 'handleKeyboardEvent');
