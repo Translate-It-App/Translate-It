@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Translate It · Language Detection Benchmark</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+    body { max-width: 1100px; margin: 1.5rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.5rem; } button, select, textarea { font: inherit; padding: .5rem; }
+    button { cursor: pointer; margin: .2rem; } textarea { display: block; box-sizing: border-box; width: 100%; min-height: 6rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+    .status { min-height: 1.5em; } .scroll { overflow: auto; max-height: 65vh; }
+    table { border-collapse: collapse; width: 100%; } th, td { text-align: left; vertical-align: top; padding: .4rem; border-bottom: 1px solid #8886; }
+    td.text { max-width: 28rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .bad { color: #c33; font-weight: 600; } .good { color: #187a37; } .muted { opacity: .75; }
+    @media (max-width: 600px) { body { margin: .6rem auto; } }
+  </style>
+</head>
+<body>
+  <h1>Language Detection Benchmark</h1>
+  <p class="muted">Production service vs. this browser’s native <code>browser.i18n.detectLanguage</code>. Runs locally in the extension; no online providers.</p>
+  <div class="controls">
+    <button id="run-all">Run complete dataset</button>
+    <button id="run-custom">Test custom text</button>
+    <button id="export" disabled>Export JSON</button>
+    <button id="copy" disabled>Copy JSON</button>
+    <button id="open-tab">Open full tab</button>
+    <label>Custom expected language
+      <select id="expected"><option value="">Unknown / ambiguous</option></select>
+    </label>
+  </div>
+  <textarea id="custom-text" aria-label="Custom benchmark text" placeholder="Enter text to compare both detectors"></textarea>
+  <p id="status" class="status" role="status">Ready</p>
+  <section><h2>Overall</h2><div id="overall"></div></section>
+  <section><h2>Per language</h2><div id="per-language"></div></section>
+  <section><h2>Per input category</h2><div id="per-category"></div></section>
+  <section><h2>Results</h2><div class="scroll"><div id="results"></div></div></section>
+  <script type="module" src="./page.js"></script>
+</body>
+</html>
