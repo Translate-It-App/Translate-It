@@ -11,15 +11,19 @@ vi.mock('webextension-polyfill', () => ({
   }
 }));
 
-vi.mock('@/shared/config/config.js', () => ({
-  CONFIG: {
-    OPENAI_API_MODEL: 'gpt-5.6-terra',
-    OPENAI_API_URL: 'https://api.openai.com/v1/chat/completions'
-  },
-  getOpenAIApiKeysAsync: vi.fn().mockResolvedValue(['key-1', 'key-2']),
-  getOpenAIModelAsync: vi.fn().mockResolvedValue('gpt-4o-mini'),
-  getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
-}));
+vi.mock('@/shared/config/config.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    CONFIG: {
+      OPENAI_API_MODEL: 'gpt-5.6-terra',
+      OPENAI_API_URL: 'https://api.openai.com/v1/chat/completions'
+    },
+    getOpenAIApiKeysAsync: vi.fn().mockResolvedValue(['key-1', 'key-2']),
+    getOpenAIModelAsync: vi.fn().mockResolvedValue('gpt-4o-mini'),
+    getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
+    TranslationMode: actual.TranslationMode,
+  };
+});
 
 vi.mock('@/shared/proxy/ProxySettings.js', () => ({
   getProxySettingsAsync: vi.fn().mockResolvedValue({}),

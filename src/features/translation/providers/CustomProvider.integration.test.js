@@ -11,12 +11,16 @@ vi.mock('webextension-polyfill', () => ({
   }
 }));
 
-vi.mock('@/shared/config/config.js', () => ({
-  getCustomApiKeysAsync: vi.fn().mockResolvedValue(['custom-key-1', 'custom-key-2']),
-  getCustomApiUrlAsync: vi.fn().mockResolvedValue('https://my-local-ai.com/v1/chat/completions'),
-  getCustomApiModelAsync: vi.fn().mockResolvedValue('local-llama-3'),
-  getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
-}));
+vi.mock('@/shared/config/config.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    getCustomApiKeysAsync: vi.fn().mockResolvedValue(['custom-key-1', 'custom-key-2']),
+    getCustomApiUrlAsync: vi.fn().mockResolvedValue('https://my-local-ai.com/v1/chat/completions'),
+    getCustomApiModelAsync: vi.fn().mockResolvedValue('local-llama-3'),
+    getProviderOptimizationLevelAsync: vi.fn(() => Promise.resolve('balanced')),
+    TranslationMode: actual.TranslationMode,
+  };
+});
 
 vi.mock('@/shared/proxy/ProxySettings.js', () => ({
   getProxySettingsAsync: vi.fn().mockResolvedValue({}),
