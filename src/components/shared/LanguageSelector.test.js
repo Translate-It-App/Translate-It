@@ -83,13 +83,13 @@ vi.mock('@/shared/logging/logger.js', () => ({
 }))
 
 vi.mock('@/shared/config/languageConstants.js', () => ({
-  PROVIDER_SUPPORTED_LANGUAGES: {},
-  PROVIDER_LANGUAGE_PAIRS: {},
+  PROVIDER_SUPPORTED_LANGUAGES: { google: ['en', 'fa', 'fr'] },
+  PROVIDER_LANGUAGE_PAIRS: { restricted: { en: ['fa'], fa: ['en'] } },
   getProviderLanguageCode: (code) => code
 }))
 
 vi.mock('@/features/translation/providers/ProviderManifest.js', () => ({
-  findProviderById: () => null
+  findProviderById: (id) => id === 'google' || id === 'googlev2' ? { features: ['autoDetect'] } : null
 }))
 
 vi.mock('@/features/settings/stores/settings.js', () => ({
@@ -147,6 +147,73 @@ describe('LanguageSelector', () => {
   it('hides stars by default', () => {
     const wrapper = mountSelector()
     expect(wrapper.findAll('.ti-default-action-button')).toHaveLength(0)
+  })
+
+  it('preserves and marks retained DeepL values unsupported until a fresh catalog is available', () => {
+    const wrapper = mountSelector({
+      provider: 'deepl',
+      sourceLanguage: 'auto',
+      targetLanguage: 'en-GB',
+      validateSelectedPair: true,
+    })
+    expect(wrapper.find('.ti-language-control-group--source option[value="auto"]').text()).toContain('Unsupported')
+    expect(wrapper.find('.ti-language-control-group--target option[value="en-GB"]').text()).toContain('Unverified')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+  })
+
+  it('validates DeepL variants against fresh directional catalog capabilities', async () => {
+    const wrapper = mountSelector({
+      provider: 'deepl',
+      sourceLanguage: 'en-GB',
+      targetLanguage: 'fr',
+      validateSelectedPair: true,
+    })
+    setDeepLCatalog([
+      { lang: 'en-GB', name: 'English (British)', usable_as_source: true, usable_as_target: true, status: 'stable' },
+      { lang: 'fr', name: 'French', usable_as_source: false, usable_as_target: true, status: 'stable' },
+    ])
+    await flushWatchers()
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+
+    await wrapper.setProps({ sourceLanguage: 'fr' })
+    expect(wrapper.find('.ti-language-control-group--source option[value="fr"]').text()).toContain('Unsupported')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+  })
+
+  it('retains and marks unsupported provider variants, then validates a user replacement', async () => {
+    const wrapper = mountSelector({
+      provider: '',
+      sourceLanguage: 'en-GB',
+      targetLanguage: 'fa',
+      validateSelectedPair: true,
+    })
+    await wrapper.setProps({ provider: 'google' })
+    expect(wrapper.find('.ti-language-control-group--source option[value="en-GB"]').text()).toContain('Unsupported')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    await wrapper.setProps({ sourceLanguage: 'en' })
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+  })
+
+  it('enforces restricted directions and provider Auto-Detect capability', async () => {
+    const restricted = mountSelector({
+      provider: 'restricted',
+      sourceLanguage: 'en',
+      targetLanguage: 'fr',
+      validateSelectedPair: true,
+    })
+    expect(restricted.find('.ti-language-control-group--target option[value="fr"]').text()).toContain('Unsupported')
+    expect(restricted.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    await restricted.setProps({ targetLanguage: 'fa' })
+    expect(restricted.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+
+    const noAuto = mountSelector({
+      provider: 'unknown',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      validateSelectedPair: true,
+    })
+    expect(noAuto.find('.ti-language-control-group--source option[value="auto"]').text()).toContain('Unsupported')
+    expect(noAuto.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
   })
 
   it('shows localized source and target labels only when explicitly requested', () => {

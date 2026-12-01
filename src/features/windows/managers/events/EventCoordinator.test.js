@@ -1388,17 +1388,17 @@ describe("EventCoordinator retry error boundary", () => {
     });
 
     await coordinator._handleLanguagePair({
-      id: "window-1", text: "edited without Enter", sourceLanguage: "de", targetLanguage: "it",
+      id: "window-1", text: "edited without Enter", sourceLanguage: "auto", targetLanguage: "fa",
     });
     expect(state.originalText).toBe("edited without Enter");
     expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
       "edited without Enter", "window-1",
-      { sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true },
+      { sourceLanguage: "auto", targetLanguage: "fa", explicitWindowTarget: true },
     );
     for (const [, update] of mockUpdateWindow.mock.calls) {
       expect(update).toMatchObject({
-        sourceLanguage: "de", requestedSourceLanguage: "de",
-        targetLanguage: "it", requestedTargetLanguage: "it",
+        sourceLanguage: "auto", requestedSourceLanguage: "auto",
+        targetLanguage: "fa", requestedTargetLanguage: "fa",
         detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
       });
     }
@@ -1407,28 +1407,28 @@ describe("EventCoordinator retry error boundary", () => {
     await coordinator._handleRetryRequest({ id: "window-1" });
     expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
       "edited without Enter", "window-1",
-      { sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true },
+      { sourceLanguage: "auto", targetLanguage: "fa", explicitWindowTarget: true },
     );
     expect(mockUpdateWindow.mock.calls[0][1]).toMatchObject({
-      sourceLanguage: "de", requestedSourceLanguage: "de",
-      targetLanguage: "it", requestedTargetLanguage: "it",
+      sourceLanguage: "auto", requestedSourceLanguage: "auto",
+      targetLanguage: "fa", requestedTargetLanguage: "fa",
     });
     expect(mockUpdateWindow.mock.calls[1][1]).toMatchObject({
-      sourceLanguage: "de", requestedSourceLanguage: "de",
-      targetLanguage: "it", requestedTargetLanguage: "it",
+      sourceLanguage: "auto", requestedSourceLanguage: "auto",
+      targetLanguage: "fa", requestedTargetLanguage: "fa",
       detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
     });
 
     mockUpdateWindow.mockClear();
     await coordinator._handleChangeProviderRequest({ id: "window-1", provider: "new-provider" });
     expect(mockUpdateWindow.mock.calls[0][1]).toMatchObject({
-      sourceLanguage: "de", requestedSourceLanguage: "de",
-      targetLanguage: "it", requestedTargetLanguage: "it",
+      sourceLanguage: "auto", requestedSourceLanguage: "auto",
+      targetLanguage: "fa", requestedTargetLanguage: "fa",
       detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
     });
     expect(mockUpdateWindow.mock.calls[1][1]).toMatchObject({
-      sourceLanguage: "de", requestedSourceLanguage: "de",
-      targetLanguage: "it", requestedTargetLanguage: "it",
+      sourceLanguage: "auto", requestedSourceLanguage: "auto",
+      targetLanguage: "fa", requestedTargetLanguage: "fa",
       detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
     });
   });

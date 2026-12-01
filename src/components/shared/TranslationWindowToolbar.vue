@@ -164,11 +164,26 @@
             :swap-alt="t('popup_swap_languages_alt_icon')"
             floating-window
             :enable-select-element-integration="false"
+            :validate-selected-pair="guardUnsupportedLanguagePair"
+            @pair-validity-change="handlePairValidityChange"
           />
+          <p
+            v-if="guardUnsupportedLanguagePair && !languagePairIsValid"
+            class="ti-window-language-error"
+            role="status"
+          >{{ t(
+            languagePairInvalidReason === "unverified"
+              ? "window_language_pair_unverified"
+              : "window_language_pair_unsupported",
+            languagePairInvalidReason === "unverified"
+              ? "Language support could not be verified. Try again when provider language data is available."
+              : "This language pair is not supported by this provider.",
+          ) }}</p>
           <button
             type="button"
             class="ti-window-language-translate"
             data-testid="translation-window-language-translate"
+            :disabled="guardUnsupportedLanguagePair && !languagePairIsValid"
             @click="submitLanguagePair"
           >{{ t("popup_translate_button_text") || "Translate" }}</button>
         </div>
@@ -250,6 +265,7 @@ const props = defineProps({
   targetLanguageLabel: { type: String, default: "" },
   detectedLanguageLabel: { type: String, default: "" },
   languageSelectionEnabled: { type: Boolean, default: false },
+  guardUnsupportedLanguagePair: { type: Boolean, default: false },
   sourceLanguage: { type: String, default: "auto" },
   requestedSourceLanguage: { type: String, default: "auto" },
   targetLanguage: { type: String, default: "en" },
@@ -306,6 +322,14 @@ const canSelectWindowLanguages = computed(() => props.languageSelectionEnabled &
   !findProviderById(props.provider)?.features?.includes("autoLanguage"));
 const draftSource = ref(props.requestedSourceLanguage);
 const draftTarget = ref(props.requestedTargetLanguage || props.targetLanguage);
+const languagePairIsValid = ref(!props.guardUnsupportedLanguagePair);
+const languagePairInvalidReason = ref("unsupported");
+const handlePairValidityChange = (status = {}) => {
+  const valid = typeof status === "boolean" ? status : status.valid;
+  const reason = typeof status === "boolean" ? "" : status.reason;
+  languagePairIsValid.value = Boolean(valid);
+  languagePairInvalidReason.value = reason || "unsupported";
+};
 const sourceCodeLabel = computed(() => (props.sourceLanguage === "auto" ? "AUTO" : props.sourceLanguage).toUpperCase());
 const targetCodeLabel = computed(() => props.targetLanguage.toUpperCase());
 const languageName = (code) => code === "auto" ? "Auto-Detect" : getLanguageNameFromCode(getCanonicalCode(code)) || code;
@@ -381,6 +405,7 @@ watch(() => [props.ownerContextKey, props.provider], () => {
   draftTarget.value = props.requestedTargetLanguage || props.targetLanguage || "en";
 });
 const submitLanguagePair = () => {
+  if (props.guardUnsupportedLanguagePair && !languagePairIsValid.value) return;
   emit("language-pair-submit", { sourceLanguage: draftSource.value, targetLanguage: draftTarget.value });
   void closeLanguagePopover();
 };

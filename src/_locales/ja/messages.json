@@ -896,6 +896,18 @@
   "target_language_label": {
     "message": "翻訳先言語"
   },
+  "language_unsupported_label": {
+    "message": "未対応"
+  },
+  "language_unverified_label": {
+    "message": "未確認"
+  },
+  "window_language_pair_unsupported": {
+    "message": "このプロバイダーはこの言語の組み合わせに対応していません。"
+  },
+  "window_language_pair_unverified": {
+    "message": "言語の対応状況を確認できませんでした。プロバイダーの言語データが利用可能になってから再試行してください。"
+  },
   "help_tab_title": {
     "message": "ヘルプ"
   },

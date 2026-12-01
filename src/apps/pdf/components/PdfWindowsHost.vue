@@ -72,6 +72,7 @@
         :detected-language-label="detectedLanguageName"
         :target-language-label="targetLanguageName"
         :language-selection-enabled="isProviderReady"
+        guard-unsupported-language-pair
         :source-language="effectiveSourceLanguage"
         :requested-source-language="requestedSourceLanguage"
         :target-language="translationTargetLanguage"

@@ -55,6 +55,7 @@
         :tts-playing-tooltip="t('window_tts_stop')"
         :detected-language-label="detectedLanguageName"
         :language-selection-enabled="Boolean(props.provider)"
+        guard-unsupported-language-pair
         :source-language="effectiveSourceLanguage"
         :requested-source-language="props.requestedSourceLanguage"
         :target-language="props.targetLanguage"

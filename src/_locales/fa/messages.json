@@ -896,6 +896,18 @@
   "target_language_label": {
     "message": "زبان مقصد"
   },
+  "language_unsupported_label": {
+    "message": "پشتیبانی‌نشده"
+  },
+  "language_unverified_label": {
+    "message": "تأییدنشده"
+  },
+  "window_language_pair_unsupported": {
+    "message": "این جفت زبان توسط این سرویس‌دهنده پشتیبانی نمی‌شود."
+  },
+  "window_language_pair_unverified": {
+    "message": "پشتیبانی از این زبان‌ها قابل تأیید نیست. وقتی اطلاعات زبان سرویس‌دهنده در دسترس بود دوباره تلاش کنید."
+  },
   "help_tab_title": {
     "message": "راهنما"
   },

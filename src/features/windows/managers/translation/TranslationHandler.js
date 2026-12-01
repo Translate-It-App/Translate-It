@@ -102,7 +102,12 @@ export class TranslationHandler {
       const windowId = options.windowId;
       const isRequestCurrent = () => !isCurrent || isCurrent();
       let requestFinished = false;
-      const requestInfo = { cancelled: false, settled: false };
+      const requestInfo = {
+        cancelled: false,
+        settled: false,
+        requestedSourceLanguage: payload.from,
+        requestedTargetLanguage: payload.to
+      };
 
       // Register for streaming and result updates via Unified System
       const resultPromise = new Promise((resolve, reject) => {
@@ -170,7 +175,11 @@ export class TranslationHandler {
             // If we have translatedText, we can resolve even if marked as streaming (fallback for coordinator results)
             if (data.success && (data.translatedText || !data.streaming)) {
               requestFinished = true;
-              resolve(data);
+              resolve({
+                ...data,
+                requestedSourceLanguage: payload.from,
+                requestedTargetLanguage: payload.to
+              });
             } else if (!data.success) {
               requestFinished = true;
               const errorSource = isStructuredTranslationError(data?.errorDetails)
@@ -239,6 +248,8 @@ export class TranslationHandler {
           const settledResult = await resultPromise;
           return {
             ...settledResult,
+            requestedSourceLanguage: payload.from,
+            requestedTargetLanguage: payload.to,
             provider: settledResult.provider || payload.provider,
             mode: settledResult.mode || payload.mode,
           };
@@ -268,6 +279,8 @@ export class TranslationHandler {
         
         return {
           ...finalResult,
+          requestedSourceLanguage: payload.from,
+          requestedTargetLanguage: payload.to,
           provider: finalResult.provider || payload.provider,
           mode: finalResult.mode || payload.mode
         };
@@ -337,6 +350,8 @@ export class TranslationHandler {
       request.resolve({
         translatedText: message.data.translatedText,
         sourceLanguage: message.data.sourceLanguage || message.data.detectedSourceLanguage,
+        requestedSourceLanguage: request.requestedSourceLanguage,
+        requestedTargetLanguage: request.requestedTargetLanguage,
         providerDetectedSourceLanguage: message.data.providerDetectedSourceLanguage,
         targetLanguage: message.data.targetLanguage,
         provider: message.data.provider,

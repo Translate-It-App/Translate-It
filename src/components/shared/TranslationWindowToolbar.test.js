@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { nextTick } from 'vue';
 import TranslationWindowToolbar from './TranslationWindowToolbar.vue';
 import { readFileSync } from 'node:fs';
 
@@ -83,8 +84,9 @@ vi.mock('@/components/shared/LanguageSelector.vue', () => ({
       floatingWindow: { type: Boolean, default: false },
       swapTitle: { type: String, default: '' },
       swapAlt: { type: String, default: '' },
+      validateSelectedPair: { type: Boolean, default: false },
     },
-    emits: ['update:sourceLanguage', 'update:targetLanguage'],
+    emits: ['update:sourceLanguage', 'update:targetLanguage', 'pair-validity-change'],
     template: `<div><label>Source Language<select aria-label="Source Language" :value="sourceLanguage" @change="$emit('update:sourceLanguage', $event.target.value)"><option value="auto">Auto</option><option value="en">English</option><option value="de">German</option></select></label><label>Target Language<select aria-label="Target Language" :value="targetLanguage" @change="$emit('update:targetLanguage', $event.target.value)"><option value="fa">Persian</option><option value="en">English</option></select></label></div>`,
   },
 }));
@@ -192,6 +194,44 @@ describe('TranslationWindowToolbar.vue', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     expect(document.activeElement).toBe(trigger.element)
     wrapper.unmount()
+  });
+
+  it('guards window language submission when enabled and leaves other consumers unchanged', async () => {
+    const wrapper = mount(TranslationWindowToolbar, {
+      attachTo: document.body,
+      props: {
+        ...baseProps,
+        languageSelectionEnabled: true,
+        guardUnsupportedLanguagePair: true,
+        requestedSourceLanguage: 'auto',
+        requestedTargetLanguage: 'en-GB',
+      },
+    });
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    const translate = wrapper.get('[data-testid="translation-window-language-translate"]');
+    const selector = wrapper.findComponent({ name: 'LanguageSelector' });
+    expect(selector.props('validateSelectedPair')).toBe(true);
+    expect(translate.attributes('disabled')).toBeDefined();
+    expect(wrapper.text()).toContain('window_language_pair_unsupported');
+    await translate.trigger('click');
+    expect(wrapper.emitted('language-pair-submit')).toBeUndefined();
+
+    selector.vm.$emit('pair-validity-change', true);
+    await nextTick();
+    expect(translate.attributes('disabled')).toBeUndefined();
+    await translate.trigger('click');
+    expect(wrapper.emitted('language-pair-submit')).toEqual([[{
+      sourceLanguage: 'auto',
+      targetLanguage: 'en-GB',
+    }]]);
+    wrapper.unmount();
+
+    const defaultWrapper = mount(TranslationWindowToolbar, {
+      props: { ...baseProps, languageSelectionEnabled: true },
+    });
+    await defaultWrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    expect(defaultWrapper.findComponent({ name: 'LanguageSelector' }).props('validateSelectedPair')).toBe(false);
+    expect(defaultWrapper.get('[data-testid="translation-window-language-translate"]').attributes('disabled')).toBeUndefined();
   });
 
   it('discards an unsubmitted language draft and uses the latest requested pair on reopen', async () => {
@@ -430,6 +470,15 @@ describe('TranslationWindowToolbar.vue', () => {
     expect(toolbarStyles).toMatch(/\.ti-window-language-popover\s*\{[^}]*--ti-swap-icon-filter:\s*grayscale\(1\)\s+opacity\(0\.75\)/);
     expect(toolbarStyles).toMatch(/\[class~="dark"\]\s+\.ti-window-language-popover\s*\{[^}]*--ti-swap-icon-filter:\s*brightness\(0\)\s+invert\(1\)/);
     expect(selectorStyles).toContain('filter: var(--ti-swap-icon-filter, var(--icon-filter, none)) !important;');
+  });
+
+  it('styles the disabled language Translate button per theme without hover feedback', () => {
+    const styles = readFileSync('src/components/shared/TranslationWindowToolbar.scss', 'utf8');
+
+    expect(styles).toMatch(/\.ti-window-language-translate\s*\{[\s\S]*?&:hover:not\(:disabled\)/);
+    expect(styles).toMatch(/&\.light\s*\{[\s\S]*?\.ti-window-language-translate:disabled\s*\{[^}]*background:\s*#e5e7eb[^}]*color:\s*#6b7280/);
+    expect(styles).toMatch(/&\.dark\s*\{[\s\S]*?\.ti-window-language-translate:disabled\s*\{[^}]*background:\s*#30343b[^}]*color:\s*#aeb4bb[^}]*border:\s*1px solid #555b63[^}]*box-shadow:\s*inset/);
+    expect(styles).toMatch(/\.ti-window-language-translate\s*\{[\s\S]*?&:disabled\s*\{[^}]*cursor:\s*not-allowed/);
   });
 
   it('adds and removes independent native titles as labels truncate, change, and appear', async () => {

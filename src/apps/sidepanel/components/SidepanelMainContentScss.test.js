@@ -288,7 +288,7 @@ describe('compiled Phase 1 language-control styles', () => {
     expectDeclaration(css, '.ti-language-controls.ti-language-controls--dark', '--bg-disabled: rgba(255, 255, 255, 0.04)')
     expectDeclaration(css, ':is([dir=rtl], html[dir=rtl]) .ti-language-select', 'padding-inline-start: 25px !important')
     expectDeclaration(css, '.ti-swap-button--mirrored img', 'transform: scaleX(-1) !important')
-    expect(css).toContain('filter: var(--icon-filter, none) !important')
+    expect(css).toContain('filter: var(--ti-swap-icon-filter, var(--icon-filter, none)) !important')
   })
 
   it('keeps narrow horizontal Sidepanel swap dimensions above shared mobile overrides', () => {

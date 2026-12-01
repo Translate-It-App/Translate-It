@@ -402,27 +402,33 @@ describe('TranslationWindow.vue', () => {
   });
 
   it('submits an explicitly selected language pair from the compact toolbar popover', async () => {
-    const wrapper = mount(TranslationWindow, { props: baseProps });
+    const wrapper = mount(TranslationWindow, { props: { ...baseProps, requestedSourceLanguage: 'en' } });
     await wrapper.find('.ti-window-language-pair').trigger('click');
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    wrapper.findComponent({ name: 'LanguageSelector' }).vm.$emit('pair-validity-change', true);
+    await nextTick();
     await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
     expect(pageEventBus.emit).toHaveBeenCalledWith('translation-window-language-pair', {
-      id: baseProps.id, text: 'expressions', sourceLanguage: 'auto', targetLanguage: 'fa',
+      id: baseProps.id, text: 'expressions', sourceLanguage: 'en', targetLanguage: 'fa',
     });
   });
 
   it('submits the edited draft without requiring Enter and rejects a blank draft', async () => {
-    const wrapper = mount(TranslationWindow, { props: baseProps });
+    const wrapper = mount(TranslationWindow, { props: { ...baseProps, requestedSourceLanguage: 'en' } });
     await wrapper.find('.ti-window-source-input').setValue('edited without Enter');
     await wrapper.find('.ti-window-language-pair').trigger('click');
+    wrapper.findComponent({ name: 'LanguageSelector' }).vm.$emit('pair-validity-change', true);
+    await nextTick();
     await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
     expect(pageEventBus.emit).toHaveBeenCalledWith('translation-window-language-pair', {
-      id: baseProps.id, text: 'edited without Enter', sourceLanguage: 'auto', targetLanguage: 'fa',
+      id: baseProps.id, text: 'edited without Enter', sourceLanguage: 'en', targetLanguage: 'fa',
     });
 
     pageEventBus.emit.mockClear();
     await wrapper.find('.ti-window-source-input').setValue(' \n ');
     await wrapper.find('.ti-window-language-pair').trigger('click');
+    wrapper.findComponent({ name: 'LanguageSelector' }).vm.$emit('pair-validity-change', true);
+    await nextTick();
     await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
     expect(pageEventBus.emit).not.toHaveBeenCalledWith('translation-window-language-pair', expect.anything());
   });

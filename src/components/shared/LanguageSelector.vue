@@ -52,11 +52,17 @@
                 {{ autoDetectLabel }}
               </option>
               <option
+                v-else-if="validateSelectedPair && sourceLanguage === 'auto'"
+                value="auto"
+              >
+                {{ autoDetectLabel }} ({{ t('language_unsupported_label', 'Unsupported') }})
+              </option>
+              <option
                 v-for="language in availableLanguages"
                 :key="language.code"
                 :value="language.code"
               >
-                {{ language.name }}{{ language.isBeta ? ` (${t('deepl_beta_label')})` : '' }}
+                {{ language.name }}{{ language.isBeta ? ` (${t('deepl_beta_label')})` : '' }}{{ language.invalidReason ? ` (${t(language.invalidReason === 'unverified' ? 'language_unverified_label' : 'language_unsupported_label', language.invalidReason === 'unverified' ? 'Unverified' : 'Unsupported')})` : '' }}
               </option>
             </select>
             <button
@@ -122,7 +128,7 @@
               :key="language.code"
               :value="language.code"
             >
-              {{ language.name }}{{ language.isBeta ? ` (${t('deepl_beta_label')})` : '' }}
+              {{ language.name }}{{ language.isBeta ? ` (${t('deepl_beta_label')})` : '' }}{{ language.invalidReason ? ` (${t(language.invalidReason === 'unverified' ? 'language_unverified_label' : 'language_unsupported_label', language.invalidReason === 'unverified' ? 'Unverified' : 'Unsupported')})` : '' }}
             </option>
           </select>
           <button
@@ -314,6 +320,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  validateSelectedPair: {
+    type: Boolean,
+    default: false,
+  },
 });
 
 // Emits
@@ -323,6 +333,7 @@ const emit = defineEmits([
   "swap-languages",
   "set-default-source",
   "set-default-target",
+  "pair-validity-change",
 ]);
 
 // Composables
@@ -355,6 +366,7 @@ const targetLanguage = computed({
 });
 
 const providerInfo = computed(() => findProviderById(props.provider));
+const isDeepLProvider = computed(() => props.provider?.toLowerCase().includes('deepl'));
 
 // Reactive TTL clock so freshness degrades as the snapshot ages even without
 // a store change; the expiry tick also requests fresh capabilities so the
@@ -557,12 +569,36 @@ const withSelectedDeepLLanguage = (list, savedTag, direction) => {
 /**
  * Filtered languages for the SOURCE dropdown.
  */
+const languageSupportStatus = (code, direction) => {
+  if (direction === 'source' && code === AUTO_DETECT_VALUE) return hasAutoDetect.value && props.allowAuto ? 'supported' : 'unsupported';
+  if (!code || code === AUTO_DETECT_VALUE) return 'unsupported';
+  if (isDeepLProvider.value) {
+    if (!hasFreshDeepLCatalog.value) return 'unverified';
+    const status = matchDeepLLanguage(settingsStore.deepLLanguageCapabilities.catalog, code, direction);
+    return status === 'supported' ? 'supported' : status === 'unsupported' ? 'unsupported' : 'unverified';
+  }
+  if (!providerBaseLanguages.value.some(language => language.code === code)) return 'unsupported';
+  const restrictedMap = PROVIDER_LANGUAGE_PAIRS[props.provider];
+  if (!restrictedMap) return 'supported';
+  const supported = direction === 'source'
+    ? !!restrictedMap[code]
+    : (sourceLanguage.value === AUTO_DETECT_VALUE
+      ? Object.values(restrictedMap).some(targets => targets.includes(code))
+      : !!restrictedMap[sourceLanguage.value]?.includes(code));
+  return supported ? 'supported' : 'unsupported';
+};
+
 const availableLanguages = computed(() => {
   let filtered = providerBaseLanguages.value;
   if (hasFreshDeepLCatalog.value) {
     const catalog = settingsStore.deepLLanguageCapabilities.catalog;
     filtered = filtered.filter(language => matchDeepLLanguage(catalog, language.code, 'source') === 'supported');
-    return withSelectedDeepLLanguage(filtered, sourceLanguage.value, 'source');
+    return withSelectedDeepLLanguage(filtered, sourceLanguage.value, 'source').map(language => ({
+      ...language,
+      invalidReason: props.validateSelectedPair && matchDeepLLanguage(catalog, language.code, 'source') !== 'supported'
+        ? (matchDeepLLanguage(catalog, language.code, 'source') === 'unknown' ? 'unverified' : 'unsupported')
+        : '',
+    }));
   }
 
   // Apply restricted source mapping if applicable (e.g., Vajehyab)
@@ -571,7 +607,7 @@ const availableLanguages = computed(() => {
     filtered = filtered.filter((l) => !!restrictedMap[l.code]);
   }
 
-  return filtered;
+  return preserveUnsupportedSelection(filtered, sourceLanguage.value, 'source');
 });
 
 /**
@@ -582,7 +618,12 @@ const targetLanguages = computed(() => {
   if (hasFreshDeepLCatalog.value) {
     const catalog = settingsStore.deepLLanguageCapabilities.catalog;
     const filtered = base.filter(language => matchDeepLLanguage(catalog, language.code, 'target') === 'supported');
-    return withSelectedDeepLLanguage(filtered, targetLanguage.value, 'target');
+    return withSelectedDeepLLanguage(filtered, targetLanguage.value, 'target').map(language => ({
+      ...language,
+      invalidReason: props.validateSelectedPair && matchDeepLLanguage(catalog, language.code, 'target') !== 'supported'
+        ? (matchDeepLLanguage(catalog, language.code, 'target') === 'unknown' ? 'unverified' : 'unsupported')
+        : '',
+    }));
   }
   const restrictedMap = PROVIDER_LANGUAGE_PAIRS[props.provider];
 
@@ -591,23 +632,54 @@ const targetLanguages = computed(() => {
     // For specialized providers, filter targets based on the current source
     if (currentSource !== AUTO_DETECT_VALUE && restrictedMap[currentSource]) {
       const allowedTargets = restrictedMap[currentSource];
-      return base.filter((l) => allowedTargets.includes(l.code));
+      return preserveUnsupportedSelection(base.filter((l) => allowedTargets.includes(l.code)), targetLanguage.value, 'target');
     } else if (currentSource === AUTO_DETECT_VALUE) {
       // If source is auto (and somehow allowed), show union of all possible targets
       const allPossibleTargets = new Set(Object.values(restrictedMap).flat());
-      return base.filter((l) => allPossibleTargets.has(l.code));
+      return preserveUnsupportedSelection(base.filter((l) => allPossibleTargets.has(l.code)), targetLanguage.value, 'target');
     }
   }
 
   // Standard provider: Just filter out Auto-Detect from target languages
-  return base.filter((lang) => lang.code !== AUTO_DETECT_VALUE);
+  return preserveUnsupportedSelection(base.filter((lang) => lang.code !== AUTO_DETECT_VALUE), targetLanguage.value, 'target');
 });
+
+const preserveUnsupportedSelection = (list, code, direction) => {
+  if (!props.validateSelectedPair || !code) return list;
+  const status = languageSupportStatus(code, direction);
+  if (list.some(language => language.code === code)) {
+    return status === 'supported' ? list : list.map(language => language.code === code ? { ...language, invalidReason: status } : language);
+  }
+  return [...list, {
+    code,
+    name: deepLDisplayNameFor(undefined, code),
+    isBeta: false,
+    invalidReason: status,
+  }];
+};
+const selectedPairValidation = computed(() => {
+  if (!props.validateSelectedPair) return { valid: true, reason: '' };
+  const sourceStatus = languageSupportStatus(sourceLanguage.value, 'source');
+  const targetStatus = languageSupportStatus(targetLanguage.value, 'target');
+  if (sourceStatus !== 'supported' || targetStatus !== 'supported') {
+    return { valid: false, reason: sourceStatus === 'unsupported' || targetStatus === 'unsupported' ? 'unsupported' : 'unverified' };
+  }
+  if (isDeepLProvider.value) {
+    const valid = resolveDeepLLanguageTag(sourceLanguage.value, 'source') !== resolveDeepLLanguageTag(targetLanguage.value, 'target');
+    return { valid, reason: valid ? '' : 'unsupported' };
+  }
+  const restrictedMap = PROVIDER_LANGUAGE_PAIRS[props.provider];
+  const valid = !restrictedMap || (sourceLanguage.value !== AUTO_DETECT_VALUE
+    ? !!restrictedMap[sourceLanguage.value]?.includes(targetLanguage.value)
+    : Object.values(restrictedMap).some(targets => targets.includes(targetLanguage.value)));
+  return { valid, reason: valid ? '' : 'unsupported' };
+});
+watch(selectedPairValidation, value => emit('pair-validity-change', value), { immediate: true });
+watch([sourceLanguage, targetLanguage], () => emit('pair-validity-change', selectedPairValidation.value));
 
 const swapIcon = computed(() => {
   return browser.runtime.getURL("icons/ui/swap.png");
 });
-
-const isDeepLProvider = computed(() => props.provider?.toLowerCase().includes('deepl'));
 
 const isDeepLSwapPairSupported = (source, target) => {
   const catalog = settingsStore.deepLLanguageCapabilities?.catalog;

@@ -995,6 +995,7 @@ describe('PdfWindowsHost', () => {
     const toolbar = wrapper.findComponent({ name: 'TranslationWindowToolbar' })
     expect(toolbar.props()).toMatchObject({
       languageSelectionEnabled: true,
+      guardUnsupportedLanguagePair: true,
       requestedSourceLanguage: 'auto',
       requestedTargetLanguage: 'fa'
     })

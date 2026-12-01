@@ -429,8 +429,8 @@ describe('WindowsManager', () => {
     it('includes the selected history snapshot provider in navigation updates', () => {
       const entry = {
         sourceText: 'source', translatedText: 'result', provider: 'snapshot-provider',
-        requestedSourceLanguage: 'auto', requestedTargetLanguage: 'it', explicitTarget: true,
-        sourceLanguage: 'fr', targetLanguage: 'de',
+        requestedSourceLanguage: 'auto', requestedTargetLanguage: 'fa', explicitTarget: false,
+        sourceLanguage: 'fa', targetLanguage: 'en',
       };
       windowsManager.state.translationHistory = [entry];
       windowsManager.state.historyIndex = -1;
@@ -442,12 +442,12 @@ describe('WindowsManager', () => {
       windowsManager._navigateTranslationHistory('window-1', 'next');
 
       expect(windowsManager.state.windowLanguagePair).toEqual({
-        sourceLanguage: 'auto', targetLanguage: 'it', explicitTarget: true,
+        sourceLanguage: 'auto', targetLanguage: 'fa', explicitTarget: false,
       });
       expect(mockWindowsManagerEvents.updateWindow).toHaveBeenCalledWith('window-1', expect.objectContaining({
         provider: 'snapshot-provider',
         requestedSourceLanguage: 'auto',
-        requestedTargetLanguage: 'it',
+        requestedTargetLanguage: 'fa',
         historyProvider: 'snapshot-provider',
         historyIndex: 0,
         historyLength: 1,
