@@ -1147,11 +1147,12 @@ describe('Settings Migrations', () => {
     expect(updates.MODE_PROVIDERS['select_element']).toBeUndefined();
   });
 
-  it('backfills Bilingual defaults after remapping without overwriting false or restoring Page', async () => {
+  it.each([true, false])('preserves explicit Dictionary Bilingual value %s while backfilling defaults and removing Page', async (dictionaryEnabled) => {
     const currentSettings = {
       BILINGUAL_TRANSLATION_MODES: {
         select_element: true,
         [TranslationMode.Popup_Translate]: false,
+        [TranslationMode.Dictionary_Translation]: dictionaryEnabled,
         page: true,
         [TranslationMode.Page]: false,
       },
@@ -1162,10 +1163,17 @@ describe('Settings Migrations', () => {
       ...CONFIG.BILINGUAL_TRANSLATION_MODES,
       [TranslationMode.Select_Element]: true,
       [TranslationMode.Popup_Translate]: false,
+      [TranslationMode.Dictionary_Translation]: dictionaryEnabled,
     });
     expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty('select_element');
     expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty('page');
     expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty(TranslationMode.Page);
+
+    const { updates: secondUpdates } = await runSettingsMigrations({
+      ...currentSettings,
+      ...updates,
+    });
+    expect(secondUpdates.BILINGUAL_TRANSLATION_MODES).toBeUndefined();
   });
 
   it('should preserve an existing empty-string nested member', async () => {

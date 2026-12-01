@@ -306,6 +306,8 @@ function migrateBilingualModeKeys(currentSettings, updates, migrationLog) {
   };
 
   Object.entries(MAPPING).forEach(([oldKey, newKey]) => {
+    if (oldKey === newKey) return;
+
     if (oldKey in modes && modes[oldKey] !== undefined && modes[oldKey] !== null) {
       if (!(newKey in modes) || modes[newKey] === null) {
         modes[newKey] = modes[oldKey];
