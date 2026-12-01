@@ -453,7 +453,7 @@ const detectedLanguageName = computed(() => {
 });
 const effectiveSourceLanguage = computed(() => {
   const candidates = props.requestedSourceLanguage && props.requestedSourceLanguage !== 'auto'
-    ? [props.requestedSourceLanguage]
+    ? [props.sourceLanguage, props.detectedSourceLanguage]
     : [props.detectedSourceLanguage, props.sourceLanguage];
   for (const code of candidates) {
     if (typeof code !== 'string' || !code || code === 'auto') continue;

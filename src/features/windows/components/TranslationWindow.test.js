@@ -486,6 +486,72 @@ describe('TranslationWindow.vue', () => {
     expect(wrapper.find('.ti-window-language-pair').text()).toContain('EN');
   });
 
+  it('displays effective explicit-source direction while preserving the requested pair', async () => {
+    const wrapper = mount(TranslationWindow, {
+      props: {
+        ...baseProps,
+        sourceLanguage: 'en',
+        requestedSourceLanguage: 'en',
+        targetLanguage: 'fa',
+        requestedTargetLanguage: 'fa',
+      },
+    });
+    const toolbar = wrapper.findComponent({ name: 'TranslationWindowToolbar' });
+
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('EN → FA');
+    expect(toolbar.props()).toMatchObject({
+      sourceLanguage: 'en',
+      requestedSourceLanguage: 'en',
+      targetLanguage: 'fa',
+      requestedTargetLanguage: 'fa',
+    });
+
+    await wrapper.setProps({
+      sourceLanguage: 'fa',
+      detectedSourceLanguage: 'fa',
+      targetLanguage: 'en',
+    });
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('FA → EN');
+    expect(toolbar.props()).toMatchObject({
+      sourceLanguage: 'fa',
+      requestedSourceLanguage: 'en',
+      targetLanguage: 'en',
+      requestedTargetLanguage: 'fa',
+    });
+
+    await wrapper.setProps({
+      isError: true,
+      sourceLanguage: 'en',
+      detectedSourceLanguage: null,
+      targetLanguage: 'fa',
+    });
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('EN → FA');
+    expect(toolbar.props()).toMatchObject({
+      requestedSourceLanguage: 'en',
+      requestedTargetLanguage: 'fa',
+    });
+  });
+
+  it('keeps the requested pair in the selector when history restores an effective reversal', async () => {
+    const wrapper = mount(TranslationWindow, { props: baseProps });
+    await wrapper.setProps({
+      historyIndex: 1,
+      sourceLanguage: 'fa',
+      detectedSourceLanguage: 'fa',
+      requestedSourceLanguage: 'en',
+      targetLanguage: 'en',
+      requestedTargetLanguage: 'fa',
+    });
+
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('FA → EN');
+    expect(wrapper.findComponent({ name: 'TranslationWindowToolbar' }).props()).toMatchObject({
+      sourceLanguage: 'fa',
+      requestedSourceLanguage: 'en',
+      targetLanguage: 'en',
+      requestedTargetLanguage: 'fa',
+    });
+  });
+
   it('restores the original section from settings, persists toggles, and preserves an initialization-time choice', async () => {
     globalThis.__mockSettingsStore.settings.WINDOW_SHOW_ORIGINAL = true;
     const wrapper = mount(TranslationWindow, { props: baseProps });
