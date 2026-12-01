@@ -61,6 +61,23 @@ describe('Settings Migrations', () => {
     expect(currentSettings.TEXT_FIELD_SHORTCUT).toBe('Alt+T');
   });
 
+  it('removes legacy and canonical Page Bilingual keys without changing other modes', async () => {
+    const { updates } = await runSettingsMigrations({
+      BILINGUAL_TRANSLATION_MODES: {
+        page: true,
+        [TranslationMode.Page]: true,
+        [TranslationMode.Select_Element]: true,
+      },
+    });
+
+    expect(updates.BILINGUAL_TRANSLATION_MODES).toEqual({
+      ...CONFIG.BILINGUAL_TRANSLATION_MODES,
+      [TranslationMode.Select_Element]: true,
+    });
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty(TranslationMode.Page);
+    expect(CONFIG.BILINGUAL_TRANSLATION_MODES[TranslationMode.Page]).toBeUndefined();
+  });
+
   it('adds default hidden providers only when the persisted key is missing', async () => {
     const defaults = [
       ProviderRegistryIds.BING,
@@ -1128,6 +1145,35 @@ describe('Settings Migrations', () => {
     // Remap renamed the legacy key BEFORE nested backfill; the legacy key must not return
     expect(updates.MODE_PROVIDERS[TranslationMode.Select_Element]).toBe('google');
     expect(updates.MODE_PROVIDERS['select_element']).toBeUndefined();
+  });
+
+  it.each([true, false])('preserves explicit Dictionary Bilingual value %s while backfilling defaults and removing Page', async (dictionaryEnabled) => {
+    const currentSettings = {
+      BILINGUAL_TRANSLATION_MODES: {
+        select_element: true,
+        [TranslationMode.Popup_Translate]: false,
+        [TranslationMode.Dictionary_Translation]: dictionaryEnabled,
+        page: true,
+        [TranslationMode.Page]: false,
+      },
+    };
+
+    const { updates } = await runSettingsMigrations(currentSettings);
+    expect(updates.BILINGUAL_TRANSLATION_MODES).toEqual({
+      ...CONFIG.BILINGUAL_TRANSLATION_MODES,
+      [TranslationMode.Select_Element]: true,
+      [TranslationMode.Popup_Translate]: false,
+      [TranslationMode.Dictionary_Translation]: dictionaryEnabled,
+    });
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty('select_element');
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty('page');
+    expect(updates.BILINGUAL_TRANSLATION_MODES).not.toHaveProperty(TranslationMode.Page);
+
+    const { updates: secondUpdates } = await runSettingsMigrations({
+      ...currentSettings,
+      ...updates,
+    });
+    expect(secondUpdates.BILINGUAL_TRANSLATION_MODES).toBeUndefined();
   });
 
   it('should preserve an existing empty-string nested member', async () => {

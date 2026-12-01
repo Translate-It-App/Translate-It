@@ -28,6 +28,7 @@ export class LanguageSwappingService {
 
     try {
       const effectiveMode = originalMode || mode;
+      if (mode === TranslationMode.Page || originalMode === TranslationMode.Page) return unchanged;
       const strict = requireTrustedDetection || isStructuredBatchMode(mode) || isStructuredBatchMode(effectiveMode);
       const source = this._normalizeLangValue(sourceLang);
       const isAutoSource = source === AUTO_DETECT_VALUE;

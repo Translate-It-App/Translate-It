@@ -332,7 +332,6 @@ describe('PageTranslationEventManager', () => {
 
     it.each([
       'SOURCE_LANGUAGE', 'TARGET_LANGUAGE', 'OPTIMIZATION_LEVEL', 'AI_CONTEXT_TRANSLATION_ENABLED',
-      'BILINGUAL_TRANSLATION',
       'PROMPT_TEMPLATE', 'PROMPT_TEMPLATE_AUTO', 'PROMPT_BASE_AI_BATCH',
       'CUSTOM_API_MODEL', 'CUSTOM_API_URL', 'CUSTOM_API_KEY',
     ])('immediately stops obsolete output for changed %s without logging values', (key) => {
@@ -396,7 +395,7 @@ describe('PageTranslationEventManager', () => {
       expect(mockManager.stopAutoTranslation).toHaveBeenCalledOnce();
     });
 
-    it('ignores bilingual changes for other modes and stops when the page mode changes', () => {
+    it('ignores obsolete Bilingual mode settings', () => {
       const callback = storageManager.on.mock.calls.find(c => c[0] === 'change')[1];
       callback({
         key: 'BILINGUAL_TRANSLATION_MODES',
@@ -409,7 +408,7 @@ describe('PageTranslationEventManager', () => {
         oldValue: { [TranslationMode.Page]: false },
         newValue: { [TranslationMode.Page]: true },
       });
-      expect(mockManager.stopAutoTranslation).toHaveBeenCalledOnce();
+      expect(mockManager.stopAutoTranslation).not.toHaveBeenCalled();
     });
 
     it('should update scrollStopDelay when WHOLE_PAGE_SCROLL_STOP_DELAY changes', () => {

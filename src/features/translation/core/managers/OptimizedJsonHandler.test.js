@@ -558,6 +558,31 @@ describe('OptimizedJsonHandler', () => {
       expect(result.results[0].__sourceT).toBeUndefined();
     });
 
+    it('suppresses a fragmented parent when separate batch results disagree on effective target', async () => {
+      const unrelated = { t: 'Independent', i: 'n0' };
+      const fragment0 = { t: 'Part one', i: 'n1', blockId: 'g1', isV3Fragment: true, parentId: 'g1', fragmentIndex: 0, fragmentCount: 2, fragmentJoinerBefore: '' };
+      const fragment1 = { t: 'Part two', i: 'n1', blockId: 'g1', isV3Fragment: true, parentId: 'g1', fragmentIndex: 1, fragmentCount: 2, fragmentJoinerBefore: ' ' };
+      mockEngine.createIntelligentBatches = vi.fn(() => [[unrelated], [fragment0], [fragment1]]);
+      mockProvider.translate
+        .mockResolvedValueOnce({ translatedText: ['Independent translated'], sourceLanguage: 'en', targetLanguage: 'es' })
+        .mockResolvedValueOnce({ translatedText: ['Parte uno'], sourceLanguage: 'en', targetLanguage: 'es' })
+        .mockResolvedValueOnce({ translatedText: ['Deuxième partie'], sourceLanguage: 'en', targetLanguage: 'fr' });
+
+      const result = await handler.execute(
+        mockEngine,
+        {
+          ...mockData,
+          sourceLanguage: 'auto',
+          text: JSON.stringify([unrelated, { t: 'Part one Part two', blockId: 'g1', i: 'n1' }]),
+        },
+        mockProvider, 'auto', 'fa', 'msg-v3-fragment-effective-target-conflict', mockSender
+      );
+
+      expect(result.results.map(item => item.i)).toEqual(['n0']);
+      expect(result).not.toHaveProperty('sourceLanguage');
+      expect(result).not.toHaveProperty('targetLanguage');
+    });
+
     it('rejects extra marker in second fragment of two-fragment parent', async () => {
       const browser = (await import('webextension-polyfill')).default;
       browser.tabs.sendMessage.mockClear();
@@ -2313,6 +2338,136 @@ describe('OptimizedJsonHandler', () => {
       expect(result.results).not.toContain('de');
     });
 
+    it('aborts pending source resolution without dispatch and consumes late settlement', async () => {
+      const resolution = createDeferred();
+      const abortController = new AbortController();
+      mockAbortController = abortController;
+      mockEngine.lifecycleRegistry.getAbortController.mockReturnValue(abortController);
+      resolveOperationSourceLanguage.mockReturnValueOnce(resolution.promise);
+
+      const execution = handler.execute(mockEngine, mockData, mockProvider, 'auto', 'fa', 'msg-auto-preflight-abort', mockSender);
+      await vi.waitFor(() => expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1));
+      abortController.abort('user-cancelled');
+
+      const result = await execution;
+      expect(result.error).toMatchObject({
+        type: ErrorTypes.USER_CANCELLED,
+        isCancelled: true,
+      });
+      resolution.resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en' });
+      await Promise.resolve();
+      expect(mockProvider.translate).not.toHaveBeenCalled();
+    });
+
+    it('checks history-enabled Select Element cancellation before source resolution', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('@/shared/config/config.js');
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+      const abortController = new AbortController();
+      abortController.abort('user-cancelled');
+      mockAbortController = abortController;
+      mockEngine.lifecycleRegistry.getAbortController.mockReturnValue(abortController);
+
+      try {
+        const result = await handler.execute(
+          mockEngine,
+          mockData,
+          mockProvider,
+          'auto',
+          'fa',
+          'msg-history-preflight-cancel',
+          mockSender,
+        );
+        expect(result.error).toMatchObject({ type: ErrorTypes.USER_CANCELLED, isCancelled: true });
+        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+        expect(mockProvider.translate).not.toHaveBeenCalled();
+      } finally {
+        getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
+      }
+    });
+
+    it('checks history-enabled Select Element deadline before source resolution', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('@/shared/config/config.js');
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+
+      try {
+        await expect(handler.execute(
+          mockEngine,
+          mockData,
+          mockProvider,
+          'auto',
+          'fa',
+          'msg-history-preflight-timeout',
+          mockSender,
+          'unknown',
+          { deadlineAt: Date.now() - 1 },
+        )).rejects.toMatchObject({ type: ErrorTypes.TRANSLATION_TIMEOUT });
+        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+        expect(mockProvider.translate).not.toHaveBeenCalled();
+      } finally {
+        getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
+      }
+    });
+
+    it('preserves typed resolver cancellation instead of dispatching the fallback', async () => {
+      const cancellation = Object.assign(new Error('cancelled during source resolution'), {
+        type: ErrorTypes.USER_CANCELLED,
+        isCancelled: true,
+      });
+      resolveOperationSourceLanguage.mockRejectedValueOnce(cancellation);
+
+      await expect(handler.execute(
+        mockEngine,
+        mockData,
+        mockProvider,
+        'auto',
+        'fa',
+        'msg-auto-preflight-typed-cancel',
+        mockSender,
+      )).rejects.toBe(cancellation);
+      expect(mockProvider.translate).not.toHaveBeenCalled();
+    });
+
+    it('uses first-batch fallback after an ordinary source-resolution failure', async () => {
+      resolveOperationSourceLanguage.mockRejectedValueOnce(new Error('detection unavailable'));
+      mockProvider.translate.mockResolvedValue({ translatedText: ['translated'] });
+
+      await handler.execute(mockEngine, mockData, mockProvider, 'auto', 'fa', 'msg-auto-preflight-fallback', mockSender);
+
+      expect(mockProvider.translate).toHaveBeenCalled();
+      expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
+    });
+
+    it('times out pending source resolution at the operation deadline without dispatch', async () => {
+      const resolution = createDeferred();
+      const abortController = new AbortController();
+      mockAbortController = abortController;
+      mockEngine.lifecycleRegistry.getAbortController.mockReturnValue(abortController);
+      resolveOperationSourceLanguage.mockReturnValueOnce(resolution.promise);
+
+      const execution = handler.execute(
+        mockEngine,
+        mockData,
+        mockProvider,
+        'auto',
+        'fa',
+        'msg-auto-preflight-timeout',
+        mockSender,
+        'unknown',
+        { deadlineAt: Date.now() + 50 },
+      );
+      const executionResult = execution.then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+      await vi.waitFor(() => expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1));
+
+      const { error } = await executionResult;
+      expect(error).toMatchObject({ type: ErrorTypes.TRANSLATION_TIMEOUT });
+      resolution.reject(new Error('late resolver failure'));
+      await Promise.resolve();
+      expect(mockProvider.translate).not.toHaveBeenCalled();
+    });
+
     it('should propagate one swapped source/target pair to every bypassed batch', async () => {
       const firstBatch = createDeferred();
       const secondBatch = createDeferred();
@@ -2418,6 +2573,8 @@ describe('OptimizedJsonHandler', () => {
     });
 
     it('keeps mixed-language operations AUTO after provider detection and through siblings', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('@/shared/config/config.js');
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
       mockEngine.createIntelligentBatches = vi.fn((items) => items.map((item) => [item]));
       resolveOperationSourceLanguage.mockResolvedValueOnce({
         canBypassSequentialGate: false,
@@ -2428,7 +2585,7 @@ describe('OptimizedJsonHandler', () => {
         .mockResolvedValueOnce({ translatedText: ['t1'], detectedLanguage: 'en' })
         .mockResolvedValueOnce({ translatedText: ['t2'], detectedLanguage: 'fr' });
 
-      await handler.execute(
+      const result = await handler.execute(
         mockEngine,
         { ...mockData, text: JSON.stringify(['s1', 's2']), sourceLanguage: 'auto' },
         mockProvider, 'auto', 'fa', 'msg-auto-mixed', mockSender
@@ -2441,6 +2598,9 @@ describe('OptimizedJsonHandler', () => {
       ]);
       expect(mockProvider.translate.mock.calls.map((call) => call[3].mixedLanguageRisk)).toEqual([true, true]);
       expect(mockProvider.translate.mock.calls.map((call) => call[3].languagePairResolved)).toEqual([undefined, undefined]);
+      expect(result).not.toHaveProperty('sourceLanguage');
+      expect(result).not.toHaveProperty('targetLanguage');
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
     });
 
     it('keeps later batches unresolved when the first batch cannot confirm a source', async () => {
@@ -2564,7 +2724,9 @@ describe('OptimizedJsonHandler', () => {
       const execution = handler.execute(mockEngine, mockData, mockProvider, 'auto', 'fa', 'msg-auto-history', mockSender);
 
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(1));
-      expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+      expect(resolveOperationSourceLanguage).toHaveBeenCalledWith(expect.objectContaining({
+        historyEnabled: true,
+      }));
       expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
       firstBatch.resolve({ translatedText: ['t1'] });
       await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(2));
@@ -3429,7 +3591,7 @@ describe('OptimizedJsonHandler', () => {
           expect.anything(),
           expect.objectContaining({ type: 'BATCH_TIMEOUT' })
         );
-        expect(mockAbortController.signal.removeEventListener).toHaveBeenCalledTimes(2);
+        expect(mockAbortController.signal.removeEventListener).toHaveBeenCalledTimes(3);
       } finally {
         vi.useRealTimers();
       }
@@ -4062,6 +4224,44 @@ describe('OptimizedJsonHandler', () => {
       expect(result.results).toBeDefined();
       expect(result.results).toHaveLength(2);
       expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps PDF AUTO fallback and reversed response metadata out of Select Element preflight', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('@/shared/config/config.js');
+      const browser = (await import('webextension-polyfill')).default;
+      browser.tabs.sendMessage.mockClear();
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+      mockEngine.createIntelligentBatches = vi.fn((segments) => [segments]);
+      mockProvider.translate.mockResolvedValueOnce({
+        translatedText: ['مرحبا'],
+        sourceLanguage: 'fa',
+        targetLanguage: 'en',
+      });
+      const pdfData = {
+        text: JSON.stringify([{ t: 'Hello', blockId: 'pdf-cell-1' }]),
+        sourceLanguage: 'auto',
+        targetLanguage: 'fa',
+        mode: 'pdf-translation',
+        messageId: 'pdf-auto-history',
+        sessionId: 'pdf-auto-history',
+      };
+
+      const result = await handler.execute(
+        mockEngine,
+        pdfData,
+        mockProvider,
+        'auto',
+        'fa',
+        'pdf-auto-history',
+        mockSender,
+      );
+
+      expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+      expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
+      expect(result).not.toHaveProperty('sourceLanguage');
+      expect(result).not.toHaveProperty('targetLanguage');
+      expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
     });
 
     it('should still stream for Select Element mode', async () => {

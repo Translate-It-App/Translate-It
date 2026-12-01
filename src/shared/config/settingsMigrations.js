@@ -284,6 +284,16 @@ function migrateBilingualModeKeys(currentSettings, updates, migrationLog) {
   const modes = { ...currentSettings.BILINGUAL_TRANSLATION_MODES };
   let changed = false;
 
+  // Page Bilingual Translation is retired; never migrate legacy aliases into
+  // a setting that can influence the forward-only Page pipeline.
+  for (const pageKey of ['page', TranslationMode.Page]) {
+    if (pageKey in modes) {
+      delete modes[pageKey];
+      changed = true;
+      migrationLog.push(`Removed obsolete BILINGUAL_TRANSLATION_MODES.${pageKey}`);
+    }
+  }
+
   const MAPPING = {
     'select_element': TranslationMode.Select_Element,
     'popup_translate': TranslationMode.Popup_Translate,
@@ -292,11 +302,12 @@ function migrateBilingualModeKeys(currentSettings, updates, migrationLog) {
     'screen-capture': TranslationMode.ScreenCapture,
     'selection': TranslationMode.Selection,
     'field': TranslationMode.Field,
-    'page': TranslationMode.Page,
     'dictionary': TranslationMode.Dictionary_Translation
   };
 
   Object.entries(MAPPING).forEach(([oldKey, newKey]) => {
+    if (oldKey === newKey) return;
+
     if (oldKey in modes && modes[oldKey] !== undefined && modes[oldKey] !== null) {
       if (!(newKey in modes) || modes[newKey] === null) {
         modes[newKey] = modes[oldKey];
@@ -437,6 +448,16 @@ function runMainMigration(currentSettings, explicitSettingsKeys = null) {
       }
     }
   });
+
+  // The Bilingual key remap happens before generic defaults; merge its updated
+  // value so renamed keys keep their values while new canonical members appear.
+  if (updates.BILINGUAL_TRANSLATION_MODES) {
+    const merged = mergeMissingNestedMembers(
+      updates.BILINGUAL_TRANSLATION_MODES,
+      persistedDefaults.BILINGUAL_TRANSLATION_MODES,
+    );
+    if (merged !== null) updates.BILINGUAL_TRANSLATION_MODES = merged;
+  }
 
   // Migrate and remove the legacy Gemini thinking toggle.
   const thinkingMode = currentSettings.GEMINI_THINKING_MODE;

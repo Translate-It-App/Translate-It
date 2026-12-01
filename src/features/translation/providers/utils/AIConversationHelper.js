@@ -359,7 +359,8 @@ export const AIConversationHelper = {
     const bilingualMode = effectiveTranslateMode === TranslationMode.Dictionary_Translation && metadata?.originalMode
       ? metadata.originalMode
       : effectiveTranslateMode;
-    const autoPromptEnabled = await shouldUseAutoPromptAsync(sourceLang, bilingualMode);
+    const autoPromptEnabled = translateMode !== TranslationMode.Page
+      && await shouldUseAutoPromptAsync(sourceLang, bilingualMode);
     const hasReversePromptRestriction = metadata?.mixedLanguageRisk === true;
     const isRecoveryCall = metadata?.callPurpose === TranslationCallPurpose.STRUCTURED_RECOVERY
       || metadata?.callPurpose === TranslationCallPurpose.PARENT_RECOVERY;

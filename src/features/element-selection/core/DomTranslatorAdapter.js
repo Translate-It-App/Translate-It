@@ -319,12 +319,14 @@ export class DomTranslatorAdapter extends ResourceTracker {
       ]), translationToken.cancelSignal]);
       this._assertCurrentTranslationContext(translationToken);
       let translationFontFamily = null;
+      let configuredTranslationFont = null;
+      const translationFontByTarget = new Map();
       try {
         if (await Promise.race([getSelectElementUseTranslationFontAsync(), translationToken.cancelSignal])) {
           this._assertCurrentTranslationContext(translationToken);
           const configuredFont = await Promise.race([getTranslationFontFamilyAsync(), translationToken.cancelSignal]);
           this._assertCurrentTranslationContext(translationToken);
-          translationFontFamily = resolveTranslationFontFamily(configuredFont, targetLanguage);
+          configuredTranslationFont = configuredFont;
         }
       } catch (error) {
         this._assertCurrentTranslationContext(translationToken);
@@ -487,6 +489,18 @@ export class DomTranslatorAdapter extends ResourceTracker {
       const nodeMap = new Map();
       textNodesData.forEach(data => nodeMap.set(data.uid, data));
       const directParentStates = new Map();
+      const getFontForTarget = (target) => {
+        if (!configuredTranslationFont) return translationFontFamily;
+        if (!translationFontByTarget.has(target)) {
+          try {
+            translationFontByTarget.set(target, resolveTranslationFontFamily(configuredTranslationFont, target));
+          } catch (error) {
+            this.logger.debug('Select Element font enhancement skipped', error);
+            translationFontByTarget.set(target, null);
+          }
+        }
+        return translationFontByTarget.get(target);
+      };
       const conversationParents = isBlockGroupingEnabled
         ? groups.map(group => ({
             parentId: group.blockId,
@@ -531,6 +545,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
         if (!parent || parent.invalid || parent.applied) return;
         if (parent.pendingResultsByUid.size !== parent.expectedUids.size) return;
         if (translationToken && !this._isCurrentTranslation(translationToken)) return;
+        targetLanguage = parent.effectiveTargetLanguage || targetLanguage;
 
         const plan = [];
         for (const uid of parent.expectedUids) {
@@ -581,7 +596,9 @@ export class DomTranslatorAdapter extends ResourceTracker {
 
         try {
           for (const { nodeData, translatedText } of plan) {
-            this._applyTranslationToNode(nodeData.node, translatedText, targetLanguage, element, translationFontFamily, mutationSnapshot.fontParents, mutationSnapshot.cssFontTargets);
+            this._applyTranslationToNode(nodeData.node, translatedText, targetLanguage, element,
+              getFontForTarget(targetLanguage),
+              mutationSnapshot.fontParents, mutationSnapshot.cssFontTargets);
           }
            this._publishCommittedOwnership(
              plan.map(({ nodeData }) => ({
@@ -701,6 +718,11 @@ export class DomTranslatorAdapter extends ResourceTracker {
           parent.invalid = true;
           return;
         }
+        if (parent.effectiveTargetLanguage && parent.effectiveTargetLanguage !== targetLanguage) {
+          parent.invalid = true;
+          return;
+        }
+        parent.effectiveTargetLanguage = targetLanguage;
 
         parent.pendingResultsByUid.set(uid, {
           nodeData,
@@ -792,6 +814,11 @@ export class DomTranslatorAdapter extends ResourceTracker {
           group.invalid = true;
           return;
         }
+        if (group.effectiveTargetLanguage && group.effectiveTargetLanguage !== targetLanguage) {
+          group.invalid = true;
+          return;
+        }
+        group.effectiveTargetLanguage = targetLanguage;
         group.pendingResultsByUid.set(uid, contentResult.content);
         if (group.pendingResultsByUid.size !== group.units.length) return;
 
@@ -803,11 +830,11 @@ export class DomTranslatorAdapter extends ResourceTracker {
         const reconstruction = BlockGroupReconstructor.apply(
           group.units,
           translatedBlock,
-          targetLanguage,
+          group.effectiveTargetLanguage || targetLanguage,
           element,
           this.currentSessionId,
           this.currentEntropy,
-          translationFontFamily
+          getFontForTarget(group.effectiveTargetLanguage || targetLanguage)
         );
         this._commitBlockGroup(group, reconstruction, translatedBlock, processedUids, token);
       };
@@ -862,9 +889,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
                 return;
               }
 
-              if (!options.targetLanguage && data.targetLanguage && data.targetLanguage !== effectiveTargetLanguage) {
-                effectiveTargetLanguage = data.targetLanguage;
-              }
+              const batchEffectiveTargetLanguage = data.targetLanguage || effectiveTargetLanguage;
 
               if (data.data && Array.isArray(data.data)) {
                 const resultIdentities = data.data.map(item => this._getResultIdentity(item));
@@ -905,7 +930,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
                    const contentResult = this._getResultContent(translatedItem);
 
                     if (!isBlockGroupingEnabled) {
-                      ingestDirectResult(translatedItem, index, effectiveTargetLanguage, translationToken);
+                       ingestDirectResult(translatedItem, index, batchEffectiveTargetLanguage, translationToken);
                      return;
                    }
 
@@ -926,7 +951,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
                          if (contentResult.status !== 'valid') {
                            this._logRejectedContent(index, contentResult.status);
                          }
-                         ingestGroupedUnitResult(group, uid, contentResult, effectiveTargetLanguage, translationToken);
+                          ingestGroupedUnitResult(group, uid, contentResult, batchEffectiveTargetLanguage, translationToken);
                        } catch (error) {
                           const isSystemic = error?.operationAborted === true
                             || error?.name === 'AbortError'
@@ -955,7 +980,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
                   });
 
                   if (!isBlockGroupingEnabled) {
-                    finalizeDirectParents(effectiveTargetLanguage, translationToken);
+                     finalizeDirectParents(batchEffectiveTargetLanguage, translationToken);
                  }
 
                  // Emit progress update using completed count when available, with batch index as fallback.
@@ -979,7 +1004,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
                 safeResolve({ success: false, error: err });
               }
           },
-          onStreamEnd: (data) => {
+            onStreamEnd: (data) => {
             if (isSettled) return;
             if (!this._isCurrentTranslation(translationToken)) {
               return safeResolve(
@@ -1001,8 +1026,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
             }
 
             // Capture final language from stream end metadata if available
-            const finalLang = data.targetLanguage || effectiveTargetLanguage;
-            safeResolve({ success: true, targetLanguage: finalLang });
+             safeResolve({ success: true, ...(data.targetLanguage && { targetLanguage: data.targetLanguage }) });
           },
            onError: (error) => {
              if (isSettled) return;
@@ -1136,7 +1160,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
       if (result?.success) settleTerminalParents(translationToken);
 
       const finalResult = await this._finalizeTranslation({
-        result, element, elementId, targetLanguage: effectiveTargetLanguage, onComplete, sessionId, translationToken, committedParentCount, totalParentCount: getCurrentOutcome().totalParentCount, shadowSpanning
+        result, element, elementId, onComplete, sessionId, translationToken, committedParentCount, totalParentCount: getCurrentOutcome().totalParentCount, shadowSpanning
       });
 
       // --- Phase 6 Shadow Mode Validation Gate ---
@@ -1619,7 +1643,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     }
   }
 
-  async _finalizeTranslation({ result, element, elementId, targetLanguage, onComplete, sessionId, translationToken, committedParentCount = 0, totalParentCount = 0, shadowSpanning = false }) {
+  async _finalizeTranslation({ result, element, elementId, onComplete, sessionId, translationToken, committedParentCount = 0, totalParentCount = 0, shadowSpanning = false }) {
     this._assertCurrentTranslationContext(translationToken);
 
     const translationOutcome = {
@@ -1661,11 +1685,14 @@ export class DomTranslatorAdapter extends ResourceTracker {
       };
     }
 
-    const finalTarget = result.targetLanguage || targetLanguage;
+    const resultTarget = typeof result.targetLanguage === 'string' ? result.targetLanguage.trim() : '';
+    const finalTarget = resultTarget && resultTarget.toLowerCase() !== AUTO_DETECT_VALUE
+      ? resultTarget
+      : null;
     
     // Non-streaming fallback already applied translations in _handleDirectResponse
     
-      if (!shadowSpanning) {
+      if (finalTarget && !shadowSpanning) {
         const directionSnapshot = DirectionManager.captureElementDirectionState(element);
         DirectionManager.applyElementDirection(element, finalTarget);
         const auxiliaryRecords = createAuxiliaryOwnershipRecords({
@@ -1679,7 +1706,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     // Update the existing state entry with finalized metadata
     this._assertCurrentTranslationContext(translationToken);
     if (globalSelectElementState.currentTranslation) {
-      globalSelectElementState.currentTranslation.targetLanguage = finalTarget;
+      if (finalTarget) globalSelectElementState.currentTranslation.targetLanguage = finalTarget;
       globalSelectElementState.currentTranslation.partial = false;
       globalSelectElementState.currentTranslation.sessionId = sessionId;
     }
@@ -1703,7 +1730,15 @@ export class DomTranslatorAdapter extends ResourceTracker {
         totalParentCount,
       });
     }
-    return { success: true, partial, elementId, element, committedParentCount, totalParentCount };
+    return {
+      success: true,
+      partial,
+      elementId,
+      element,
+      committedParentCount,
+      totalParentCount,
+      ...(finalTarget && { targetLanguage: finalTarget }),
+    };
   }
 
   async _sendParentAcceptanceAck(parentId, cleanResult, accepted, translationToken = null) {

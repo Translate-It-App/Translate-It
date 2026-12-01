@@ -66,6 +66,63 @@ function createAbortError(signal, message = 'Translation task cancelled') {
   return error;
 }
 
+function createOperationTimeoutError() {
+  const error = new Error(`Batch translation timed out after ${TRANSLATION_BATCH_EXECUTION_TIMEOUT_MS}ms`);
+  error.type = ErrorTypes.TRANSLATION_TIMEOUT;
+  return error;
+}
+
+function waitForOperationResolution(resolution, abortController, deadlineAt) {
+  return new Promise((resolve, reject) => {
+    const { signal } = abortController;
+    const pendingResolution = Promise.resolve(resolution);
+    // Attach a rejection handler even if cancellation/deadline wins before the
+    // normal settlement handlers are registered.
+    pendingResolution.then(() => {}, () => {});
+    let timeoutId;
+    let terminalError;
+
+    const cleanup = () => {
+      clearTimeout(timeoutId);
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(terminalError || createAbortError(signal));
+    };
+
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      reject(createOperationTimeoutError());
+      return;
+    }
+
+    signal.addEventListener('abort', onAbort, { once: true });
+    timeoutId = setTimeout(() => {
+      terminalError = createOperationTimeoutError();
+      if (!signal.aborted) abortController.abort('timeout');
+      cleanup();
+      reject(terminalError);
+    }, remainingMs);
+
+    pendingResolution.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 function getParentRecoveryCharacterLimit(primaryFragmentLimit) {
   // Halve marker density without producing tiny recovery calls; never exceed primary policy.
   return Math.min(primaryFragmentLimit, Math.max(500, Math.floor(primaryFragmentLimit / 2)));
@@ -180,13 +237,29 @@ export class OptimizedJsonHandler {
 
       let bypassAutoSequentialGate = false;
       let mixedLanguageRisk = false;
-      if (!historyEnabled && sourceLanguage === 'auto' && batches.length > 0) {
+      if ((mode === TranslationMode.Select_Element || !historyEnabled)
+          && sourceLanguage === 'auto'
+          && batches.length > 0) {
         const providerId = nameToRegistryId(providerInstance.providerName) || providerInstance.providerName;
         const providerManifest = findProviderById(providerId);
-        const supportsBilingual = providerManifest?.features?.includes('bilingual') ?? true;
+          const supportsBilingual = mode !== TranslationMode.Page
+            && (providerManifest?.features?.includes('bilingual') ?? true);
 
         try {
-          const operationResolution = await resolveOperationSourceLanguage({
+          if (abortController.signal.aborted || engine.isCancelled(messageId)) {
+            return {
+              success: false,
+              streaming: true,
+              error: createAbortError(abortController.signal),
+            };
+          }
+          if (operationDeadlineAt - Date.now() <= 0) {
+            const timeout = createOperationTimeoutError();
+            if (!abortController.signal.aborted) abortController.abort('timeout');
+            throw timeout;
+          }
+
+          const resolutionPromise = resolveOperationSourceLanguage({
             items: segments,
             sourceLanguage,
             targetLanguage,
@@ -195,16 +268,31 @@ export class OptimizedJsonHandler {
             mode,
             providerName: providerInstance.providerName,
             supportsBilingual,
-            historyEnabled: false,
+            historyEnabled,
             url: options?.url ?? data.url,
             tabId: options?.tabId ?? tabId,
           });
+          const operationResolution = await waitForOperationResolution(
+            resolutionPromise,
+            abortController,
+            operationDeadlineAt,
+          );
+          if (abortController.signal.aborted || engine.isCancelled(messageId)) {
+            throw createAbortError(abortController.signal);
+          }
+          if (operationDeadlineAt - Date.now() <= 0) {
+            const timeout = createOperationTimeoutError();
+            if (!abortController.signal.aborted) abortController.abort('timeout');
+            throw timeout;
+          }
 
           mixedLanguageRisk = operationResolution.mixedLanguageRisk === true;
-          bypassAutoSequentialGate = operationResolution.canBypassSequentialGate === true && !mixedLanguageRisk;
+          bypassAutoSequentialGate = !historyEnabled
+            && operationResolution.canBypassSequentialGate === true
+            && !mixedLanguageRisk;
           if (bypassAutoSequentialGate) {
             detectedSourceLanguage = operationResolution.effectiveSourceLanguage;
-            targetLanguage = operationResolution.effectiveTargetLanguage;
+            if (mode !== TranslationMode.Page) targetLanguage = operationResolution.effectiveTargetLanguage;
             logger.debug('[JsonHandler] AUTO source resolved locally before dispatch', {
               language: detectedSourceLanguage,
               provenance: operationResolution.detection?.provenance,
@@ -219,6 +307,28 @@ export class OptimizedJsonHandler {
             });
           }
         } catch (resolutionError) {
+          if (operationDeadlineAt - Date.now() <= 0
+              || resolutionError?.type === ErrorTypes.TRANSLATION_TIMEOUT) {
+            const timeout = resolutionError?.type === ErrorTypes.TRANSLATION_TIMEOUT
+              ? resolutionError
+              : createOperationTimeoutError();
+            if (!abortController.signal.aborted) abortController.abort('timeout');
+            throw timeout;
+          }
+          if (abortController.signal.aborted || engine.isCancelled(messageId)) {
+            return {
+              success: false,
+              streaming: true,
+              error: createAbortError(abortController.signal),
+            };
+          }
+          if (resolutionError?.name === 'AbortError'
+              || resolutionError?.operationAborted === true
+              || resolutionError?.isCancelled === true
+              || resolutionError?.type === ErrorTypes.USER_CANCELLED
+              || resolutionError?.type === ErrorTypes.TRANSLATION_CANCELLED) {
+            throw resolutionError;
+          }
           logger.debug('[JsonHandler] AUTO source resolution unavailable; using first-batch fallback', {
             reason: resolutionError?.message || 'UNKNOWN_RESOLUTION_ERROR',
             batchCount: batches.length,
@@ -235,6 +345,7 @@ export class OptimizedJsonHandler {
       // parent recovery inherit this fact so ProviderCoordinator does not
       // re-run semantic swap/detection per batch.
       let languagePairResolved = bypassAutoSequentialGate;
+      let operationPairInvalid = false;
       const autoLanguagePairPending = sourceLanguage === 'auto' && !bypassAutoSequentialGate;
 
       const self = this;
@@ -777,12 +888,24 @@ export class OptimizedJsonHandler {
 
              let parent = fragmentedUnits.get(parentId);
              if (!parent) {
-               parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false };
+                parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false, effectiveTargetLanguage: null };
                fragmentedUnits.set(parentId, parent);
              }
 
-             if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
-             parent.fragments.set(fragmentIndex, result);
+              if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
+              if (mode === TranslationMode.Select_Element
+                  && parent.fragments.size
+                  && parent.effectiveTargetLanguage !== result._fragmentEffectiveTargetLanguage) {
+                operationPairInvalid = true;
+                parent.failed = true;
+                parent.fragments.clear();
+                appendFragmentDiagnostic('INCOMPLETE_FRAGMENT_EVENT_SUPPRESSED', parentId);
+                continue;
+              }
+              if (mode === TranslationMode.Select_Element) {
+                parent.effectiveTargetLanguage = result._fragmentEffectiveTargetLanguage;
+              }
+              parent.fragments.set(fragmentIndex, result);
 
              if (parent.fragments.size !== parent.expectedCount) continue;
 
@@ -805,8 +928,9 @@ export class OptimizedJsonHandler {
              delete logicalItem.fragmentIndex;
              delete logicalItem.fragmentCount;
           delete logicalItem.fragmentJoinerBefore;
-          delete logicalItem.isV2Unit;
-          delete logicalItem.wireId;
+           delete logicalItem.isV2Unit;
+           delete logicalItem.wireId;
+           delete logicalItem._fragmentEffectiveTargetLanguage;
            validateAndAdd({ ...logicalItem, i: parentId, t: translatedText, text: translatedText });
               parent.emitted = true;
               parent.fragments.clear();
@@ -823,12 +947,24 @@ export class OptimizedJsonHandler {
 
              let parent = fragmentedUnits.get(parentId);
              if (!parent) {
-               parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false };
+                parent = { expectedCount: fragmentCount, fragments: new Map(), failed: false, emitted: false, effectiveTargetLanguage: null };
                fragmentedUnits.set(parentId, parent);
              }
 
-             if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
-             parent.fragments.set(fragmentIndex, result);
+              if (parent.failed || parent.emitted || parent.expectedCount !== fragmentCount || parent.fragments.has(fragmentIndex)) continue;
+               if (mode === TranslationMode.Select_Element
+                   && parent.fragments.size
+                   && parent.effectiveTargetLanguage !== result._fragmentEffectiveTargetLanguage) {
+                operationPairInvalid = true;
+                parent.failed = true;
+                parent.fragments.clear();
+                appendFragmentDiagnostic('INCOMPLETE_FRAGMENT_EVENT_SUPPRESSED', parentId);
+                continue;
+              }
+               if (mode === TranslationMode.Select_Element) {
+                 parent.effectiveTargetLanguage = result._fragmentEffectiveTargetLanguage;
+               }
+              parent.fragments.set(fragmentIndex, result);
 
              if (parent.fragments.size !== parent.expectedCount) continue;
 
@@ -866,7 +1002,9 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
                     parentError.parentRecovery.resumeIndex = index;
                     throw parentError;
               }
-               validateAndAdd(buildV3ParentResult(orderedFragments[0], translatedText), `v3:${parentId}`);
+                const parentResult = buildV3ParentResult(orderedFragments[0], translatedText);
+                delete parentResult._fragmentEffectiveTargetLanguage;
+                validateAndAdd(parentResult, `v3:${parentId}`);
               parent.emitted = true;
               parent.fragments.clear();
               appendFragmentDiagnostic('FRAGMENTED_UNIT_COMPLETED', parentId);
@@ -1162,7 +1300,12 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
             ? translatedBatchResponse.translatedText
             : translatedBatchResponse;
 
-           const mappedResults = self._mapResults(batchPayload, translatedBatch, executionContext);
+           const mappedResults = self._mapResults(batchPayload, translatedBatch, executionContext).map((item) => (
+             mode === TranslationMode.Select_Element
+               && (item?.isSplitFragment === true || item?.isV3Fragment === true)
+               ? { ...item, _fragmentEffectiveTargetLanguage: batchLanguagePair.targetLanguage }
+               : item
+           ));
             let completeResults;
             let collectionState;
             let parentRecoveryCount = 0;
@@ -1223,6 +1366,7 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
               }
             }
           checkCancellation();
+          if (sourceLanguage === 'auto' && !languagePairResolved) operationPairInvalid = true;
           await publishResults(completeResults, batchExecutionContext, i, batchLanguagePair);
           
           const statsAfter = statsManager.getSessionSummary(sessionId);
@@ -1368,6 +1512,13 @@ hasErrors = true;
         metadata: {
           batchCount: batches.length
         },
+        ...(mode === TranslationMode.Select_Element
+          && !mixedLanguageRisk && !operationPairInvalid && languagePairResolved
+          && detectedSourceLanguage !== 'auto'
+          && typeof targetLanguage === 'string'
+          && targetLanguage.toLowerCase() !== 'auto'
+          ? { sourceLanguage: detectedSourceLanguage, targetLanguage }
+          : {}),
         ...(conversationAcceptanceRegistered && { conversationAcceptance: true })
       };
     } finally {

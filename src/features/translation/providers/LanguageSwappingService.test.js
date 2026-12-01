@@ -89,7 +89,7 @@ describe('LanguageSwappingService', () => {
     await expect(swap(text, 'auto', target)).resolves.toEqual(['auto', target]);
   });
 
-  it.each([Select_Element, Page, PDF])('keeps %s strict', async (mode) => {
+  it.each([Select_Element, PDF])('keeps %s strict', async (mode) => {
     nativeDetect.mockResolvedValue(native(false, ['fa', 100]));
     getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });
     await expect(swap('کتاب', 'auto', 'fa', 'en', { mode })).resolves.toEqual(['auto', 'fa']);
@@ -98,6 +98,13 @@ describe('LanguageSwappingService', () => {
     nativeDetect.mockClear();
     await expect(swap('متن فارسی', 'de', 'fa', 'de', { mode })).resolves.toEqual(['de', 'fa']);
     expect(nativeDetect).not.toHaveBeenCalled();
+  });
+
+  it('never reverses Page translation even with trusted AUTO detection', async () => {
+    nativeDetect.mockResolvedValue(native(true, ['fa', 99]));
+    getBilingualTranslationEnabledAsync.mockResolvedValue(true);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [Page]: true });
+    await expect(swap('متن فارسی', 'auto', 'fa', 'de', { mode: Page })).resolves.toEqual(['auto', 'fa']);
   });
 
   it('reuses supplied detailed detection without another native call', async () => {
