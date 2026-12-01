@@ -1376,6 +1376,9 @@ describe("EventCoordinator retry error boundary", () => {
   });
 
   it("retains the submitted pair through pair failure, retry, and provider-change loading/error updates", async () => {
+    state.setOriginalText = vi.fn((text) => {
+      state.originalText = text;
+    });
     state.setWindowLanguagePair = vi.fn((pair) => {
       state.windowLanguagePair = pair;
     });
@@ -1384,9 +1387,12 @@ describe("EventCoordinator retry error boundary", () => {
       errorInfo: { message: "safe failure", type: "TRANSLATION_FAILED", canRetry: true, needsSettings: false },
     });
 
-    await coordinator._handleLanguagePair({ id: "window-1", sourceLanguage: "de", targetLanguage: "it" });
+    await coordinator._handleLanguagePair({
+      id: "window-1", text: "edited without Enter", sourceLanguage: "de", targetLanguage: "it",
+    });
+    expect(state.originalText).toBe("edited without Enter");
     expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
-      "original text", "window-1",
+      "edited without Enter", "window-1",
       { sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true },
     );
     for (const [, update] of mockUpdateWindow.mock.calls) {
@@ -1400,7 +1406,7 @@ describe("EventCoordinator retry error boundary", () => {
     mockUpdateWindow.mockClear();
     await coordinator._handleRetryRequest({ id: "window-1" });
     expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
-      "original text", "window-1",
+      "edited without Enter", "window-1",
       { sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true },
     );
     expect(mockUpdateWindow.mock.calls[0][1]).toMatchObject({
@@ -1425,6 +1431,75 @@ describe("EventCoordinator retry error boundary", () => {
       targetLanguage: "it", requestedTargetLanguage: "it",
       detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
     });
+  });
+
+  it("commits submitted text for one translation and publishes it in successful history state", async () => {
+    const state = {
+      activeWindowId: "window-1",
+      originalText: "previous source",
+      translationHistory: [],
+      historyIndex: -1,
+      setOriginalText(text) { this.originalText = text; },
+      setWindowLanguagePair(pair) { this.windowLanguagePair = pair; },
+    };
+    const facade = {
+      _startTranslationProcess: vi.fn(async (sourceText) => {
+        state.translationHistory = [{ sourceText }];
+        state.historyIndex = 0;
+        return {
+          _requestId: 3, translatedText: "translated", sourceLanguage: "de",
+          targetLanguage: "it", provider: "provider", mode: "selection",
+        };
+      }),
+      _isCurrentTranslation: vi.fn(() => true),
+      _historyUpdate: vi.fn((entry) => ({
+        selectedText: entry.sourceText, historyIndex: state.historyIndex, historyLength: state.translationHistory.length,
+      })),
+    };
+    const coordinator = new EventCoordinator(facade, {
+      state,
+      crossFrameManager: { isTopFrame: true },
+      translationHandler: {},
+      errorHandler: {},
+      clickManager: {},
+      themeManager: {},
+    });
+
+    await coordinator._handleLanguagePair({
+      id: "window-1", text: "unchanged source", sourceLanguage: "de", targetLanguage: "it",
+    });
+
+    expect(facade._startTranslationProcess).toHaveBeenCalledTimes(1);
+    expect(facade._startTranslationProcess).toHaveBeenCalledWith("unchanged source", "window-1", {
+      sourceLanguage: "de", targetLanguage: "it", explicitWindowTarget: true,
+    });
+    expect(state.originalText).toBe("unchanged source");
+    expect(mockUpdateWindow).toHaveBeenNthCalledWith(1, "window-1", expect.objectContaining({
+      selectedText: "unchanged source", requestedSourceLanguage: "de", requestedTargetLanguage: "it",
+    }));
+    expect(mockUpdateWindow).toHaveBeenNthCalledWith(2, "window-1", expect.objectContaining({
+      selectedText: "unchanged source", historyIndex: 0, historyLength: 1,
+    }));
+  });
+
+  it("does not fall back to the committed source for missing or blank language-pair text", async () => {
+    const state = {
+      activeWindowId: "window-1",
+      originalText: "previous source",
+      setOriginalText: vi.fn(),
+      setWindowLanguagePair: vi.fn(),
+    };
+    const facade = { _startTranslationProcess: vi.fn() };
+    const coordinator = new EventCoordinator(facade, {
+      state, crossFrameManager: {}, translationHandler: {}, errorHandler: {}, clickManager: {}, themeManager: {},
+    });
+
+    await coordinator._handleLanguagePair({ id: "window-1", sourceLanguage: "de", targetLanguage: "it" });
+    await coordinator._handleLanguagePair({ id: "window-1", text: " \n ", sourceLanguage: "de", targetLanguage: "it" });
+
+    expect(facade._startTranslationProcess).not.toHaveBeenCalled();
+    expect(state.setOriginalText).not.toHaveBeenCalled();
+    expect(state.setWindowLanguagePair).not.toHaveBeenCalled();
   });
 
   it("publishes current history navigation metadata on retry success", async () => {

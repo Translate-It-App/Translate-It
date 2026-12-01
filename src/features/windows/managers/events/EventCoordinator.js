@@ -507,12 +507,13 @@ export class EventCoordinator {
 
   async _handleLanguagePair(detail) {
     const windowId = detail?.id || this.state.activeWindowId;
-    const { sourceLanguage, targetLanguage } = detail || {};
+    const { sourceLanguage, targetLanguage, text } = detail || {};
     if (this.state.activeWindowId && windowId !== this.state.activeWindowId) return;
-    if (!windowId || !this.state.originalText || !sourceLanguage || !targetLanguage) return;
+    if (!windowId || typeof text !== "string" || !text.trim() || !sourceLanguage || !targetLanguage) return;
+    this.state.setOriginalText(text);
     this.state.setWindowLanguagePair({ sourceLanguage, targetLanguage, explicitTarget: true });
     WindowsManagerEvents.updateWindow(windowId, {
-      isLoading: true, isError: false, initialTranslatedText: '',
+      isLoading: true, isError: false, initialTranslatedText: '', selectedText: text,
       sourceLanguage: sourceLanguage || "auto",
       requestedSourceLanguage: sourceLanguage,
       targetLanguage,
@@ -521,7 +522,7 @@ export class EventCoordinator {
     });
     try {
       const result = await this.facade._startTranslationProcess(
-        this.state.originalText, windowId, { ...this._windowLanguageOptions() },
+        text, windowId, { ...this._windowLanguageOptions() },
       );
       if (!result || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(result._requestId))) return;
       WindowsManagerEvents.updateWindow(windowId, {

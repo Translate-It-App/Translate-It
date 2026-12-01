@@ -499,7 +499,8 @@ const handleProviderChange = (newProvider) => {
   pageEventBus.emit('translation-window-change-provider', { id: props.id, provider: newProvider });
 };
 const handleLanguagePairSubmit = (pair) => {
-  pageEventBus.emit('translation-window-language-pair', { id: props.id, ...pair });
+  if (!sourceDraft.value.trim()) return;
+  pageEventBus.emit('translation-window-language-pair', { id: props.id, text: sourceDraft.value, ...pair });
 };
 
 const showOriginal = ref(false);

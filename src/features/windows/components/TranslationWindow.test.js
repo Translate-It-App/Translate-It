@@ -407,8 +407,24 @@ describe('TranslationWindow.vue', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
     expect(pageEventBus.emit).toHaveBeenCalledWith('translation-window-language-pair', {
-      id: baseProps.id, sourceLanguage: 'auto', targetLanguage: 'fa',
+      id: baseProps.id, text: 'expressions', sourceLanguage: 'auto', targetLanguage: 'fa',
     });
+  });
+
+  it('submits the edited draft without requiring Enter and rejects a blank draft', async () => {
+    const wrapper = mount(TranslationWindow, { props: baseProps });
+    await wrapper.find('.ti-window-source-input').setValue('edited without Enter');
+    await wrapper.find('.ti-window-language-pair').trigger('click');
+    await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
+    expect(pageEventBus.emit).toHaveBeenCalledWith('translation-window-language-pair', {
+      id: baseProps.id, text: 'edited without Enter', sourceLanguage: 'auto', targetLanguage: 'fa',
+    });
+
+    pageEventBus.emit.mockClear();
+    await wrapper.find('.ti-window-source-input').setValue(' \n ');
+    await wrapper.find('.ti-window-language-pair').trigger('click');
+    await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
+    expect(pageEventBus.emit).not.toHaveBeenCalledWith('translation-window-language-pair', expect.anything());
   });
 
   it('canonicalizes known source variants and uses Auto-Detect for unsupported codes', async () => {
