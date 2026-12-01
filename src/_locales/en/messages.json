@@ -896,6 +896,18 @@
   "target_language_label": {
     "message": "Target Language"
   },
+  "language_unsupported_label": {
+    "message": "Unsupported"
+  },
+  "language_unverified_label": {
+    "message": "Unverified"
+  },
+  "window_language_pair_unsupported": {
+    "message": "This language pair is not supported by this provider."
+  },
+  "window_language_pair_unverified": {
+    "message": "Language support could not be verified. Try again when provider language data is available."
+  },
   "help_tab_title": {
     "message": "Help"
   },

@@ -70,6 +70,7 @@ vi.mock('@/features/windows/managers/core/WindowsState.js', () => ({
     this.setIconClickContext = vi.fn();
     this.setTranslationCancelled = vi.fn();
     this.commitTranslation = vi.fn();
+    this.setWindowLanguagePair = vi.fn((pair) => { this.windowLanguagePair = pair; });
     this.setRequestingFrameId = vi.fn();
     this.hasActiveElements = true;
     this.iconClickContext = { iconId: 'test-icon' };
@@ -426,7 +427,11 @@ describe('WindowsManager', () => {
     });
 
     it('includes the selected history snapshot provider in navigation updates', () => {
-      const entry = { sourceText: 'source', translatedText: 'result', provider: 'snapshot-provider' };
+      const entry = {
+        sourceText: 'source', translatedText: 'result', provider: 'snapshot-provider',
+        requestedSourceLanguage: 'auto', requestedTargetLanguage: 'fa', explicitTarget: false,
+        sourceLanguage: 'fa', targetLanguage: 'en',
+      };
       windowsManager.state.translationHistory = [entry];
       windowsManager.state.historyIndex = -1;
       windowsManager.state.navigateHistory = vi.fn(() => {
@@ -436,8 +441,13 @@ describe('WindowsManager', () => {
 
       windowsManager._navigateTranslationHistory('window-1', 'next');
 
+      expect(windowsManager.state.windowLanguagePair).toEqual({
+        sourceLanguage: 'auto', targetLanguage: 'fa', explicitTarget: false,
+      });
       expect(mockWindowsManagerEvents.updateWindow).toHaveBeenCalledWith('window-1', expect.objectContaining({
         provider: 'snapshot-provider',
+        requestedSourceLanguage: 'auto',
+        requestedTargetLanguage: 'fa',
         historyProvider: 'snapshot-provider',
         historyIndex: 0,
         historyLength: 1,

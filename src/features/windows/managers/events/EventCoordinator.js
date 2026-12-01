@@ -8,6 +8,7 @@ import {
 import { SELECTION_EVENTS } from "@/features/text-selection/events/SelectionEvents.js";
 import { WindowsConfig } from "../core/WindowsConfig.js";
 import { state as globalState } from "@/shared/config/config.js";
+import settingsManager from "@/shared/managers/SettingsManager.js";
 import { adjustForDirectChild } from "../crossframe/coordinateUtils.js";
 import { getTextSelectionWindowRelay } from "../crossframe/TextSelectionWindowRelay.js";
 import { getSelectionWindowErrorPresentation } from "../display/SelectionWindowErrorPresenter.js";
@@ -63,6 +64,7 @@ export class EventCoordinator {
         this._handleChangeProviderRequest.bind(this);
       this.facade._historyNavigateHandler = (detail) => this._handleHistoryNavigate(detail);
       this.facade._confirmSourceHandler = (detail) => this._handleConfirmSource(detail);
+      this.facade._languagePairHandler = (detail) => this._handleLanguagePair(detail);
 
       pageEventBus.on(
         WINDOWS_MANAGER_EVENTS.ICON_CLICKED,
@@ -82,6 +84,7 @@ export class EventCoordinator {
       );
       pageEventBus.on("translation-window-history-navigate", this.facade._historyNavigateHandler);
       pageEventBus.on("translation-window-confirm-source", this.facade._confirmSourceHandler);
+      pageEventBus.on("translation-window-language-pair", this.facade._languagePairHandler);
 
       this.facade._dismissRequestHandler = (detail) => {
         if (this.facade._internalDisplayDismissRequestVersion !== null &&
@@ -202,6 +205,10 @@ export class EventCoordinator {
         pageEventBus.off("translation-window-confirm-source", this.facade._confirmSourceHandler);
         this.facade._confirmSourceHandler = null;
       }
+      if (this.facade._languagePairHandler) {
+        pageEventBus.off("translation-window-language-pair", this.facade._languagePairHandler);
+        this.facade._languagePairHandler = null;
+      }
 
       if (this.facade._dismissRequestHandler) {
         pageEventBus.off(
@@ -291,6 +298,12 @@ export class EventCoordinator {
       isLoading: true,
       isError: false,
       initialTranslatedText: "",
+      sourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+      requestedSourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+      ...(this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage
+        ? { targetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair.targetLanguage,
+          requestedTargetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair.targetLanguage }
+        : {}),
       detectedSourceLanguage: null,
       providerDetectedSourceLanguage: null,
     });
@@ -299,6 +312,7 @@ export class EventCoordinator {
       const translationResult = await this.facade._startTranslationProcess(
         textToTranslate,
         windowId,
+        this._windowLanguageOptions(),
       );
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) return;
 
@@ -312,6 +326,7 @@ export class EventCoordinator {
         detectedSourceLanguage: translationResult.providerDetectedSourceLanguage || translationResult.sourceLanguage,
         providerDetectedSourceLanguage: translationResult.providerDetectedSourceLanguage || null,
         targetLanguage: translationResult.targetLanguage,
+        requestedTargetLanguage: translationResult.requestedTargetLanguage || translationResult.targetLanguage,
         mode: translationResult.mode,
         provider: translationResult.provider,
         ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
@@ -338,6 +353,12 @@ export class EventCoordinator {
         needsSettings: errorInfo.needsSettings,
         initialTranslatedText: errorInfo.message,
         provider: fallbackProvider,
+        sourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+        requestedSourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+        targetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+        requestedTargetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
       });
     }
   }
@@ -359,6 +380,10 @@ export class EventCoordinator {
       isError: false,
       initialTranslatedText: "",
       provider: newProvider,
+      sourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+      requestedSourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+      targetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+      requestedTargetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
       detectedSourceLanguage: null,
       providerDetectedSourceLanguage: null,
     });
@@ -367,7 +392,7 @@ export class EventCoordinator {
       const translationResult = await this.facade._startTranslationProcess(
         textToTranslate,
         windowId,
-        { provider: newProvider },
+        { provider: newProvider, ...this._windowLanguageOptions() },
       );
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) return;
 
@@ -381,6 +406,7 @@ export class EventCoordinator {
         detectedSourceLanguage: translationResult.providerDetectedSourceLanguage || translationResult.sourceLanguage,
         providerDetectedSourceLanguage: translationResult.providerDetectedSourceLanguage || null,
         targetLanguage: translationResult.targetLanguage,
+        requestedTargetLanguage: translationResult.requestedTargetLanguage || translationResult.targetLanguage,
         mode: translationResult.mode,
         provider: translationResult.provider,
         ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
@@ -403,6 +429,12 @@ export class EventCoordinator {
         needsSettings: errorInfo.needsSettings,
         initialTranslatedText: errorInfo.message,
         provider: newProvider,
+        sourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+        requestedSourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+        targetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+        requestedTargetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
       });
     }
   }
@@ -422,11 +454,15 @@ export class EventCoordinator {
     this.state.setOriginalText(text);
     WindowsManagerEvents.updateWindow(windowId, {
       isLoading: true, isError: false, initialTranslatedText: '', selectedText: text,
+      sourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+      requestedSourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+      targetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+      requestedTargetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
       detectedSourceLanguage: null,
       providerDetectedSourceLanguage: null,
     });
     try {
-      const result = await this.facade._startTranslationProcess(text, windowId);
+      const result = await this.facade._startTranslationProcess(text, windowId, this._windowLanguageOptions());
       if (!result || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(result._requestId))) return;
       WindowsManagerEvents.updateWindow(windowId, {
         isLoading: false, isStreaming: false, isError: false,
@@ -436,6 +472,7 @@ export class EventCoordinator {
         detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage,
         providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
         targetLanguage: result.targetLanguage,
+        requestedTargetLanguage: result.requestedTargetLanguage || result.targetLanguage,
         provider: result.provider,
         mode: result.mode,
         ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
@@ -449,6 +486,71 @@ export class EventCoordinator {
         errorType: errorInfo.type, canRetry: errorInfo.canRetry,
         needsSettings: errorInfo.needsSettings, initialTranslatedText: errorInfo.message,
         provider: this.state.provider,
+        sourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+        requestedSourceLanguage: this._windowLanguageOptions().sourceLanguage || "auto",
+        targetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+        requestedTargetLanguage: this._windowLanguageOptions().targetLanguage || this.state.windowLanguagePair?.targetLanguage,
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
+      });
+    }
+  }
+
+  _windowLanguageOptions() {
+    const pair = this.state.windowLanguagePair;
+    return pair ? {
+      sourceLanguage: pair.sourceLanguage,
+      targetLanguage: pair.targetLanguage,
+      explicitWindowTarget: pair.explicitTarget === true,
+    } : {};
+  }
+
+  async _handleLanguagePair(detail) {
+    const windowId = detail?.id || this.state.activeWindowId;
+    const { sourceLanguage, targetLanguage, text } = detail || {};
+    if (this.state.activeWindowId && windowId !== this.state.activeWindowId) return;
+    if (!windowId || typeof text !== "string" || !text.trim() || !sourceLanguage || !targetLanguage) return;
+    this.state.setOriginalText(text);
+    this.state.setWindowLanguagePair({ sourceLanguage, targetLanguage, explicitTarget: true });
+    WindowsManagerEvents.updateWindow(windowId, {
+      isLoading: true, isError: false, initialTranslatedText: '', selectedText: text,
+      sourceLanguage: sourceLanguage || "auto",
+      requestedSourceLanguage: sourceLanguage,
+      targetLanguage,
+      requestedTargetLanguage: targetLanguage,
+      detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
+    });
+    try {
+      const result = await this.facade._startTranslationProcess(
+        text, windowId, { ...this._windowLanguageOptions() },
+      );
+      if (!result || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(result._requestId))) return;
+      WindowsManagerEvents.updateWindow(windowId, {
+        isLoading: false, isStreaming: false, isError: false,
+        initialTranslatedText: result.translatedText,
+        sourceLanguage: result.sourceLanguage || sourceLanguage,
+        requestedSourceLanguage: result.requestedSourceLanguage || sourceLanguage,
+        detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage,
+        providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
+        targetLanguage: result.targetLanguage || targetLanguage,
+        requestedTargetLanguage: result.requestedTargetLanguage || targetLanguage,
+        provider: result.provider, mode: result.mode,
+        ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
+      });
+    } catch (error) {
+      const presentation = await getSelectionWindowErrorPresentation(error, "windows-translation", this.errorHandler);
+      if (!presentation || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId))) return;
+      const { errorInfo } = presentation;
+      WindowsManagerEvents.updateWindow(windowId, {
+        isLoading: false, isStreaming: false, isError: true,
+        errorType: errorInfo.type, canRetry: errorInfo.canRetry,
+        needsSettings: errorInfo.needsSettings, initialTranslatedText: errorInfo.message,
+        sourceLanguage: sourceLanguage || "auto",
+        requestedSourceLanguage: sourceLanguage,
+        targetLanguage,
+        requestedTargetLanguage: targetLanguage,
+        detectedSourceLanguage: null,
+        providerDetectedSourceLanguage: null,
       });
     }
   }
@@ -632,6 +734,11 @@ export class EventCoordinator {
       const windowId = `translation-window-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
       this.state.clearTranslationHistory();
+      this.state.setWindowLanguagePair?.({
+        sourceLanguage: "auto",
+        targetLanguage: settingsManager.get("TARGET_LANGUAGE", "fa"),
+        explicitTarget: false,
+      });
       this.state.setActiveWindowId(windowId);
       this.state.setInitialLoadingWindow?.(windowId);
 
@@ -662,6 +769,7 @@ export class EventCoordinator {
               detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage,
               providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
               targetLanguage: result.targetLanguage,
+              requestedTargetLanguage: result.requestedTargetLanguage || result.targetLanguage,
               provider: result.provider,
               ...this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]),
             });

@@ -23,6 +23,7 @@ import {
   MissingDeepLLanguageKeyError,
   SupersededDeepLLanguageDiscoveryError,
 } from '@/features/translation/providers/DeepLLanguageDiscovery.js'
+import { fetchDeepLLanguageCatalogFromBackground } from '@/features/translation/providers/DeepLLanguageDiscoveryPort.js'
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 const logger = getScopedLogger(LOG_COMPONENTS.SETTINGS, 'settings');
@@ -228,12 +229,14 @@ export const useSettingsStore = defineStore('settings', () => {
     deepLLanguageRequest = request
     request.promise = (async () => {
       try {
-        const snapshot = await fetchDeepLLanguageCatalogWithKeyFailover({
-          apiKey: configuredKeys,
-          apiTier: tier,
-          signal: controller.signal,
-          proxySettings,
-        })
+        const snapshot = ExtensionContextManager.isContentScript()
+          ? await fetchDeepLLanguageCatalogFromBackground({ signal: controller.signal })
+          : await fetchDeepLLanguageCatalogWithKeyFailover({
+            apiKey: configuredKeys,
+            apiTier: tier,
+            signal: controller.signal,
+            proxySettings,
+          })
         // The snapshot carries the succeeding key's identity after failover,
         // so staleness is membership in the current eligible identities.
         const currentEligibleIdentities = new Set()

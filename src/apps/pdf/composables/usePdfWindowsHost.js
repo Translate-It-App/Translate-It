@@ -120,6 +120,10 @@ export function usePdfWindowsHost(options = {}) {
   const isProviderReady = ref(false)
   const showOriginal = ref(false)
   const detectedSourceLanguage = ref('')
+  const effectiveSourceLanguage = ref(AUTO_DETECT_VALUE)
+  const sourceLanguageOverride = ref(null)
+  const targetLanguageOverride = ref(null)
+  const explicitTargetOverride = ref(false)
   const isIconVisible = ref(false)
   const isIconTransitionPending = ref(false)
   const translationMode = ref(TranslationMode.Selection)
@@ -175,6 +179,8 @@ export function usePdfWindowsHost(options = {}) {
   const targetLanguageName = computed(() => {
     return resolveLanguageDisplayName(translationTargetLanguage.value)
   })
+  const requestedSourceLanguage = computed(() => sourceLanguageOverride.value ?? unref(pdfSourceLanguageRef) ?? AUTO_DETECT_VALUE)
+  const requestedTargetLanguage = computed(() => targetLanguageOverride.value ?? unref(pdfTargetLanguageRef) ?? AUTO_DETECT_VALUE)
   const iconStyle = computed(() => (
     isIconVisible.value
       ? (viewportTick.value, buildPdfSelectionIconStyle(selectionPosition.value, getViewportSize()))
@@ -309,6 +315,7 @@ export function usePdfWindowsHost(options = {}) {
     translationError.value = ''
     translationCanRetry.value = false
     detectedSourceLanguage.value = ''
+    effectiveSourceLanguage.value = AUTO_DETECT_VALUE
     isTranslating.value = false
     isCopying.value = false
     showOriginal.value = false
@@ -369,13 +376,29 @@ export function usePdfWindowsHost(options = {}) {
     translationError.value = ''
     translationCanRetry.value = false
     detectedSourceLanguage.value = ''
+    effectiveSourceLanguage.value = requestedSourceLanguage.value
     isTranslating.value = false
     translationMode.value = TranslationMode.Selection
-    translationTargetLanguage.value = AUTO_DETECT_VALUE
+    translationTargetLanguage.value = requestedTargetLanguage.value
 
     if (isVisible.value && selectedText.value) {
       await translateSelection()
     }
+  }
+
+  async function handleLanguagePairSubmit(pair) {
+    const sourceLanguage = typeof pair?.sourceLanguage === 'string' ? pair.sourceLanguage : ''
+    const targetLanguage = typeof pair?.targetLanguage === 'string' ? pair.targetLanguage : ''
+    if (!sourceLanguage || !targetLanguage || !selectedText.value) return false
+
+    cancelActiveTranslationRequest('language-pair-changed')
+    selectionSessionId.value += 1
+    activeRequestSessionId = 0
+    isTranslating.value = false
+    sourceLanguageOverride.value = sourceLanguage
+    targetLanguageOverride.value = targetLanguage
+    explicitTargetOverride.value = true
+    return translateSelection()
   }
 
   function shouldTranslateDirectlyOnSelection() {
@@ -456,6 +479,9 @@ export function usePdfWindowsHost(options = {}) {
     void stopSelectionIconTTS()
     void stopWindowTTS()
     selectedText.value = normalizedText
+    sourceLanguageOverride.value = null
+    targetLanguageOverride.value = null
+    explicitTargetOverride.value = false
     selectionPosition.value = position
     hideIconStage()
 
@@ -569,6 +595,9 @@ export function usePdfWindowsHost(options = {}) {
     void stopWindowTTS()
 
     selectedText.value = text
+    sourceLanguageOverride.value = null
+    targetLanguageOverride.value = null
+    explicitTargetOverride.value = false
     selectionPosition.value = position
     hideIconStage()
 
@@ -637,8 +666,8 @@ export function usePdfWindowsHost(options = {}) {
     }
 
     const requestSessionId = selectionSessionId.value
-    const sourceLanguage = unref(pdfSourceLanguageRef)
-    const targetLanguage = unref(pdfTargetLanguageRef)
+    const sourceLanguage = requestedSourceLanguage.value
+    const targetLanguage = requestedTargetLanguage.value
     let resolvedTargetLanguage = AUTO_DETECT_VALUE
     let provider
     try {
@@ -665,7 +694,9 @@ export function usePdfWindowsHost(options = {}) {
     translationCanRetry.value = false
     translatedText.value = ''
     detectedSourceLanguage.value = ''
+    effectiveSourceLanguage.value = sourceLanguage || AUTO_DETECT_VALUE
     translationTargetLanguage.value = resolvedTargetLanguage
+    translationMode.value = TranslationMode.Selection
 
     let requestMessageId = null
     try {
@@ -676,6 +707,7 @@ export function usePdfWindowsHost(options = {}) {
           provider,
           sourceLanguage: sourceLanguage || AUTO_DETECT_VALUE,
           targetLanguage,
+          options: { explicitWindowTarget: explicitTargetOverride.value },
           // PDF selection uses the standard selection route, but provider resolution stays PDF-specific.
           mode: TranslationMode.Selection,
           isExplicitProvider: true
@@ -696,6 +728,10 @@ export function usePdfWindowsHost(options = {}) {
         detectedSourceLanguage.value = normalizeDetectedSourceLanguage(
           response?.detectedSourceLanguage ?? response?.sourceLanguage
         )
+        effectiveSourceLanguage.value = normalizeDetectedSourceLanguage(
+          response?.sourceLanguage ?? response?.detectedSourceLanguage
+        ) || (sourceLanguage !== AUTO_DETECT_VALUE ? sourceLanguage : AUTO_DETECT_VALUE)
+        translationTargetLanguage.value = response?.targetLanguage || resolvedTargetLanguage
         translationMode.value = response?.mode || response?.translationMode || TranslationMode.Selection
         isProviderReady.value = true
         return true
@@ -704,11 +740,16 @@ export function usePdfWindowsHost(options = {}) {
       const presentation = await getPdfWindowsHostTranslationPresentation(
         response?.errorDetails || response?.error || response?.message || 'Translation failed'
       )
+      if (requestSessionId !== selectionSessionId.value || activeRequestSessionId !== requestSessionId) {
+        return false
+      }
       translationError.value = presentation?.message || ''
       translationCanRetry.value = presentation?.canRetry === true
       translatedText.value = ''
       detectedSourceLanguage.value = ''
+      effectiveSourceLanguage.value = sourceLanguage || AUTO_DETECT_VALUE
       translationTargetLanguage.value = resolvedTargetLanguage
+      translationMode.value = TranslationMode.Selection
       return false
     } catch (error) {
       if (requestSessionId !== selectionSessionId.value || activeRequestSessionId !== requestSessionId) {
@@ -718,6 +759,9 @@ export function usePdfWindowsHost(options = {}) {
       logger.error('PDF selection translation failed:', error)
       if (isTranslationDomainError(error)) {
         const presentation = await getPdfWindowsHostTranslationPresentation(error)
+        if (requestSessionId !== selectionSessionId.value || activeRequestSessionId !== requestSessionId) {
+          return false
+        }
         translationError.value = presentation?.message || ''
         translationCanRetry.value = presentation?.canRetry === true
       } else {
@@ -726,6 +770,7 @@ export function usePdfWindowsHost(options = {}) {
       }
       translatedText.value = ''
       detectedSourceLanguage.value = ''
+      effectiveSourceLanguage.value = sourceLanguage || AUTO_DETECT_VALUE
       translationTargetLanguage.value = resolvedTargetLanguage
       translationMode.value = TranslationMode.Selection
       return false
@@ -789,6 +834,12 @@ export function usePdfWindowsHost(options = {}) {
 
   function handleEscapeKey(event) {
     if (event.key === 'Escape' && (isVisible.value || isIconVisible.value)) {
+      if (toolbarRef.value?.isLanguagePopoverOpen?.()) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        void toolbarRef.value.closeLanguagePopover()
+        return
+      }
       dismissHost()
     }
   }
@@ -959,6 +1010,10 @@ export function usePdfWindowsHost(options = {}) {
     detectedSourceLanguage,
     detectedLanguageName,
     targetLanguageName,
+    requestedSourceLanguage,
+    requestedTargetLanguage,
+    selectionSessionId,
+    effectiveSourceLanguage,
     translatedText,
     translationError,
     translationCanRetry,
@@ -991,6 +1046,7 @@ export function usePdfWindowsHost(options = {}) {
     handleHostPointerCancel,
     toggleShowOriginal,
     handleProviderChange,
+    handleLanguagePairSubmit,
     handlePinToggle,
     handleDockResize,
     startDrag: drag.startDrag,

@@ -69,6 +69,15 @@
         :is-pinned="isPinned"
         :show-original="showOriginal"
         :is-dictionary="isDictionaryResult"
+        :detected-language-label="detectedLanguageName"
+        :target-language-label="targetLanguageName"
+        :language-selection-enabled="isProviderReady"
+        guard-unsupported-language-pair
+        :source-language="effectiveSourceLanguage"
+        :requested-source-language="requestedSourceLanguage"
+        :target-language="translationTargetLanguage"
+        :requested-target-language="requestedTargetLanguage"
+        :owner-context-key="selectionSessionId"
         :tts-text="speakableText"
         tts-language="auto"
         :pin-title="isPinned ? t('window_unpin') : t('window_pin')"
@@ -91,6 +100,7 @@
         @pointercancel.stop="handleHostPointerCancel"
         @mouseup.stop="handleHostPointerUp"
         @provider-change="handleProviderChange"
+        @language-pair-submit="handleLanguagePairSubmit"
         @toggle-pin="handlePinToggle"
         @copy="copyTranslation"
         @toggle-original="toggleShowOriginal"
@@ -124,7 +134,7 @@
         data-testid="pdf-windows-host-loading"
       >
         <TranslationDisplay
-          class="pdf-windows-host__translation"
+          class="pdf-windows-host__translation pdf-windows-host__translation--pdf-loading"
           :class="{
             'pdf-windows-host__translation--dictionary': isDictionaryResult,
             'pdf-windows-host__translation--markdown': !isDictionaryResult
@@ -169,6 +179,8 @@
           :show-tts-button="false"
           :show-fade-in-animation="false"
           :last-translation="translatedDisplayMetadata"
+          :can-retry="translationCanRetry"
+          :on-retry="retryTranslation"
         />
       </div>
 
@@ -196,20 +208,6 @@
       />
     </div>
 
-    <TranslationWindowFooter
-      class="pdf-windows-host__footer"
-      :detected-language-label="detectedLanguageName"
-      :show-detected-language="!!detectedLanguageName"
-      :target-language-label="targetLanguageName"
-      :show-target-language="!!targetLanguageName"
-      :show-retry="hasTranslatedResult || (hasError && translationCanRetry)"
-      :retry-disabled="isTranslating || !selectedText"
-      :retry-title="t('action_retry')"
-      :retry-aria-label="t('action_retry')"
-      :theme="isDarkTheme ? 'dark' : 'light'"
-      @retry="retryTranslation"
-    />
-
     <div
       v-if="isDocked"
       class="pdf-windows-host__dock-resize-handle"
@@ -226,7 +224,6 @@ import { usePdfWindowsHost } from '../composables/usePdfWindowsHost.js'
 import { useSettingsStore } from '@/features/settings/stores/settings.js'
 import LoadingSpinner from '@/components/base/LoadingSpinner.vue'
 import TranslationWindowToolbar from '@/components/shared/TranslationWindowToolbar.vue'
-import TranslationWindowFooter from '@/components/shared/TranslationWindowFooter.vue'
 import TranslationDisplay from '@/components/shared/TranslationDisplay.vue'
 import PdfTranslationIcon from './PdfTranslationIcon.vue'
 import './PdfWindowsHost.scss'
@@ -271,6 +268,10 @@ const {
   showOriginal,
   detectedLanguageName,
   targetLanguageName,
+  requestedSourceLanguage,
+  requestedTargetLanguage,
+  selectionSessionId,
+  effectiveSourceLanguage,
   translationError,
   translationCanRetry,
   isTranslating,
@@ -298,6 +299,7 @@ const {
   handleHostPointerUp,
   handleHostPointerCancel,
   handleProviderChange,
+  handleLanguagePairSubmit,
   handlePinToggle,
   handleDockResize,
   startDrag
@@ -310,13 +312,7 @@ const {
 defineExpose({ openTranslation })
 
 function isHeaderInteractiveTarget(event) {
-  const target = event?.target
-  if (!(target instanceof HTMLElement)) {
-    return false
-  }
-
-  return !!target.closest(
-    [
+  const selector = [
       'button',
       'select',
       'input',
@@ -327,9 +323,12 @@ function isHeaderInteractiveTarget(event) {
       '[contenteditable="true"]',
       '.ti-window-provider-selector',
       '.ti-action-btn',
-      '.ti-smart-tts-btn'
+      '.ti-smart-tts-btn',
+      '.ti-window-language-popover'
     ].join(',')
-  )
+  const path = event?.composedPath?.() || [event?.target]
+  return path.some((node) => node instanceof HTMLElement &&
+    (node.matches(selector) || node.closest(selector)))
 }
 
 function handleHeaderPointerDown(event) {

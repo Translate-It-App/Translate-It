@@ -116,7 +116,80 @@
 
     <div class="ti-header-close">
       <span
-        v-if="targetLanguageLabel"
+        v-if="canSelectWindowLanguages"
+        class="ti-window-language-pair-wrap"
+      >
+        <button
+          ref="languagePairTriggerRef"
+          type="button"
+          class="ti-window-language-pair"
+          :title="languagePairTitle"
+          dir="ltr"
+          aria-haspopup="dialog"
+          :aria-expanded="languagePopoverOpen"
+          data-testid="translation-window-language-pair"
+          @click.stop="toggleLanguagePopover"
+          @mousedown.stop
+          @touchstart.stop
+        >
+          {{ sourceCodeLabel }}
+          <span aria-hidden="true">→</span>
+          {{ targetCodeLabel }}
+          <MaskIcon
+            class="ti-language-pair-arrow"
+            :src="dropdownArrowIcon"
+            :size="8"
+          />
+        </button>
+        <div
+          v-if="languagePopoverOpen"
+          ref="languageDialogRef"
+          class="ti-window-language-popover"
+          :style="languagePopoverStyle"
+          role="dialog"
+          :aria-label="languageDialogLabel"
+          @click.stop
+          @mousedown.stop
+          @touchstart.stop
+          @keydown.esc.stop.prevent="closeLanguagePopover"
+        >
+          <LanguageSelector
+            v-model:source-language="draftSource"
+            v-model:target-language="draftTarget"
+            :provider="provider"
+            :dark="theme === 'dark'"
+            allow-auto
+            :show-labels="false"
+            :swap-title="t('popup_swap_languages_title')"
+            :swap-alt="t('popup_swap_languages_alt_icon')"
+            floating-window
+            :enable-select-element-integration="false"
+            :validate-selected-pair="guardUnsupportedLanguagePair"
+            @pair-validity-change="handlePairValidityChange"
+          />
+          <p
+            v-if="guardUnsupportedLanguagePair && !languagePairIsValid"
+            class="ti-window-language-error"
+            role="status"
+          >{{ t(
+            languagePairInvalidReason === "unverified"
+              ? "window_language_pair_unverified"
+              : "window_language_pair_unsupported",
+            languagePairInvalidReason === "unverified"
+              ? "Language support could not be verified. Try again when provider language data is available."
+              : "This language pair is not supported by this provider.",
+          ) }}</p>
+          <button
+            type="button"
+            class="ti-window-language-translate"
+            data-testid="translation-window-language-translate"
+            :disabled="guardUnsupportedLanguagePair && !languagePairIsValid"
+            @click="submitLanguagePair"
+          >{{ t("popup_translate_button_text") || "Translate" }}</button>
+        </div>
+      </span>
+      <span
+        v-else-if="targetLanguageLabel"
         :ref="setTargetLabelElement"
         class="ti-target-language-label"
         :title="targetLabelTitle || undefined"
@@ -126,7 +199,7 @@
       </span>
 
       <span
-        v-if="detectedLanguageLabel"
+        v-if="detectedLanguageLabel && !canSelectWindowLanguages"
         :ref="setDetectedLabelElement"
         class="ti-detected-language-label"
         :title="detectedLabelTitle || undefined"
@@ -162,10 +235,16 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import "./TranslationWindowToolbar.scss";
 import ProviderSelector from "@/components/shared/ProviderSelector.vue";
 import TTSButton from "@/components/shared/TTSButton.vue";
+import LanguageSelector from "@/components/shared/LanguageSelector.vue";
+import MaskIcon from "@/components/shared/MaskIcon.vue";
+import dropdownArrowIcon from "@/icons/ui/dropdown-arrow.svg?url";
+import { getCanonicalCode, getLanguageNameFromCode } from "@/shared/config/languageConstants.js";
+import { findProviderById } from "@/features/translation/providers/ProviderManifest.js";
+import { useUnifiedI18n } from "@/composables/shared/useUnifiedI18n.js";
 
 defineOptions({
   name: "TranslationWindowToolbar",
@@ -173,6 +252,7 @@ defineOptions({
 
 const props = defineProps({
   provider: { type: String, default: "" },
+  ownerContextKey: { type: [String, Number], default: "" },
   theme: { type: String, default: "light" },
   isPinned: { type: Boolean, default: false },
   showOriginal: { type: Boolean, default: false },
@@ -184,6 +264,12 @@ const props = defineProps({
   ttsPlayingTooltip: { type: String, default: "" },
   targetLanguageLabel: { type: String, default: "" },
   detectedLanguageLabel: { type: String, default: "" },
+  languageSelectionEnabled: { type: Boolean, default: false },
+  guardUnsupportedLanguagePair: { type: Boolean, default: false },
+  sourceLanguage: { type: String, default: "auto" },
+  requestedSourceLanguage: { type: String, default: "auto" },
+  targetLanguage: { type: String, default: "en" },
+  requestedTargetLanguage: { type: String, default: "" },
   pinTitle: { type: String, default: "" },
   copyTitle: { type: String, default: "" },
   originalTitle: { type: String, default: "" },
@@ -217,14 +303,112 @@ const emit = defineEmits([
   "tts-stopped",
   "tts-error",
   "tts-state-changed",
+  "language-pair-submit",
 ]);
 
+const { t } = useUnifiedI18n();
 const lastProviderChangeValue = ref("");
 const ttsButtonRef = ref(null);
 const targetLabelElement = ref(null);
 const detectedLabelElement = ref(null);
 const targetLabelTitle = ref("");
 const detectedLabelTitle = ref("");
+const languagePopoverOpen = ref(false);
+const languagePairTriggerRef = ref(null);
+const languageDialogRef = ref(null);
+const languagePopoverStyle = ref({});
+const languageDialogLabel = computed(() => `${t("source_language_label")} / ${t("target_language_label")}`);
+const canSelectWindowLanguages = computed(() => props.languageSelectionEnabled &&
+  !findProviderById(props.provider)?.features?.includes("autoLanguage"));
+const draftSource = ref(props.requestedSourceLanguage);
+const draftTarget = ref(props.requestedTargetLanguage || props.targetLanguage);
+const languagePairIsValid = ref(!props.guardUnsupportedLanguagePair);
+const languagePairInvalidReason = ref("unsupported");
+const handlePairValidityChange = (status = {}) => {
+  const valid = typeof status === "boolean" ? status : status.valid;
+  const reason = typeof status === "boolean" ? "" : status.reason;
+  languagePairIsValid.value = Boolean(valid);
+  languagePairInvalidReason.value = reason || "unsupported";
+};
+const sourceCodeLabel = computed(() => (props.sourceLanguage === "auto" ? "AUTO" : props.sourceLanguage).toUpperCase());
+const targetCodeLabel = computed(() => props.targetLanguage.toUpperCase());
+const languageName = (code) => code === "auto" ? "Auto-Detect" : getLanguageNameFromCode(getCanonicalCode(code)) || code;
+const languagePairTitle = computed(() => `${languageName(props.sourceLanguage)} → ${languageName(props.targetLanguage)}`);
+const handleLanguagePopoverOutsideClick = (event) => {
+  const path = event.composedPath?.() || [];
+  if (path.includes(languageDialogRef.value) || path.includes(languagePairTriggerRef.value)) return;
+  void closeLanguagePopover({ restoreFocus: false });
+};
+const removeLanguagePopoverListeners = () => {
+  window.removeEventListener("resize", updateLanguagePopoverPosition);
+  window.removeEventListener("scroll", updateLanguagePopoverPosition, true);
+  document.removeEventListener("pointerdown", handleLanguagePopoverOutsideClick, true);
+};
+const closeLanguagePopover = async ({ restoreFocus = true } = {}) => {
+  languagePopoverOpen.value = false;
+  removeLanguagePopoverListeners();
+  await nextTick();
+  if (restoreFocus) languagePairTriggerRef.value?.focus?.();
+};
+const updateLanguagePopoverPosition = () => {
+  const trigger = languagePairTriggerRef.value?.getBoundingClientRect();
+  const popover = languageDialogRef.value;
+  if (!trigger || !popover) return;
+  const margin = 12;
+  const gap = 4;
+  const height = Math.min(popover.scrollHeight, window.innerHeight - margin * 2);
+  const below = window.innerHeight - trigger.bottom - gap - margin;
+  const above = trigger.top - gap - margin;
+  const placeBelow = below >= Math.min(height, 180) || below >= above;
+  const available = Math.max(0, placeBelow ? below : above);
+  const width = Math.min(popover.offsetWidth, window.innerWidth - margin * 2);
+  const rtl = getComputedStyle(languagePairTriggerRef.value.parentElement).direction === "rtl";
+  const left = Math.max(margin, Math.min(
+    rtl ? trigger.left : trigger.right - width,
+    window.innerWidth - width - margin,
+  ));
+  languagePopoverStyle.value = {
+    position: "fixed",
+    left: `${left}px`,
+    top: `${placeBelow ? trigger.bottom + gap : trigger.top - gap - Math.min(height, available)}px`,
+    maxHeight: `${available}px`,
+    overflowY: "auto",
+    boxSizing: "border-box",
+  };
+};
+const toggleLanguagePopover = async () => {
+  if (languagePopoverOpen.value) {
+    await closeLanguagePopover();
+    return;
+  }
+  languagePopoverOpen.value = true;
+  draftSource.value = props.requestedSourceLanguage || "auto";
+  draftTarget.value = props.requestedTargetLanguage || props.targetLanguage || "en";
+  await nextTick();
+  if (!languagePopoverOpen.value || !languageDialogRef.value) return;
+  updateLanguagePopoverPosition();
+  window.addEventListener("resize", updateLanguagePopoverPosition);
+  window.addEventListener("scroll", updateLanguagePopoverPosition, true);
+  document.addEventListener("pointerdown", handleLanguagePopoverOutsideClick, true);
+  languageDialogRef.value?.querySelector("select")?.focus?.();
+};
+watch(() => [props.requestedSourceLanguage, props.requestedTargetLanguage, props.targetLanguage], ([source, requestedTarget, target]) => {
+  if (!languagePopoverOpen.value) {
+    draftSource.value = source || "auto";
+    draftTarget.value = requestedTarget || target || "en";
+  }
+});
+watch(() => [props.ownerContextKey, props.provider], () => {
+  languagePopoverOpen.value = false;
+  removeLanguagePopoverListeners();
+  draftSource.value = props.requestedSourceLanguage || "auto";
+  draftTarget.value = props.requestedTargetLanguage || props.targetLanguage || "en";
+});
+const submitLanguagePair = () => {
+  if (props.guardUnsupportedLanguagePair && !languagePairIsValid.value) return;
+  emit("language-pair-submit", { sourceLanguage: draftSource.value, targetLanguage: draftTarget.value });
+  void closeLanguagePopover();
+};
 let labelResizeObserver = null;
 
 const setTargetLabelElement = (element) => {
@@ -267,6 +451,7 @@ if (typeof ResizeObserver !== "undefined") {
 }
 
 onBeforeUnmount(() => {
+  removeLanguagePopoverListeners();
   labelResizeObserver?.disconnect();
   labelResizeObserver = null;
 });
@@ -302,5 +487,7 @@ const forwardTtsStateChanged = (...args) => emit("tts-state-changed", ...args);
 
 defineExpose({
   stopTTS,
+  isLanguagePopoverOpen: () => languagePopoverOpen.value,
+  closeLanguagePopover,
 });
 </script>

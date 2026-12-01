@@ -16,6 +16,7 @@ import { OFFSCREEN_IDLE_ALARM_NAME, offscreenRuntimeLeaseManager } from '@/share
 import { liveDubbingCoordinator } from '@/features/live-dubbing/background/LiveDubbingCoordinator.js';
 import { registerLiveDubbingTabLifecycle } from '@/features/live-dubbing/background/tabLifecycle.js';
 import * as browserCapabilities from '@/core/browserHandlers.js';
+import { registerDeepLLanguageDiscoveryPort } from './handlers/DeepLLanguageDiscoveryPort.js';
 
 // Import context menu click listener
 import "./listeners/onContextMenuClicked.js";
@@ -111,6 +112,8 @@ async function performUiCleanup(context, sender) {
 
 // Register onConnect at the very top level for maximum reliability in Service Workers
 const runtime = (typeof chrome !== 'undefined' && chrome.runtime) ? chrome.runtime : browser.runtime;
+
+registerDeepLLanguageDiscoveryPort(runtime);
 
 runtime.onConnect.addListener((port) => {
   try {

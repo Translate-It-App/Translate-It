@@ -62,7 +62,10 @@ vi.mock('@/composables/shared/useErrorHandler.js', () => ({
 
 vi.mock('@/composables/shared/useUnifiedI18n.js', () => ({
   useUnifiedI18n: () => ({
-    t: (key, fallback) => fallback || key
+    t: (key, fallback) => ({
+      source_language_label: 'Source Language',
+      target_language_label: 'Target Language'
+    }[key] || fallback || key)
   })
 }))
 
@@ -79,14 +82,20 @@ vi.mock('@/shared/logging/logger.js', () => ({
   })
 }))
 
-vi.mock('@/shared/config/languageConstants.js', () => ({
-  PROVIDER_SUPPORTED_LANGUAGES: {},
-  PROVIDER_LANGUAGE_PAIRS: {},
-  getProviderLanguageCode: (code) => code
-}))
+vi.mock('@/shared/config/languageConstants.js', async (importOriginal) => {
+  const original = await importOriginal()
+  return {
+    ...original,
+    PROVIDER_SUPPORTED_LANGUAGES: {
+      ...original.PROVIDER_SUPPORTED_LANGUAGES,
+      google: ['en', 'fa', 'fr'],
+    },
+    PROVIDER_LANGUAGE_PAIRS: { restricted: { en: ['fa'], fa: ['en'] } },
+  }
+})
 
 vi.mock('@/features/translation/providers/ProviderManifest.js', () => ({
-  findProviderById: () => null
+  findProviderById: (id) => id === 'google' || id === 'googlev2' ? { features: ['autoDetect'] } : null
 }))
 
 vi.mock('@/features/settings/stores/settings.js', () => ({
@@ -144,6 +153,220 @@ describe('LanguageSelector', () => {
   it('hides stars by default', () => {
     const wrapper = mountSelector()
     expect(wrapper.findAll('.ti-default-action-button')).toHaveLength(0)
+  })
+
+  it('preserves and marks retained DeepL values unsupported until a fresh catalog is available', () => {
+    const wrapper = mountSelector({
+      provider: 'deepl',
+      sourceLanguage: 'auto',
+      targetLanguage: 'en-GB',
+      validateSelectedPair: true,
+    })
+    expect(wrapper.find('.ti-language-control-group--source option[value="auto"]').text()).toContain('Unsupported')
+    expect(wrapper.find('.ti-language-control-group--target option[value="en-GB"]').text()).toContain('Unverified')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+  })
+
+  it('validates DeepL variants against fresh directional catalog capabilities', async () => {
+    const wrapper = mountSelector({
+      provider: 'deepl',
+      sourceLanguage: 'en-GB',
+      targetLanguage: 'fr',
+      validateSelectedPair: true,
+    })
+    setDeepLCatalog([
+      { lang: 'en-GB', name: 'English (British)', usable_as_source: true, usable_as_target: true, status: 'stable' },
+      { lang: 'fr', name: 'French', usable_as_source: false, usable_as_target: true, status: 'stable' },
+    ])
+    await flushWatchers()
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+
+    await wrapper.setProps({ sourceLanguage: 'fr' })
+    expect(wrapper.find('.ti-language-control-group--source option[value="fr"]').text()).toContain('Unsupported')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+  })
+
+  it('retains and marks unsupported provider variants, then validates a user replacement', async () => {
+    const wrapper = mountSelector({
+      provider: '',
+      sourceLanguage: 'en-GB',
+      targetLanguage: 'fa',
+      validateSelectedPair: true,
+    })
+    await wrapper.setProps({ provider: 'google' })
+    expect(wrapper.find('.ti-language-control-group--source option[value="en-GB"]').text()).toContain('Unsupported')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    await wrapper.setProps({ sourceLanguage: 'en' })
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+  })
+
+  it('validates Bing Norwegian aliases without rewriting the retained selection', () => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'no', name: 'Norwegian' }]
+    const wrapper = mountSelector({
+      provider: 'bing',
+      sourceLanguage: 'nb',
+      targetLanguage: 'nb',
+      validateSelectedPair: true,
+    })
+
+    expect(wrapper.find('.ti-language-control-group--source option[value="nb"]').text()).not.toContain('Unsupported')
+    expect(wrapper.find('.ti-language-control-group--target option[value="nb"]').exists()).toBe(true)
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+    expect(wrapper.emitted('update:sourceLanguage')).toBeUndefined()
+    wrapper.unmount()
+
+    mockLanguages.value = [...originalLanguages, { code: 'nb', name: 'Norwegian Bokmål' }]
+    const reverseAlias = mountSelector({
+      provider: 'bing',
+      sourceLanguage: 'no',
+      targetLanguage: 'nb',
+      validateSelectedPair: true,
+    })
+    expect(reverseAlias.find('.ti-language-control-group--source option[value="no"]').text()).not.toContain('Unsupported')
+    expect(reverseAlias.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+    expect(reverseAlias.emitted('update:sourceLanguage')).toBeUndefined()
+    reverseAlias.unmount()
+    mockLanguages.value = originalLanguages
+  })
+
+  it('accepts another real mapped alias but rejects lossy fallbacks and unsupported variants', () => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'he', name: 'Hebrew' }, { code: 'zh', name: 'Chinese' }]
+    const hebrew = mountSelector({
+      provider: 'bing',
+      sourceLanguage: 'iw',
+      targetLanguage: 'he',
+      validateSelectedPair: true,
+    })
+    expect(hebrew.find('.ti-language-control-group--source option[value="iw"]').text()).not.toContain('Unsupported')
+    expect(hebrew.emitted('update:sourceLanguage')).toBeUndefined()
+
+    const lingvaFallback = mountSelector({
+      provider: 'lingva',
+      sourceLanguage: 'yue',
+      targetLanguage: 'zh',
+      validateSelectedPair: true,
+    })
+    expect(lingvaFallback.find('.ti-language-control-group--source option[value="yue"]').text()).toContain('Unsupported')
+    expect(lingvaFallback.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    mockLanguages.value = originalLanguages
+  })
+
+  it('does not treat a distinct unsupported language variant as a supported alias', () => {
+    const wrapper = mountSelector({
+      provider: 'google',
+      sourceLanguage: 'en-GB',
+      targetLanguage: 'fa',
+      validateSelectedPair: true,
+    })
+
+    expect(wrapper.find('.ti-language-control-group--source option[value="en-GB"]').text()).toContain('Unsupported')
+    expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+  })
+
+  it.each(['bing', 'edge'])('offers and validates Serbian and Tagalog with %s without rewriting them', async (provider) => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'sr', name: 'Serbian' }, { code: 'tl', name: 'Tagalog' }]
+    const wrapper = mountSelector({ provider, validateSelectedPair: true })
+    try {
+      expect(wrapper.get('.ti-language-control-group--source option[value="sr"]').text()).toBe('Serbian')
+      expect(wrapper.get('.ti-language-control-group--target option[value="tl"]').text()).toBe('Tagalog')
+      await wrapper.setProps({ sourceLanguage: 'sr', targetLanguage: 'tl' })
+      expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+      expect(wrapper.emitted('update:sourceLanguage')).toBeUndefined()
+      expect(wrapper.emitted('update:targetLanguage')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+      mockLanguages.value = originalLanguages
+    }
+  })
+
+  it('does not offer a lossy fallback but retains it as unsupported when selected', async () => {
+    const originalLanguages = mockLanguages.value
+    mockLanguages.value = [...originalLanguages, { code: 'ps', name: 'Pashto' }]
+    const wrapper = mountSelector({ provider: 'yandex', validateSelectedPair: true })
+    try {
+      const option = '.ti-language-control-group--source option[value="ps"]'
+      expect(wrapper.find(option).exists()).toBe(false)
+      await wrapper.setProps({ sourceLanguage: 'ps' })
+      expect(wrapper.get(option).text()).toContain('Unsupported')
+      expect(wrapper.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    } finally {
+      wrapper.unmount()
+      mockLanguages.value = originalLanguages
+    }
+  })
+
+  it('enforces restricted directions and provider Auto-Detect capability', async () => {
+    const restricted = mountSelector({
+      provider: 'restricted',
+      sourceLanguage: 'en',
+      targetLanguage: 'fr',
+      validateSelectedPair: true,
+    })
+    expect(restricted.find('.ti-language-control-group--target option[value="fr"]').text()).toContain('Unsupported')
+    expect(restricted.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+    await restricted.setProps({ targetLanguage: 'fa' })
+    expect(restricted.emitted('pair-validity-change').at(-1)).toEqual([{ valid: true, reason: '' }])
+
+    const noAuto = mountSelector({
+      provider: 'unknown',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      validateSelectedPair: true,
+    })
+    expect(noAuto.find('.ti-language-control-group--source option[value="auto"]').text()).toContain('Unsupported')
+    expect(noAuto.emitted('pair-validity-change').at(-1)).toEqual([{ valid: false, reason: 'unsupported' }])
+  })
+
+  it('shows localized source and target labels only when explicitly requested', () => {
+    const wrapper = mountSelector({ showLabels: true })
+    const labels = wrapper.findAll('.ti-language-control-label')
+    expect(labels.map(label => label.text())).toEqual(['Source Language', 'Target Language'])
+    labels.forEach(label => {
+      expect(wrapper.get(`#${label.attributes('for')}`).exists()).toBe(true)
+    })
+  })
+
+  it('keeps floating-window selectors accessibly named without visible labels', () => {
+    const wrapper = mountSelector({ floatingWindow: true, showLabels: false })
+    expect(wrapper.classes()).toContain('ti-floating-window-mode')
+    expect(wrapper.classes()).not.toContain('ti-compact-mode')
+    expect(wrapper.findAll('.ti-language-control-label')).toHaveLength(0)
+    expect(wrapper.get('select.ti-language-select[aria-label="Source Language"]').exists()).toBe(true)
+    expect(wrapper.get('select.ti-language-select[aria-label="Target Language"]').exists()).toBe(true)
+    expect(wrapper.find('.ti-floating-language-direction').exists()).toBe(false)
+    expect(wrapper.find('.ti-swap-button').exists()).toBe(true)
+    expect(wrapper.findAll(
+      '.ti-language-control-group--source, .ti-swap-button, .ti-language-control-group--target',
+    ).map(control => control.element)).toEqual([
+      wrapper.get('.ti-language-control-group--source').element,
+      wrapper.get('.ti-swap-button').element,
+      wrapper.get('.ti-language-control-group--target').element,
+    ])
+
+    const regular = mountSelector({ compact: true })
+    expect(regular.find('.ti-swap-button').exists()).toBe(true)
+  })
+
+  it('keeps floating-window swap keyboard-operable and updates only the draft pair', async () => {
+    const wrapper = mountSelector({
+      floatingWindow: true,
+      sourceLanguage: 'en',
+      targetLanguage: 'fa',
+      swapTitle: 'Localized swap'
+    })
+    const swap = wrapper.get('.ti-swap-button')
+    expect(swap.element.tagName).toBe('BUTTON')
+    expect(swap.attributes('type')).toBe('button')
+    expect(swap.attributes('title')).toBe('Localized swap')
+    expect(swap.attributes('tabindex')).toBeUndefined()
+    await swap.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:sourceLanguage')).toEqual([['fa']])
+    expect(wrapper.emitted('update:targetLanguage')).toEqual([['en']])
+    expect(wrapper.emitted('swap-languages')).toHaveLength(1)
   })
 
   it('shows stars when enabled', () => {

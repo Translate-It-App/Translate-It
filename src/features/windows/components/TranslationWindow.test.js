@@ -240,6 +240,14 @@ vi.mock('@/components/shared/TTSButton.vue', () => ({
   },
 }));
 
+vi.mock('@/components/shared/LanguageSelector.vue', () => ({
+  default: {
+    name: 'LanguageSelector',
+    props: ['sourceLanguage', 'targetLanguage'],
+    template: '<div data-testid="language-selector-draft" :data-source-language="sourceLanguage" :data-target-language="targetLanguage" />',
+  },
+}));
+
 describe('TranslationWindow.vue', () => {
   const baseProps = {
     id: 'window-1',
@@ -289,6 +297,50 @@ describe('TranslationWindow.vue', () => {
     expect(display.exists()).toBe(true);
     expect(display.props('mode')).toBe('compact');
     expect(display.props('lastTranslation')).toBeNull();
+  });
+
+  it('keeps language selection available for dictionary presentation unless provider auto-detects', async () => {
+    const vueWarning = vi.spyOn(console, 'warn');
+    const wrapper = mount(TranslationWindow, {
+      props: {
+        ...baseProps,
+        provider: 'googlev2',
+        initialTranslatedText: '**Dictionary formatting**',
+        translationMode: null,
+      },
+    });
+    const toolbar = wrapper.findComponent({ name: 'TranslationWindowToolbar' });
+    expect(toolbar.props('isDictionary')).toBe(true);
+    expect(toolbar.props('languageSelectionEnabled')).toBe(true);
+    expect(vueWarning.mock.calls.flat().join(' ')).not.toContain(
+      'Invalid prop: type check failed for prop "languageSelectionEnabled"',
+    );
+    expect(wrapper.find('[data-testid="translation-window-language-pair"]').exists()).toBe(true);
+
+    await wrapper.setProps({ provider: 'vajehyab' });
+    expect(toolbar.props('isDictionary')).toBe(true);
+    expect(toolbar.props('languageSelectionEnabled')).toBe(true);
+    expect(wrapper.find('[data-testid="translation-window-language-pair"]').exists()).toBe(false);
+    wrapper.unmount();
+    vueWarning.mockRestore();
+  });
+
+  it('passes and drafts the requested target when the effective target differs', async () => {
+    const wrapper = mount(TranslationWindow, {
+      props: {
+        ...baseProps,
+        targetLanguage: 'en',
+        requestedTargetLanguage: 'fa',
+      },
+    });
+
+    expect(wrapper.findComponent({ name: 'TranslationWindowToolbar' }).props()).toMatchObject({
+      targetLanguage: 'en',
+      requestedTargetLanguage: 'fa',
+    });
+    await wrapper.get('[data-testid="translation-window-language-pair"]').trigger('click');
+    expect(wrapper.get('[data-testid="language-selector-draft"]').attributes('data-target-language')).toBe('fa');
+    wrapper.unmount();
   });
 
   it('does not issue an ID-less TTS stop during window cleanup', async () => {
@@ -342,11 +394,43 @@ describe('TranslationWindow.vue', () => {
     expect(wrapper.find('.ti-action-btn[title="window_pin"]').exists()).toBe(true);
     expect(wrapper.find('.ti-action-btn[title="window_copy_translation"]').exists()).toBe(true);
     expect(wrapper.find('.ti-action-btn[title="window_show_original"]').exists()).toBe(true);
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('English');
+    expect(wrapper.find('.ti-window-language-pair').exists()).toBe(true);
     expect(wrapper.find('.ti-action-btn[title="window_close"]').exists()).toBe(true);
     expect(wrapper.findAll('.ti-window-source-input')).toHaveLength(1);
     expect(wrapper.find('.ti-window-source-input').element.value).toBe('expressions');
     expect(wrapper.find('.ti-window-source-input').isVisible()).toBe(false);
+  });
+
+  it('submits an explicitly selected language pair from the compact toolbar popover', async () => {
+    const wrapper = mount(TranslationWindow, { props: { ...baseProps, requestedSourceLanguage: 'en' } });
+    await wrapper.find('.ti-window-language-pair').trigger('click');
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    wrapper.findComponent({ name: 'LanguageSelector' }).vm.$emit('pair-validity-change', true);
+    await nextTick();
+    await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
+    expect(pageEventBus.emit).toHaveBeenCalledWith('translation-window-language-pair', {
+      id: baseProps.id, text: 'expressions', sourceLanguage: 'en', targetLanguage: 'fa',
+    });
+  });
+
+  it('submits the edited draft without requiring Enter and rejects a blank draft', async () => {
+    const wrapper = mount(TranslationWindow, { props: { ...baseProps, requestedSourceLanguage: 'en' } });
+    await wrapper.find('.ti-window-source-input').setValue('edited without Enter');
+    await wrapper.find('.ti-window-language-pair').trigger('click');
+    wrapper.findComponent({ name: 'LanguageSelector' }).vm.$emit('pair-validity-change', true);
+    await nextTick();
+    await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
+    expect(pageEventBus.emit).toHaveBeenCalledWith('translation-window-language-pair', {
+      id: baseProps.id, text: 'edited without Enter', sourceLanguage: 'en', targetLanguage: 'fa',
+    });
+
+    pageEventBus.emit.mockClear();
+    await wrapper.find('.ti-window-source-input').setValue(' \n ');
+    await wrapper.find('.ti-window-language-pair').trigger('click');
+    wrapper.findComponent({ name: 'LanguageSelector' }).vm.$emit('pair-validity-change', true);
+    await nextTick();
+    await wrapper.find('[data-testid="translation-window-language-translate"]').trigger('click');
+    expect(pageEventBus.emit).not.toHaveBeenCalledWith('translation-window-language-pair', expect.anything());
   });
 
   it('canonicalizes known source variants and uses Auto-Detect for unsupported codes', async () => {
@@ -354,15 +438,15 @@ describe('TranslationWindow.vue', () => {
       props: { ...baseProps, sourceLanguage: 'auto', detectedSourceLanguage: 'zh' },
     });
 
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Chinese (Simplified)');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('ZH');
     await wrapper.setProps({ detectedSourceLanguage: 'nb' });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Norwegian');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('NO');
     await wrapper.setProps({ detectedSourceLanguage: 'not-a-language' });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Auto-Detect');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
     await wrapper.setProps({ detectedSourceLanguage: 'constructor' });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Auto-Detect');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
     await wrapper.setProps({ detectedSourceLanguage: {} });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('Auto-Detect');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
   });
 
   it('keeps AUTO display priority when effective source is concrete', () => {
@@ -374,7 +458,7 @@ describe('TranslationWindow.vue', () => {
         detectedSourceLanguage: 'fr',
       },
     });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('French');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('FR');
   });
 
   it('falls back from invalid detected metadata to the known effective source', async () => {
@@ -386,10 +470,10 @@ describe('TranslationWindow.vue', () => {
         detectedSourceLanguage: 'unsupported',
       },
     });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('English');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('EN');
 
     await wrapper.setProps({ detectedSourceLanguage: 'fr' });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('French');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('FR');
   });
 
   it('displays an explicitly selected provider-specific source variant', async () => {
@@ -399,7 +483,7 @@ describe('TranslationWindow.vue', () => {
         detectedSourceLanguage: 'unsupported',
       },
     });
-    expect(wrapper.find('.ti-detected-language-label').text()).toBe('English');
+    expect(wrapper.find('.ti-window-language-pair').text()).toContain('EN');
   });
 
   it('restores the original section from settings, persists toggles, and preserves an initialization-time choice', async () => {

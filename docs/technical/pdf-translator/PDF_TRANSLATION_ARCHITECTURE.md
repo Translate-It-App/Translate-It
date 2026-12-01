@@ -1098,9 +1098,11 @@ Since WindowsManager cannot run in the PDF viewer, `PdfWindowsHost` provides the
 1. `usePdfWindowsHost` **subscribes** to `GLOBAL_SELECTION_CHANGE` and `GLOBAL_SELECTION_CLEAR` on `pageEventBus`.
 2. `PdfWindowsHost` **renders** a floating `PdfTranslationIcon` at the selection position when text is selected.
 3. On user click, `usePdfWindowsHost` **sends** a translation request via `UnifiedMessaging.sendRegularMessage()` with `TranslationMode.Selection`.
-4. `PdfWindowsHost` **displays** the translated result in a draggable, resizable, dockable window with full toolbar (provider selector, pin, copy, TTS, original toggle).
+4. `PdfWindowsHost` **displays** the translated result in a draggable, resizable, dockable window with a shared toolbar (provider selector, selection-local language pair, pin, copy, TTS, original toggle). Retry appears in `TranslationDisplay` only for retryable errors.
 
-`PdfWindowsHost` is a self-contained, PDF-specific implementation. It does not share components or state with WindowsManager, but reuses shared UI components (`TranslationWindowToolbar`, `TranslationWindowFooter`, `TranslationDisplay`).
+`PdfWindowsHost` is a self-contained, PDF-specific implementation. It does not share components or state with WindowsManager, but reuses shared UI components (`TranslationWindowToolbar`, `TranslationDisplay`). Retry is rendered by `TranslationDisplay` only for retryable errors; successful results and non-retryable errors have no Retry action.
+
+The floating window's language-pair popover submits requested source and target together for the current selection only. It does not change the PDF page-translation languages or global preferences. New selections reset the override to the existing PDF defaults; Retry and provider changes retain the current selection's requested pair. Equivalent provider aliases validate without rewriting the request. Unsupported choices remain visible and marked unsupported; a stale or unavailable identity-bound DeepL catalog is marked unverified instead. Both states block submission. Requested, detected, and effective languages remain distinct, and explicit window targets are respected without changing ordinary Bilingual Translation behavior. The PDF host continues to own cancellation, stale-result protection, docking, and dismissal independently of WindowsManager.
 
 ### Shared Event Contract
 

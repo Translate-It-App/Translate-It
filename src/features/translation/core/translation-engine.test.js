@@ -145,6 +145,22 @@ describe('TranslationEngine', () => {
       expect(provider.translate).toHaveBeenCalled();
     });
 
+    it('passes window-only explicit-target intent through standard provider execution', async () => {
+      const provider = await engine.getProvider('google');
+      await engine.executeTranslation({
+        text: 'A short phrase',
+        provider: 'google',
+        sourceLanguage: 'auto',
+        targetLanguage: 'fa',
+        mode: 'selection',
+        options: { explicitWindowTarget: true },
+      }, {});
+
+      expect(provider.translate).toHaveBeenCalledWith(
+        'A short phrase', 'auto', 'fa', expect.objectContaining({ explicitWindowTarget: true }),
+      );
+    });
+
     it.each([null, undefined, [], {}])('does not reclassify %j as TEXT_EMPTY', async (text) => {
       const response = await engine.handleMessage({
         action: MessageActions.TRANSLATE,

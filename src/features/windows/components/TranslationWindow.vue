@@ -54,6 +54,13 @@
         :tts-idle-tooltip="t('window_tts_speak_translation')"
         :tts-playing-tooltip="t('window_tts_stop')"
         :detected-language-label="detectedLanguageName"
+        :language-selection-enabled="Boolean(props.provider)"
+        guard-unsupported-language-pair
+        :source-language="effectiveSourceLanguage"
+        :requested-source-language="props.requestedSourceLanguage"
+        :target-language="props.targetLanguage"
+        :requested-target-language="props.requestedTargetLanguage"
+        :owner-context-key="`${props.id}:${props.selectedText}:${props.historyIndex}`"
         :pin-title="isPinned ? t('window_unpin') : t('window_pin')"
         :copy-title="t('window_copy_translation')"
         :original-title="getOriginalButtonTitle"
@@ -62,6 +69,7 @@
         :provider-selector-allow-set-default="true"
         :provider-selector-only-configured="true"
         @provider-change="handleProviderChange"
+        @language-pair-submit="handleLanguagePairSubmit"
         @toggle-pin="togglePin"
         @copy="handleCopy"
         @toggle-original="toggleShowOriginal"
@@ -233,6 +241,7 @@ const props = defineProps({
   needsSettings: { type: Boolean, default: false },
   initialSize: { type: String, default: 'normal' }, 
   targetLanguage: { type: String, default: 'auto' }, 
+  requestedTargetLanguage: { type: String, default: '' },
   sourceLanguage: { type: String, default: 'auto' },
   requestedSourceLanguage: { type: String, default: 'auto' },
   historyIndex: { type: Number, default: -1 },
@@ -442,6 +451,19 @@ const detectedLanguageName = computed(() => {
   const name = getLanguageNameFromCode(displayCode);
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : t('auto_detect', 'Auto-Detect');
 });
+const effectiveSourceLanguage = computed(() => {
+  const candidates = props.requestedSourceLanguage && props.requestedSourceLanguage !== 'auto'
+    ? [props.requestedSourceLanguage]
+    : [props.detectedSourceLanguage, props.sourceLanguage];
+  for (const code of candidates) {
+    if (typeof code !== 'string' || !code || code === 'auto') continue;
+    const canonical = getCanonicalCode(code.toLowerCase().trim());
+    const base = Object.prototype.hasOwnProperty.call(LANGUAGE_CODE_TO_NAME_MAP, canonical)
+      ? canonical : canonical.split(/[-_]/)[0];
+    if (Object.prototype.hasOwnProperty.call(LANGUAGE_CODE_TO_NAME_MAP, base)) return base;
+  }
+  return 'auto';
+});
 
 // Watch for prop changes to sync internal state
 watch(() => [props.selectedText, props.historyIndex], ([newText]) => {
@@ -476,6 +498,10 @@ const handleOpenSettings = () => {
 
 const handleProviderChange = (newProvider) => {
   pageEventBus.emit('translation-window-change-provider', { id: props.id, provider: newProvider });
+};
+const handleLanguagePairSubmit = (pair) => {
+  if (!sourceDraft.value.trim()) return;
+  pageEventBus.emit('translation-window-language-pair', { id: props.id, text: sourceDraft.value, ...pair });
 };
 
 const showOriginal = ref(false);

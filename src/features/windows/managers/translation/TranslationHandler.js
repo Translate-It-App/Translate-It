@@ -85,8 +85,8 @@ export class TranslationHandler {
       // Prepare payload
       const payload = {
         text: selectedText,
-        from: AUTO_DETECT_VALUE,
-        to: settings.TARGET_LANGUAGE || 'fa',
+        from: translationOptions.sourceLanguage ?? AUTO_DETECT_VALUE,
+        to: translationOptions.targetLanguage ?? settings.TARGET_LANGUAGE ?? 'fa',
         provider: finalProvider,
         isExplicitProvider: isExplicitProvider,
         messageId: messageId,
@@ -102,7 +102,12 @@ export class TranslationHandler {
       const windowId = options.windowId;
       const isRequestCurrent = () => !isCurrent || isCurrent();
       let requestFinished = false;
-      const requestInfo = { cancelled: false, settled: false };
+      const requestInfo = {
+        cancelled: false,
+        settled: false,
+        requestedSourceLanguage: payload.from,
+        requestedTargetLanguage: payload.to
+      };
 
       // Register for streaming and result updates via Unified System
       const resultPromise = new Promise((resolve, reject) => {
@@ -156,6 +161,7 @@ export class TranslationHandler {
               translatedText: finalText,
               sourceLanguage: data.sourceLanguage || data.detectedSourceLanguage,
               requestedSourceLanguage: payload.from,
+              requestedTargetLanguage: payload.to,
               providerDetectedSourceLanguage: data.providerDetectedSourceLanguage,
               targetLanguage: data.targetLanguage,
               provider: data.provider,
@@ -169,7 +175,11 @@ export class TranslationHandler {
             // If we have translatedText, we can resolve even if marked as streaming (fallback for coordinator results)
             if (data.success && (data.translatedText || !data.streaming)) {
               requestFinished = true;
-              resolve(data);
+              resolve({
+                ...data,
+                requestedSourceLanguage: payload.from,
+                requestedTargetLanguage: payload.to
+              });
             } else if (!data.success) {
               requestFinished = true;
               const errorSource = isStructuredTranslationError(data?.errorDetails)
@@ -223,7 +233,7 @@ export class TranslationHandler {
             targetLanguage: payload.to,
             mode: payload.mode,
             contextMetadata: payload.contextMetadata,
-            options: payload.options
+            options: { ...payload.options, explicitWindowTarget: translationOptions.explicitWindowTarget === true },
           }
         });
 
@@ -238,6 +248,8 @@ export class TranslationHandler {
           const settledResult = await resultPromise;
           return {
             ...settledResult,
+            requestedSourceLanguage: payload.from,
+            requestedTargetLanguage: payload.to,
             provider: settledResult.provider || payload.provider,
             mode: settledResult.mode || payload.mode,
           };
@@ -252,6 +264,7 @@ export class TranslationHandler {
             translatedText: response.translatedText,
             sourceLanguage: response.sourceLanguage || response.detectedSourceLanguage || payload.from,
             requestedSourceLanguage: payload.from,
+            requestedTargetLanguage: payload.to,
             providerDetectedSourceLanguage: response.providerDetectedSourceLanguage,
             targetLanguage: response.targetLanguage || payload.to,
             provider: response.provider || payload.provider,
@@ -266,6 +279,8 @@ export class TranslationHandler {
         
         return {
           ...finalResult,
+          requestedSourceLanguage: payload.from,
+          requestedTargetLanguage: payload.to,
           provider: finalResult.provider || payload.provider,
           mode: finalResult.mode || payload.mode
         };
@@ -335,6 +350,8 @@ export class TranslationHandler {
       request.resolve({
         translatedText: message.data.translatedText,
         sourceLanguage: message.data.sourceLanguage || message.data.detectedSourceLanguage,
+        requestedSourceLanguage: request.requestedSourceLanguage,
+        requestedTargetLanguage: request.requestedTargetLanguage,
         providerDetectedSourceLanguage: message.data.providerDetectedSourceLanguage,
         targetLanguage: message.data.targetLanguage,
         provider: message.data.provider,

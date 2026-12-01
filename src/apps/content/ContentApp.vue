@@ -40,6 +40,7 @@
         :needs-settings="window.needsSettings"
         :initial-size="window.initialSize"
         :target-language="window.targetLanguage || 'auto'"
+        :requested-target-language="window.requestedTargetLanguage || window.targetLanguage || 'auto'"
         :source-language="window.sourceLanguage || 'auto'"
         :requested-source-language="window.requestedSourceLanguage || 'auto'"
         :detected-source-language="window.detectedSourceLanguage"

@@ -138,6 +138,12 @@ describe('TranslationHandler', () => {
 
     expect(result.translatedText).toBe('سلام');
     expect(result.providerDetectedSourceLanguage).toBe('fr');
+    expect(result).toMatchObject({
+      requestedSourceLanguage: 'auto',
+      requestedTargetLanguage: 'fa',
+      sourceLanguage: 'en',
+      targetLanguage: 'fa'
+    });
     expect(sendUnifiedTranslation).toHaveBeenCalled();
   });
 
@@ -187,6 +193,12 @@ describe('TranslationHandler', () => {
 
     expect(result.translatedText).toBe('سلام');
     expect(result.providerDetectedSourceLanguage).toBe('fr');
+    expect(result).toMatchObject({
+      requestedSourceLanguage: 'auto',
+      requestedTargetLanguage: 'fa',
+      sourceLanguage: 'en',
+      targetLanguage: 'fa'
+    });
     expect(state.clearInitialLoadingWindow).toHaveBeenCalledWith('win-123');
     expect(pageEventBus.emit).toHaveBeenCalledWith(WINDOWS_MANAGER_EVENTS.UPDATE_WINDOW, expect.objectContaining({
       id: 'win-123',
@@ -246,6 +258,101 @@ describe('TranslationHandler', () => {
     await expect(pending).resolves.toMatchObject({ translatedText: '' });
     expect(handler.getActiveRequestCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('preserves the requested pair when a result update arrives before the direct response', async () => {
+    let callbacks;
+    let resolveSend;
+    registerTranslation.mockImplementation((id, registeredCallbacks) => { callbacks = registeredCallbacks; });
+    sendUnifiedTranslation.mockImplementation(() => new Promise((resolve) => { resolveSend = resolve; }));
+
+    const pending = handler.performTranslation('سلام', {
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      mode: 'bilingual'
+    });
+    callbacks.onTranslationResult({
+      success: true,
+      translatedText: 'hello',
+      sourceLanguage: 'fa',
+      detectedSourceLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fa',
+      targetLanguage: 'en',
+      streaming: false
+    });
+    resolveSend({
+      success: true,
+      translatedText: 'hello',
+      sourceLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fa',
+      targetLanguage: 'en',
+      streaming: false
+    });
+
+    await expect(pending).resolves.toMatchObject({
+      translatedText: 'hello',
+      requestedSourceLanguage: 'auto',
+      requestedTargetLanguage: 'fa',
+      sourceLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fa',
+      targetLanguage: 'en'
+    });
+    expect(handler.getActiveRequestCount()).toBe(0);
+  });
+
+  it('preserves the requested pair on registered result callback completion', async () => {
+    let callbacks;
+    registerTranslation.mockImplementation((id, registeredCallbacks) => { callbacks = registeredCallbacks; });
+    sendUnifiedTranslation.mockResolvedValue({ success: true, streaming: true });
+
+    const pending = handler.performTranslation('سلام', {
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      mode: 'bilingual'
+    });
+    callbacks.onTranslationResult({
+      success: true,
+      translatedText: 'hello',
+      sourceLanguage: 'fa',
+      targetLanguage: 'en',
+      streaming: false
+    });
+
+    await expect(pending).resolves.toMatchObject({
+      requestedSourceLanguage: 'auto',
+      requestedTargetLanguage: 'fa',
+      sourceLanguage: 'fa',
+      targetLanguage: 'en'
+    });
+  });
+
+  it('preserves the requested pair in handleTranslationResult fallback completion', async () => {
+    let resolveSend;
+    sendUnifiedTranslation.mockImplementation(() => new Promise((resolve) => { resolveSend = resolve; }));
+
+    const pending = handler.performTranslation('سلام', {
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      mode: 'bilingual'
+    });
+    handler.handleTranslationResult({
+      messageId: 'mock-msg-id',
+      data: {
+        translatedText: 'hello',
+        sourceLanguage: 'fa',
+        providerDetectedSourceLanguage: 'fa',
+        targetLanguage: 'en'
+      }
+    });
+    resolveSend({ success: true, streaming: true });
+
+    await expect(pending).resolves.toMatchObject({
+      requestedSourceLanguage: 'auto',
+      requestedTargetLanguage: 'fa',
+      sourceLanguage: 'fa',
+      providerDetectedSourceLanguage: 'fa',
+      targetLanguage: 'en'
+    });
   });
 
   it('should handle translation error message', async () => {

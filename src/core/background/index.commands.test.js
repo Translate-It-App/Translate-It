@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import browser from 'webextension-polyfill';
 
 const mocks = vi.hoisted(() => ({
   commandListener: null,
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   errorHandler: { handle: vi.fn() },
   isChrome: vi.fn(() => false),
   reconcile: vi.fn().mockResolvedValue(),
+  registerDeepLLanguageDiscoveryPort: vi.fn(),
 }));
 
 vi.mock('webextension-polyfill', () => ({
@@ -46,6 +48,9 @@ vi.mock('@/shared/runtime/OffscreenRuntimeLeaseManager.js', () => ({ OFFSCREEN_I
 vi.mock('@/features/live-dubbing/background/LiveDubbingCoordinator.js', () => ({ liveDubbingCoordinator: { reconcile: mocks.reconcile } }));
 vi.mock('@/features/live-dubbing/background/tabLifecycle.js', () => ({ registerLiveDubbingTabLifecycle: vi.fn() }));
 vi.mock('@/core/browserHandlers.js', () => ({ isChrome: mocks.isChrome }));
+vi.mock('./handlers/DeepLLanguageDiscoveryPort.js', () => ({
+  registerDeepLLanguageDiscoveryPort: mocks.registerDeepLLanguageDiscoveryPort,
+}));
 vi.mock('@/core/memory/GlobalCleanup.js', () => ({ initializeGlobalCleanup: vi.fn() }));
 vi.mock('@/core/memory/MemoryMonitor.js', () => ({ startMemoryMonitoring: vi.fn() }));
 vi.mock('@/shared/logging/DebugModeBridge.js', () => ({ debugModeBridge: { initialize: vi.fn() } }));
@@ -75,6 +80,7 @@ describe('background command startup', () => {
     mocks.eventOrder.length = 0;
     mocks.isChrome.mockReturnValue(false);
     mocks.reconcile.mockReset().mockResolvedValue();
+    mocks.registerDeepLLanguageDiscoveryPort.mockReset();
     mocks.initialize.mockImplementation(() => {
       mocks.eventOrder.push('initialize');
       return Promise.resolve();
@@ -100,6 +106,8 @@ describe('background command startup', () => {
 
     await import('./index.js');
 
+    expect(mocks.registerDeepLLanguageDiscoveryPort).toHaveBeenCalledOnce();
+    expect(mocks.registerDeepLLanguageDiscoveryPort).toHaveBeenCalledWith(browser.runtime);
     expect(mocks.eventOrder.slice(0, 2)).toEqual(['command-listener', 'initialize']);
     expect(mocks.commandListener).toBeTypeOf('function');
     const tab = { id: 42, url: 'https://example.com/' };

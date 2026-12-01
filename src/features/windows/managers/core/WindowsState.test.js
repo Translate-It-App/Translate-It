@@ -147,14 +147,16 @@ describe('WindowsState', () => {
 
   it('restores provider, source, languages and mode when navigating history', () => {
     state.commitTranslation('source', {
-      translatedText: 'result', provider: 'chosen', sourceLanguage: 'auto', providerDetectedSourceLanguage: 'de', targetLanguage: 'it', mode: 'selection',
+      translatedText: 'result', provider: 'chosen', requestedSourceLanguage: 'auto', requestedTargetLanguage: 'fa',
+      sourceLanguage: 'fa', providerDetectedSourceLanguage: 'fa', targetLanguage: 'en', mode: 'bilingual',
     });
     state.commitTranslation('later', { translatedText: 'later result', provider: 'other' });
     state.setProvider('another');
     const restored = state.navigateHistory('previous');
     expect(restored).toMatchObject({
       sourceText: 'source', translatedText: 'result', provider: 'chosen',
-      sourceLanguage: 'auto', detectedSourceLanguage: 'de', providerDetectedSourceLanguage: 'de', targetLanguage: 'it', mode: 'selection',
+      requestedSourceLanguage: 'auto', requestedTargetLanguage: 'fa',
+      sourceLanguage: 'fa', detectedSourceLanguage: 'fa', providerDetectedSourceLanguage: 'fa', targetLanguage: 'en', mode: 'bilingual',
     });
     expect(state.originalText).toBe('source');
     expect(state.provider).toBe('chosen');

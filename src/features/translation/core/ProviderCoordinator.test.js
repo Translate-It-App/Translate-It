@@ -65,6 +65,8 @@ describe('ProviderCoordinator', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+    LanguageSwappingService.applyLanguageSwapping.mockImplementation((text, src, tgt) => Promise.resolve([src, tgt]));
     
     // Default mock behavior for ErrorMatcher
     matchErrorToType.mockReturnValue('API_ERROR');
@@ -116,6 +118,27 @@ describe('ProviderCoordinator', () => {
       expect(results.every(({ sourceLanguage, targetLanguage }) => sourceLanguage === 'en' && targetLanguage === 'fa')).toBe(true);
       expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
       expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
+    });
+
+    it('honors a window-selected target without changing ordinary Bilingual swapping', async () => {
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+      LanguageSwappingService.applyLanguageSwapping.mockResolvedValue(['fr', 'en']);
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      LanguageDetectionService.detectDetailed.mockResolvedValue({
+        language: 'fr', confidence: 'high', provenance: 'statistical', reliable: true,
+      });
+
+      const selected = await providerCoordinator.execute(
+        mockProvider, 'Bonjour', AUTO_DETECT_VALUE, 'fa', { explicitWindowTarget: true },
+      );
+      expect(selected.targetLanguage).toBe('fa');
+      expect(selected.sourceLanguage).toBe('fr');
+      expect(LanguageDetectionService.detectDetailed).toHaveBeenCalled();
+      expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
+
+      const ordinary = await providerCoordinator.execute(mockProvider, 'Bonjour', AUTO_DETECT_VALUE, 'fa');
+      expect(LanguageSwappingService.applyLanguageSwapping).toHaveBeenCalled();
+      expect(ordinary.targetLanguage).toBe('en');
     });
 
     it('should keep explicit sources authoritative without bilingual swapping', async () => {
