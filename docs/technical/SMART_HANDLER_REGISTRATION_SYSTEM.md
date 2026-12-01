@@ -146,10 +146,13 @@ This startup schedule is separate from interaction-triggered activation. `Intera
 | `selectElement` | `TRANSLATE_WITH_SELECT_ELEMENT` | `EXCLUDED_SITES` | `contextmenu` / FAB Click |
 | `textSelection` | `TRANSLATE_ON_TEXT_SELECTION` | `EXCLUDED_SITES` | `mouseup` (Selection) |
 | `textFieldIcon` | `TRANSLATE_ON_TEXT_SELECTION` | `DEFAULT_EXCLUDED_TEXT_FIELDS_ICON` + `EXCLUDED_SITES` | `focusin` |
-| `shortcut` | `ENABLE_SHORTCUT_FOR_TEXT_FIELDS` | `EXCLUDED_SITES` | `keydown` (configured Text Field shortcut; default Ctrl+/) |
+| `shortcut` | Shared shortcut infrastructure (text-field shortcut remains independently gated) | `EXCLUDED_SITES` | `keydown` (Double Escape/revert; configured text-field shortcut only when enabled) |
 
 ### Special Case: Select Element Escape
-Select Element Escape support works even if user disabled field shortcuts.
+Shared shortcut infrastructure remains eligible even when text-field shortcuts
+are disabled; `FieldShortcutManager` alone owns whether the configured
+text-field shortcut can translate. Extension disablement and URL exclusions
+still block shortcut activation.
 1. Active selection owns and consumes single Esc through `SelectElementManager`.
 2. Outside selection, global cancellation and revert require non-consuming Double Esc; websites receive both events.
 3. Repeated or modifier Escape does not count.

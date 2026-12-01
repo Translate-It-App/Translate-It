@@ -51,8 +51,7 @@ export const FEATURE_CONFIG = {
   },
 
   shortcut: {
-    settings: ['ENABLE_SHORTCUT_FOR_TEXT_FIELDS'],
-    settingKey: 'ENABLE_SHORTCUT_FOR_TEXT_FIELDS'
+    alwaysEnabled: true
   },
 
   pageTranslation: {

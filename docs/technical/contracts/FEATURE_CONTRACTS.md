@@ -133,6 +133,7 @@ Modes: `Select_Element`.
 - **Raw fragments suppressed** at the adapter boundary (`isSplitFragment` / `isV3Fragment` → skip before any write).
 - **Duplicate logical identities applied once** via UID + `processedUnits` set.
 - **Esc / user cancellation**: during active selection, `SelectElementManager.handleKeyDown` owns and consumes single Esc to cancel the mode. Outside selection, global cancellation or revert requires two plain Esc presses within 400ms and never consumes either event. Repeated or modifier Escape does not count. Cancellation does **not** revert already-applied partial translations.
+- **Shortcut activation is independent of the Text Field shortcut setting.** Shared Escape/revert infrastructure remains subject to extension enablement and URL exclusions; `ENABLE_SHORTCUT_FOR_TEXT_FIELDS` only controls field translation through `FieldShortcutManager`.
 - **Revert** (`SelectElementManager.revertTranslations`) restores the **original text and direction metadata** (`restoreElementDirection`, removes `data-has-original`).
 - **Block-group reconstruction is atomic.** `BlockGroupReconstructor` validates first (segment markers, node connectivity/content), then commits all units synchronously. Atomicity is enforced through validation plus transactional rollback: validation occurs before mutation, mutation may then begin, and a mutation-phase failure triggers best-effort rollback of the affected transaction. Rollback failures are aggregated as secondary diagnostics and never replace the primary mutation failure.
 
