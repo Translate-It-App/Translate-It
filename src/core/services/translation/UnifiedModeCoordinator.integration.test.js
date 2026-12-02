@@ -1912,7 +1912,7 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
         ok: true,
         status: 200,
         headers: new Map([['content-type', 'application/json']]),
-        json: async () => [[[['translated:first', first]], null], null, 'en'],
+        json: async () => [[['translated:first', first]], null, 'en'],
         clone() { return this; },
       };
     });

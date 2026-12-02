@@ -646,6 +646,42 @@ describe('GoogleTranslateV2Provider delimiter classification', () => {
     expect(result).toEqual(['یک', 'دو', 'سه']);
   });
 
+  it('preserves consecutive delimiter boundaries around a blank source slot', async () => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) =>
+      opts.extractResponse([
+        [
+          ['ترجمه اول', 'A'],
+          ['\n[[---]]\n', '\n[[---]]\n'],
+          ['[[---]]\n', '[[---]]\n'],
+          ['ترجمه دوم', 'B']
+        ]
+      ])
+    );
+
+    const result = await provider._translateChunk(
+      ['A', '', 'B'], 'en', 'fa', 'page', null, 0, 3, 0, 1, {}
+    );
+
+    expect(result).toEqual(['ترجمه اول', '', 'ترجمه دوم']);
+  });
+
+  it('rejects translated text attributed only to invisible source characters', async () => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) =>
+      opts.extractResponse([[
+        ['meaningful translation', '\u200B'],
+        ['[[---]]', '[[---]]'],
+        ['ترجمه', 'A']
+      ]])
+    );
+
+    await expect(provider._translateChunk(
+      ['\u200B', 'A'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+    )).rejects.toMatchObject({
+      type: ErrorTypes.API_RESPONSE_INVALID,
+      message: 'Google V2 response has invalid multi-item boundaries',
+    });
+  });
+
   it('11. still rejects truly missing/omitted segments with API_RESPONSE_INVALID', async () => {
     vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) =>
       // Response contains translation for 'first' only, missing 'second'
@@ -738,7 +774,10 @@ describe('GoogleTranslateV2Provider collapsed response reconstruction', () => {
   it('rejects collapsed candidates that overlap an ordinary row or would otherwise be ignored', async () => {
     vi.spyOn(provider, '_executeApiCall').mockImplementation(async opts => opts.extractResponse([[
       ['الف', 'A'],
-      ['ب' + delimiter + 'ج', 'B' + delimiter + 'C'],
+      [delimiter, delimiter],
+      ['ب', 'B'],
+      [delimiter, delimiter],
+      ['ج', 'C'],
       ['extra' + delimiter + 'ignored', 'B' + delimiter + 'C'],
     ]]));
     await expect(translate(['A', 'B', 'C'])).rejects.toMatchObject({

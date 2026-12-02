@@ -279,7 +279,17 @@ export class GoogleTranslateV2Provider extends BaseTranslateProvider {
                 || row.translated.replace(GOOGLE_V2_DELIMITER_PATTERN, '').trim()) {
                 failReconstruction();
               }
-              if (inStructuralDelimiterZone) continue;
+              if (inStructuralDelimiterZone) {
+                const nextSourceIndex = originalParts.length;
+                if (nextSourceIndex < sourceTexts.length - 1
+                  && !normalizeV2SourceEcho(sourceTexts[nextSourceIndex])) {
+                  originalParts.push(originalPart);
+                  translatedParts.push(translatedPart);
+                  originalPart = '';
+                  translatedPart = '';
+                }
+                continue;
+              }
               originalParts.push(originalPart);
               translatedParts.push(translatedPart);
               originalPart = '';
@@ -293,7 +303,7 @@ export class GoogleTranslateV2Provider extends BaseTranslateProvider {
             const translations = row.translated.split(GOOGLE_V2_DELIMITER_PATTERN);
             if (originals.length !== translations.length) failReconstruction();
             for (let index = 0; index < originals.length; index++) {
-              if (!originals[index].trim() && translations[index].trim()) failReconstruction();
+              if (!normalizeV2SourceEcho(originals[index]) && translations[index].trim()) failReconstruction();
               originalPart += originals[index];
               translatedPart += translations[index];
               if (index < originals.length - 1) {
