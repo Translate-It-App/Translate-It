@@ -68,10 +68,13 @@ export class ProviderCoordinator {
       const providerId = nameToRegistryId(providerName) || providerName;
       const manifest = findProviderById(providerId);
       const supportsBilingual = manifest?.features?.includes('bilingual') ?? true;
+      const pagePerItemAutoDetection = translateMode === TranslationMode.Page
+        && autoSource
+        && manifest?.supportsPagePerItemAutoDetection === true;
 
       // Only AUTO uses detection for source resolution. For explicit inputs the
       // swap service may detect solely to choose interactive direction.
-      const detection = !mixedLanguageRisk && !languagePairResolved && autoSource
+      const detection = !pagePerItemAutoDetection && !mixedLanguageRisk && !languagePairResolved && autoSource
         ? await LanguageDetectionService.detectDetailed(sampleText, { url: options.url })
         : null;
       const trustedDetectedLanguage = isTrustedSourceDetection(detection) ? detection.language : null;
@@ -80,7 +83,7 @@ export class ProviderCoordinator {
       if (detection?.mixedLanguage) options.mixedLanguageRisk = true;
 
       // 1a. Apply Language Swapping (Bilingual Logic)
-      if (!options.mixedLanguageRisk && supportsBilingual && !languagePairResolved
+      if (!pagePerItemAutoDetection && !options.mixedLanguageRisk && supportsBilingual && !languagePairResolved
         && (autoSource || (!structured && !subtitle))) {
         const [swappedSource, swappedTarget] = await LanguageSwappingService.applyLanguageSwapping(
           sampleText,
@@ -103,7 +106,7 @@ export class ProviderCoordinator {
       // 1b. Auto-Detection Fallback
       // If swapping left the source at AUTO, use only trusted detection to provide
       // a concrete provider source; weak, mixed, or unknown results remain AUTO.
-      if (!mixedLanguageRisk && !languagePairResolved && processedSourceLang === AUTO_DETECT_VALUE) {
+      if (!pagePerItemAutoDetection && !mixedLanguageRisk && !languagePairResolved && processedSourceLang === AUTO_DETECT_VALUE) {
         const detectedLanguage = trustedDetectedLanguage;
         if (detectedLanguage) {
           logger.debug(`[Coordinator] Using detected source language: ${detectedLanguage} (instead of auto)`);

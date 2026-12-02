@@ -3,7 +3,7 @@ import enMessages from '../../../_locales/en/messages.json';
 import faMessages from '../../../_locales/fa/messages.json';
 import jaMessages from '../../../_locales/ja/messages.json';
 import { getProviderById } from '@/core/provider-registry.js';
-import { ProviderCategories, findProviderById } from './ProviderManifest.js';
+import { ProviderCategories, findProviderById, getProviderManifest } from './ProviderManifest.js';
 import { ProviderRegistryIds } from './ProviderConstants.js';
 
 describe('provider manifest categories', () => {
@@ -13,6 +13,13 @@ describe('provider manifest categories', () => {
     expect(findProviderById(ProviderRegistryIds.GOOGLE_V2).supportsPageParallelExecution).toBe(true);
     expect(findProviderById(ProviderRegistryIds.GOOGLE).supportsPageParallelExecution).toBe(true);
     expect(findProviderById(ProviderRegistryIds.EDGE).supportsPageParallelExecution).toBe(true);
+  });
+
+  it('opts only Edge into Page per-item AUTO detection', () => {
+    expect(findProviderById(ProviderRegistryIds.EDGE).supportsPagePerItemAutoDetection).toBe(true);
+    expect(getProviderManifest()
+      .filter(provider => provider.id !== ProviderRegistryIds.EDGE)
+      .every(provider => provider.supportsPagePerItemAutoDetection === false)).toBe(true);
   });
 
   it('keeps the local category for local providers and categorizes WebAI as AI', () => {

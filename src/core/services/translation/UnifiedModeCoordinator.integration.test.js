@@ -628,7 +628,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
 });
 
 describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrency', () => {
-  let coordinator, engine, providerState, active, maximum, peakTexts, requests;
+  let coordinator, engine, providerState, active, maximum, peakTexts, requests, controllers;
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -643,7 +643,7 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     await rateLimitManager.reloadConfigurations();
     coordinator = new UnifiedModeCoordinator();
     const provider = new MicrosoftEdgeProvider();
-    const controllers = new Map();
+    controllers = new Map();
     engine = {
       getProvider: async () => provider,
       lifecycleRegistry: {
@@ -663,26 +663,29 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     vi.useFakeTimers();
     proxyManager.fetch.mockImplementation(async (_url, options) => {
       const texts = JSON.parse(options.body);
-      const request = { texts, released: false };
+      const request = { texts, url: _url, released: false };
       requests.push(request);
       active++;
       if (active > maximum) {
         maximum = active;
         peakTexts = requests.filter(candidate => !candidate.released).map(candidate => candidate.texts[0]);
       }
-      await new Promise(resolve => {
-        request.release = () => {
+      const response = await new Promise(resolve => {
+        request.release = (status = 200, retryAfter) => {
           request.released = true;
           active--;
-          resolve();
+          resolve({ status, retryAfter });
         };
       });
       return {
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        headers: new Map([['content-type', 'application/json']]),
-        json: async () => texts.map(text => ({ translations: [{ text: `translated:${text}` }] })),
+        ok: response.status === 200,
+        status: response.status,
+        statusText: response.status === 429 ? 'Too Many Requests' : 'OK',
+        headers: new Map([['content-type', 'application/json'], ...(response.retryAfter ? [['Retry-After', response.retryAfter]] : [])]),
+        json: async () => response.status === 200 ? texts.map(text => ({
+          translations: [{ text: `translated:${text}` }],
+          detectedLanguage: { language: 'en' },
+        })) : { message: 'Too many requests' },
         clone() { return this; },
       };
     });
@@ -696,15 +699,18 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     vi.useRealTimers();
   });
 
-  const pageRequest = index => coordinator.processRequest({
+  const pageRequest = (index, { sourceLanguage = 'en', targetLanguage = 'fa', texts = [`Page ${index} source`], sessionId = 'edge-page-session' } = {}) => coordinator.processRequest({
     mode: TranslationMode.Page,
     messageId: `edge-page-${index}`,
     data: {
       provider: 'edge',
-      sessionId: 'edge-page-session',
-      sourceLanguage: 'en',
-      targetLanguage: 'fa',
-      text: JSON.stringify([{ id: `page-${index}`, text: `Page ${index} source` }]),
+      sessionId,
+      sourceLanguage,
+      targetLanguage,
+      text: JSON.stringify(texts.map((text, itemIndex) => ({
+        id: `page-${index}${texts.length > 1 ? `-${itemIndex}` : ''}`,
+        text,
+      }))),
     },
   }, { translationEngine: engine });
 
@@ -734,6 +740,142 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
   };
+
+  it('keeps Page AUTO per-item on Edge wire across concurrent batches despite local and response detection', async () => {
+    settings.detectionResult = { isReliable: true, languages: [{ language: 'en', percentage: 100 }] };
+    const acquire = vi.spyOn(coordinator, '_acquirePageSourceResolution');
+    const provider = await engine.getProvider();
+    const translate = vi.spyOn(provider, 'translate');
+    const firstTexts = ['English-first content', '简体中文内容', 'mixed English 内容', 'x'];
+    const secondTexts = ['繁體中文內容', 'Chinese-first English', 'mixed 中文 English', '?'];
+    const batches = [
+      pageRequest(20, { sourceLanguage: 'auto', targetLanguage: 'ja', texts: firstTexts, sessionId: 'edge-per-item' }),
+      pageRequest(21, { sourceLanguage: 'auto', targetLanguage: 'zh-TW', texts: secondTexts, sessionId: 'edge-per-item' }),
+    ];
+    await pumpUntil(() => requests.length === 2, 'both AUTO Page batches should dispatch independently');
+
+    expect(acquire).not.toHaveBeenCalled();
+    expect(translate.mock.calls.map(call => call.slice(1, 3))).toEqual([
+      ['auto', 'ja'],
+      ['auto', 'zh-TW'],
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(maximum).toBe(2);
+    expect(requests.map(request => request.texts)).toEqual([firstTexts, secondTexts]);
+    expect(requests.map(request => new URL(request.url).searchParams.get('to'))).toEqual(['ja', 'zh-Hant']);
+    expect(requests.every(request => !new URL(request.url).searchParams.has('from'))).toBe(true);
+
+    requests.slice().forEach(request => request.release());
+    expect((await Promise.all(batches)).every(result => result.success)).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(providerState.activeRequests).toBe(0);
+    expect(coordinator.pageSourceResolvers.has('edge-per-item')).toBe(false);
+  });
+
+  it.each([
+    {
+      order: 'English then Chinese',
+      firstTexts: ['English homogeneous batch'],
+      secondTexts: ['简体中文批次', '繁體中文批次'],
+    },
+    {
+      order: 'Chinese then English',
+      firstTexts: ['简体中文批次', '繁體中文批次'],
+      secondTexts: ['English homogeneous batch'],
+    },
+  ])('keeps sequential Page AUTO batches independent on Edge ($order)', async ({ firstTexts, secondTexts }) => {
+    const sessionId = 'edge-sequential-per-item';
+    const acquire = vi.spyOn(coordinator, '_acquirePageSourceResolution');
+    const provider = await engine.getProvider();
+    const translate = vi.spyOn(provider, 'translate');
+    const assertBatchResult = (result, index, texts) => {
+      expect(JSON.parse(result.translatedText)).toEqual(texts.map((text, itemIndex) => ({
+        id: `page-${index}${texts.length > 1 ? `-${itemIndex}` : ''}`,
+        text: `translated:${text}`,
+      })));
+    };
+
+    const first = pageRequest(24, { sourceLanguage: 'auto', sessionId, texts: firstTexts });
+    await pumpUntil(() => requests.length === 1, 'the first homogeneous batch should reach Edge');
+    expect(requests[0].texts).toEqual(firstTexts);
+    expect(new URL(requests[0].url).searchParams.get('to')).toBe('fa');
+    expect(new URL(requests[0].url).searchParams.has('from')).toBe(false);
+    requests[0].release();
+    const firstResult = await first;
+    expect(firstResult.success).toBe(true);
+    assertBatchResult(firstResult, 24, firstTexts);
+    expect(coordinator.pageSourceResolvers.has(sessionId)).toBe(false);
+
+    const second = pageRequest(25, { sourceLanguage: 'auto', sessionId, texts: secondTexts });
+    await pumpUntil(() => requests.length === 2, 'the later different-language batch should reach Edge');
+    expect(requests[1].texts).toEqual(secondTexts);
+    expect(new URL(requests[1].url).searchParams.get('to')).toBe('fa');
+    expect(new URL(requests[1].url).searchParams.has('from')).toBe(false);
+    requests[1].release();
+    const secondResult = await second;
+    expect(secondResult.success).toBe(true);
+    assertBatchResult(secondResult, 25, secondTexts);
+
+    expect(acquire).not.toHaveBeenCalled();
+    expect(translate.mock.calls.map(call => call.slice(1, 3))).toEqual([
+      ['auto', 'fa'],
+      ['auto', 'fa'],
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(coordinator.pageSourceResolvers.has(sessionId)).toBe(false);
+  });
+
+  it('retains explicit Edge source on the wire', async () => {
+    const batch = pageRequest(22, { sourceLanguage: 'en', targetLanguage: 'fa' });
+    await pumpUntil(() => requests.length === 1, 'explicit Page source should dispatch');
+    const url = new URL(requests[0].url);
+    expect(url.searchParams.get('from')).toBe('en');
+    expect(url.searchParams.get('to')).toBe('fa');
+    requests[0].release();
+    expect((await batch).success).toBe(true);
+  });
+
+  it('cancels an in-flight AUTO Page batch without starting another provider request', async () => {
+    const batch = coordinator.processRequest({
+      mode: TranslationMode.Page,
+      messageId: 'edge-auto-cancel',
+      data: {
+        provider: 'edge',
+        sessionId: 'edge-auto-cancel-session',
+        sourceLanguage: 'auto',
+        targetLanguage: 'fa',
+        text: JSON.stringify([{ id: 'cancel', text: 'English short text' }]),
+      },
+    }, { translationEngine: engine });
+    await pumpUntil(() => requests.length === 1, 'AUTO Edge request should start');
+    controllers.get('edge-auto-cancel').abort('user-cancelled');
+    expect((await batch).success).toBe(false);
+    expect(requests).toHaveLength(1);
+    requests[0].release();
+    await pumpUntil(() => providerState.activeRequests === 0, 'cancelled transport should release its physical slot');
+    expect(requests).toHaveLength(1);
+    expect(coordinator.pageSourceResolvers.has('edge-auto-cancel-session')).toBe(false);
+  });
+
+  it('uses the bounded Edge HTTP 429 retry for AUTO without extra successful requests', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const batch = pageRequest(23, {
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      texts: ['English-first text', '简体中文', '繁體中文', 'mixed English 中文', '?'],
+      sessionId: 'edge-auto-retry',
+    });
+    await pumpUntil(() => requests.length === 1, 'AUTO Edge request should reach HTTP');
+    requests[0].release(429, '1');
+    await vi.advanceTimersByTimeAsync(15000);
+    await pumpUntil(() => requests.length === 2, 'bounded queue retry should resend the failed HTTP request');
+    expect(new URL(requests[1].url).searchParams.has('from')).toBe(false);
+    expect(requests[1].texts).toEqual(requests[0].texts);
+    requests[1].release();
+    expect((await batch).success).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(providerState.activeRequests).toBe(0);
+  });
 
   it('gives queued Subtitle work the next Level 1 slot before queued Page work', async () => {
     settings.level = 1;
