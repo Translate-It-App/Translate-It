@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PageTranslationScheduler } from './PageTranslationScheduler.js';
 
 vi.mock('@/shared/logging/logger.js', () => ({
   getScopedLogger: vi.fn(() => ({ debug: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() })),
@@ -147,6 +148,48 @@ describe('Page Translation discovery filtering integration', () => {
 
     await vi.waitFor(() => expect(paragraph.textContent).toContain('Translated Still eligible'));
     expect(translate).toHaveBeenCalledTimes(1);
+  });
+
+  it('translates a single Han conjunction between protected code nodes and restores the original DOM', async () => {
+    const paragraph = document.createElement('p');
+    paragraph.innerHTML = '支持 <code>linux/amd64</code> 和 <code>linux/arm64</code>。';
+    document.body.replaceChildren(paragraph);
+    const originalNodes = [...paragraph.childNodes];
+    const originalCode = [...paragraph.querySelectorAll('code')];
+    const scheduler = new PageTranslationScheduler();
+    scheduler.logger.debugLazy = vi.fn();
+    const sessionContext = { id: 'page-single-han' };
+    scheduler.setSettings({ lazyLoading: false, maxConcurrentFlushes: 1 });
+    scheduler.setTranslationState(true, 'page-single-han', sessionContext);
+    const payload = [];
+    scheduler._scheduleFlush = function() {
+      const item = this.queue.shift();
+      payload.push(item.text.trim());
+      this._resolveItem(item, `Translated ${item.text}`, 'success');
+    };
+    const translate = (text, context, score, node, isEligible) =>
+      scheduler.enqueue(text, context, score, node, isEligible);
+
+    const { states, callbacks } = startTrackingDiscovery();
+    await start(translate, { context: sessionContext, settings: { excludedSelectors: ['code'] }, callbacks });
+    await waitForDiscoveryIdle(states);
+
+    expect(payload).toEqual(['支持', '和']);
+    expect(paragraph.querySelectorAll('code').length).toBe(2);
+    [...paragraph.querySelectorAll('code')].forEach((node, index) => expect(node).toBe(originalCode[index]));
+    expect(paragraph.textContent).toContain('linux/amd64');
+    expect(paragraph.textContent).toContain('linux/arm64');
+    expect(paragraph.textContent).toContain('。');
+    expect(originalNodes[0].nodeValue.replace(/[\u200E\u200F]/g, '').trim()).toBe('Translated 支持');
+    expect(originalNodes[2].nodeValue.replace(/[\u200E\u200F]/g, '').trim()).toBe('Translated 和');
+    [...paragraph.childNodes].forEach((node, index) => expect(node).toBe(originalNodes[index]));
+
+    bridge.restore(document.body);
+    scheduler.stop();
+
+    expect(paragraph.innerHTML).toBe('支持 <code>linux/amd64</code> 和 <code>linux/arm64</code>。');
+    [...paragraph.childNodes].forEach((node, index) => expect(node).toBe(originalNodes[index]));
+    [...paragraph.querySelectorAll('code')].forEach((node, index) => expect(node).toBe(originalCode[index]));
   });
 
   it.each([
