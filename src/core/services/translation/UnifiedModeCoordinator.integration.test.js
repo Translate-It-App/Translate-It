@@ -1056,6 +1056,18 @@ describe('Page → Google Classic bounded physical concurrency', () => {
     },
   }, { translationEngine: engine });
 
+  const pageBatchRequest = items => coordinator.processRequest({
+    mode: TranslationMode.Page,
+    messageId: 'classic-page-batch',
+    data: {
+      provider: 'google',
+      sessionId: 'classic-page-session',
+      sourceLanguage: 'en',
+      targetLanguage: 'fa',
+      text: JSON.stringify(items),
+    },
+  }, { translationEngine: engine });
+
   const subtitleRequest = (index = 0, text = 'subtitle source') => coordinator.processRequest({
     mode: TranslationMode.Subtitle,
     messageId: `classic-subtitle-${index}`,
@@ -1130,6 +1142,52 @@ describe('Page → Google Classic bounded physical concurrency', () => {
     expect((await Promise.all(pages)).every(result => result.success)).toBe(true);
     expect((await subtitle).success).toBe(true);
     expect(providerState.activeRequests).toBe(0);
+  });
+
+  it('maps recoverable collapsed Page results by item ID with one physical request', async () => {
+    const pending = pageBatchRequest([
+      { id: 'first-id', text: 'first source' },
+      { id: 'second-id', text: 'second source' },
+    ]);
+    await pumpUntil(() => requests.length === 1, 'the collapsed Page batch should use one physical request');
+    requests[0].release({
+      response: [[['ترجمه اول [[---]]\nترجمه دوم', 'first source\n[[---]]\nsecond source']], null, 'en'],
+    });
+
+    const result = await pending;
+    expect(result.success).toBe(true);
+    expect(JSON.parse(result.translatedText)).toEqual([
+      { id: 'first-id', text: 'ترجمه اول' },
+      { id: 'second-id', text: 'ترجمه دوم' },
+    ]);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('does not partially accept ambiguous collapsed Page mappings across retries', async () => {
+    let settled = false;
+    const pending = pageBatchRequest([
+      { id: 'first-id', text: 'first source' },
+      { id: 'second-id', text: 'second source' },
+    ]).then(result => {
+      settled = true;
+      return result;
+    });
+
+    for (let attempt = 0; attempt < 5 && !settled; attempt++) {
+      await pumpUntil(() => requests.length === attempt + 1 || settled, 'the next bounded parser attempt should start');
+      if (settled) break;
+      requests[attempt].release({
+        response: [[['wrong first [[---]] wrong second', 'second source\n[[---]]\nfirst source']], null, 'en'],
+      });
+      await vi.advanceTimersByTimeAsync(60000);
+    }
+
+    const result = await pending;
+    expect(result.success).toBe(false);
+    expect(result.translatedText).not.toContain('wrong first');
+    expect(result.translatedText).not.toContain('wrong second');
+    expect(requests.length).toBeGreaterThan(1);
+    expect(requests.every(request => request.released)).toBe(true);
   });
 
   it('keeps separate Subtitle operations on the existing serial provider queue', async () => {

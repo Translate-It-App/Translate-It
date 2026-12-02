@@ -166,36 +166,61 @@ export class GoogleTranslateProvider extends BaseTranslateProvider {
         // For multiple segments
         if (Array.isArray(data[0])) {
           const segments = data[0];
-          const results = new Array(chunkTexts.length).fill("");
-          let currentIdx = 0;
-          let inDelimiterZone = false;
-
+          const sourceTexts = chunkTexts.map(item => getTextInfo(item).text);
+          const delimiterToken = TRANSLATION_CONSTANTS.TEXT_DELIMITER.trim();
+          const sourceParts = [];
+          const translatedParts = [];
+          let invalidRowOwnership = false;
           for (const segment of segments) {
-            const trans = segment[0] || "";
-            const orig = segment[1] || "";
-            
-            const isDelimiterPart = /^[[\]\s\n\r.——–…ـ·・-]+$/.test(orig) && 
-                                    (orig.includes('-') || orig.includes('.') || orig.includes('[') || orig.includes(']') || 
-                                     orig.includes('—') || orig.includes('–') || orig.includes('…') || orig.includes('ـ') || 
-                                     orig.includes('·') || orig.includes('・'));
-            
-            if (isDelimiterPart) {
-              if (!inDelimiterZone) {
-                currentIdx++;
-                inDelimiterZone = true;
-              }
+            if (segment == null) continue;
+            if (!Array.isArray(segment)
+                || segment.slice(0, 2).some(value => value != null && typeof value !== 'string')) {
+              invalidRowOwnership = true;
               continue;
             }
-
-            inDelimiterZone = false;
-            if (currentIdx < results.length) {
-              const cleanTrans = TraditionalTextProcessor.scrubBidiArtifacts(trans);
-              results[currentIdx] += cleanTrans;
+            const translatedPart = segment[0] || '';
+            const sourcePart = segment[1] || '';
+            const sourceSpans = sourcePart.split(delimiterToken);
+            const translatedSpans = translatedPart.split(delimiterToken);
+            const sourceBoundaries = sourceSpans.length - 1;
+            if (sourceSpans.length !== translatedSpans.length
+                || translatedSpans.some((span, index) => !sourceSpans[index].trim() && span.trim())
+                || (translatedPart.trim() && !sourcePart.trim())
+                || (sourcePart.trim() && !translatedPart.trim() && !sourceBoundaries)) {
+              invalidRowOwnership = true;
             }
+            sourceParts.push(sourcePart);
+            translatedParts.push(translatedPart);
+          }
+          const echoedSource = sourceParts.join('');
+          const translated = translatedParts.join('');
+          const echoedBoundaryCount = echoedSource.split(delimiterToken).length - 1;
+          const translatedBoundaryCount = translated.split(delimiterToken).length - 1;
+          const rowSourceBoundaryCount = sourceParts.reduce(
+            (count, part) => count + part.split(delimiterToken).length - 1, 0
+          );
+          const rowTranslatedBoundaryCount = translatedParts.reduce(
+            (count, part) => count + part.split(delimiterToken).length - 1, 0
+          );
+          const echoedItems = echoedSource.split(delimiterToken);
+
+          // A literal delimiter inside an item or translation makes item ownership ambiguous.
+          if (invalidRowOwnership
+              || echoedBoundaryCount !== rowSourceBoundaryCount
+              || translatedBoundaryCount !== rowTranslatedBoundaryCount
+              || sourceTexts.some(text => text.includes(delimiterToken)) ||
+              echoedItems.length !== sourceTexts.length ||
+              echoedItems.some((text, index) => text.trim() !== sourceTexts[index].trim()) ||
+              translatedBoundaryCount !== chunkTexts.length - 1) {
+            const error = new Error('Google response has ambiguous translated segment boundaries');
+            error.type = ErrorTypes.API_RESPONSE_INVALID;
+            throw error;
           }
 
-          const hasEmpty = results.some((r, i) => !r.trim() && chunkTexts[i] && getTextInfo(chunkTexts[i]).text.trim());
-          if (hasEmpty) {
+          const results = translated.split(delimiterToken)
+            .map(text => TraditionalTextProcessor.scrubBidiArtifacts(text));
+          if (results.length !== chunkTexts.length ||
+              results.some((text, index) => !text && sourceTexts[index].trim())) {
             const error = new Error('Google response omitted a translated segment');
             error.type = ErrorTypes.API_RESPONSE_INVALID;
             throw error;
