@@ -1,4 +1,4 @@
-#### v1.29.0 – Released on December 2, 2026
+#### v1.29.0 – Released on December 02, 2026
 
 ##### Added
 
