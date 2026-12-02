@@ -43,6 +43,14 @@ describe('PageTranslationHelper', () => {
       expect(PageTranslationHelper.shouldTranslate(' ')).toBe(false);
     });
 
+    it.each(['和', '或', '与', '后', '及'])('should translate single Han characters such as %s', text => {
+      expect(PageTranslationHelper.shouldTranslate(text)).toBe(true);
+    });
+
+    it.each(['。', '1', '\u200E', '⼀', '⺀', '〇'])('should still skip single punctuation, numbers, formatting marks, and non-letter Han: %s', text => {
+      expect(PageTranslationHelper.shouldTranslate(text)).toBe(false);
+    });
+
     it('should return true for RTL strings regardless of length (if not empty)', () => {
       // In helper: isTooShort = trimmed.length < 2 && !/[\u0600-\u06FF]/.test(trimmed);
       // Farsi character is \u0600-\u06FF

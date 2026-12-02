@@ -37,7 +37,10 @@ export class PageTranslationHelper {
     
     // ALLOW 2+ character words for English (e.g., "In", "On", "Go")
     // For Farsi/Arabic, we already have special handling.
-    const isTooShort = trimmed.length < 2 && !/[\u0600-\u06FF]/.test(trimmed);
+    const isSingleHanLetter = /^\p{Script=Han}$/u.test(trimmed) && /^\p{L}$/u.test(trimmed);
+    const isTooShort = trimmed.length < 2
+      && !/[\u0600-\u06FF]/.test(trimmed)
+      && !isSingleHanLetter;
     const isMetric = DOM_FILTERS.METRIC_REGEX.test(trimmed);
 
     const shouldSkip = isNumeric || isTime || isTooShort || isMetric;
