@@ -45,6 +45,7 @@ const getRawManifest = () => [
     importFunction: () => import("./MicrosoftEdgeProvider.js").then(m => ({ default: m.MicrosoftEdgeProvider })),
     features: ["translation", "subtitle", "text", "autoDetect", "bulk", "bilingual"],
     supportsPageParallelExecution: true,
+    supportsPagePerItemAutoDetection: true,
     needsApiKey: false,
     supported: true,
   },
@@ -267,6 +268,7 @@ export const getProviderManifest = () => {
   
   cachedManifest = getRawManifest().map(provider => ({
     ...provider,
+    supportsPagePerItemAutoDetection: provider.supportsPagePerItemAutoDetection === true,
     titleKey: `provider_${provider.id}_title`,
     descriptionKey: `provider_${provider.id}_description`
   }));

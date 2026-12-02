@@ -456,15 +456,17 @@ export class UnifiedModeCoordinator {
         }, BATCH_TIMEOUT_MS);
       });
 
-      // Per-session semantic-pair resolution for auto-detected Page batches.
-      // Concurrency-safe: only the ownership batch issues a provider call with
-      // 'auto' when local resolution is denied; concurrent batches await instead of
-      // launching duplicate 'auto' requests (which surfaced transient detections
-      // like 'it'/'sv' failing sibling batches mid-session). Safe local pairs are
-      // established first; otherwise the owner response establishes the pair.
+      // Providers without per-item Page AUTO support use one session pair.
+      // Concurrency-safe: only the owner issues a provider call with 'auto' when
+      // local resolution is denied; siblings await instead of risking inconsistent
+      // transient detections across the session. A safe local pair is preferred.
       let effectiveSourceLanguage = sourceLanguage;
+      const providerId = nameToRegistryId(provider) || provider;
+      const pagePerItemAutoDetection = mode === TranslationMode.Page
+        && sourceLanguage === AUTO_DETECT_VALUE
+        && findProviderById(providerId)?.supportsPagePerItemAutoDetection === true;
 
-      if (mode === TranslationMode.Page && sourceLanguage === AUTO_DETECT_VALUE) {
+      if (mode === TranslationMode.Page && sourceLanguage === AUTO_DETECT_VALUE && !pagePerItemAutoDetection) {
         while (true) {
           if (abortController.signal.aborted) throw createBatchAbortError(abortController.signal);
           sourceResolution = this._acquirePageSourceResolution(sessionId);
