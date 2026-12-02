@@ -9,6 +9,7 @@ import {
   getDictionaryShowExamplesAsync
 } from '@/shared/config/config.js';
 import { getTranslationString } from '@/utils/i18n/i18n.js';
+import githubCollapsedFixture from './fixtures/google-classic-github-collapsed.json';
 
 vi.mock('webextension-polyfill', () => ({
   default: {
@@ -315,6 +316,129 @@ describe('GoogleTranslateProvider newline chunk isolation', () => {
 
       await expect(provider._translateChunk(['first', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}))
         .rejects.toMatchObject({ type: 'API_RESPONSE_INVALID' });
+    });
+
+    it('reconstructs the captured collapsed GitHub response without extra requests', async () => {
+      const execute = vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse(githubCollapsedFixture.response)
+      );
+      const expected = githubCollapsedFixture.response[0][0][0].split('[[---]]').map(text => text.trim());
+
+      await expect(provider._translateChunk(
+        githubCollapsedFixture.texts, 'auto', 'fa', 'page', null, 0, githubCollapsedFixture.texts.length, 0, 1, {}
+      )).resolves.toEqual(expected);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('reconstructs the captured Chinese-to-Persian collapsed response with its whitespace variation', async () => {
+      const texts = [
+        '這是一個用於測試翻譯的繁體中文句子。它描述了如何翻譯網站上的內容，並且應該保留句子的原意。 10.',
+        '這是一個用於測試翻譯的繁體中文句子。它描述了如何翻譯網站上的內容，並且應該保留句子的原意。 11.',
+        '这是一个用于测试翻译的简体中文句子。它描述了如何翻译网站上的内容，并且应该保留句子的原意。 12.',
+      ];
+      const translated = 'این یک جمله چینی سنتی است که برای آزمایش ترجمه استفاده می شود. توضیح می دهد که چگونه محتوای وب سایت باید ترجمه شود و معنای اصلی جملات باید حفظ شود. 10. [[---]]\nاین یک جمله چینی سنتی است که برای آزمایش ترجمه استفاده می شود. توضیح می دهد که چگونه محتوای وب سایت باید ترجمه شود و معنای اصلی جملات باید حفظ شود. 11. [[---]]\nاین یک جمله چینی ساده شده است که برای تست ترجمه استفاده می شود. توضیح می دهد که چگونه محتوای وب سایت باید ترجمه شود و معنای اصلی جملات باید حفظ شود. 12.';
+      const expected = translated.split('[[---]]').map(text => text.trim());
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([[[translated, texts.join('\n[[---]]\n')]], null, 'fa'])
+      );
+
+      await expect(provider._translateChunk(texts, 'auto', 'fa', 'page', null, 0, 3, 0, 1, {}))
+        .resolves.toEqual(expected);
+    });
+
+    it.each([
+      ['exact delimiter', 'one[[---]]two'],
+      ['verified space and newline variations', 'one [[---]]\ntwo'],
+      ['verified newline boundary', 'one\n[[---]]\ntwo'],
+    ])('accepts collapsed translated segments with %s', async (_label, translated) => {
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([[ [translated, `first${'\n[[---]]\n'}second`] ]])
+      );
+
+      await expect(provider._translateChunk(
+        ['first', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+      )).resolves.toEqual(['one', 'two']);
+    });
+
+    it('accepts ordinary multi-row source echoes', async () => {
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([[['uno', 'first'], [null, null, 1], ['[[---]]', '\n[[---]]\n'], ['dos', 'second']]])
+      );
+
+      await expect(provider._translateChunk(
+        ['first', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+      )).resolves.toEqual(['uno', 'dos']);
+    });
+
+    it.each([
+      [
+        [['one', 'first'], ['[[---]]stray', '[[---]]'], ['two', 'second']],
+      ],
+      [
+        [['one[[---]]stray', 'first[[---]]'], ['two', 'second']],
+      ],
+    ])('rejects translated content without a matching source span: %j', async segments => {
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([segments])
+      );
+
+      await expect(provider._translateChunk(
+        ['first', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+      )).rejects.toMatchObject({ type: 'API_RESPONSE_INVALID' });
+    });
+
+    it('rejects delimiters formed across response rows', async () => {
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([[
+          ['one[[--', 'first'],
+          ['-]]stray', '[[--'],
+          ['two', '-]]second'],
+        ]])
+      );
+
+      await expect(provider._translateChunk(
+        ['first', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+      )).rejects.toMatchObject({ type: 'API_RESPONSE_INVALID' });
+    });
+
+    it('rejects translated rows without source ownership', async () => {
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([[
+          ['unowned translation', ''],
+          ['one', 'first'],
+          ['[[---]]', '\n[[---]]\n'],
+          ['two', 'second'],
+        ]])
+      );
+
+      await expect(provider._translateChunk(
+        ['first', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+      )).rejects.toMatchObject({ type: 'API_RESPONSE_INVALID' });
+    });
+
+    it.each([
+      ['missing translated delimiter', 'one two', 'first\n[[---]]\nsecond'],
+      ['extra translated delimiter', 'one[[---]]two[[---]]three', 'first\n[[---]]\nsecond'],
+      ['reordered source echoes despite exact result count', 'uno[[---]]dos', 'second\n[[---]]\nfirst'],
+      ['unrelated punctuation boundary', 'one—two', 'first\n[[---]]\nsecond'],
+    ])('rejects %s', async (_label, translated, echoedSource) => {
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([[[translated, echoedSource]]])
+      );
+
+      await expect(provider._translateChunk(
+        ['first', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+      )).rejects.toMatchObject({ type: 'API_RESPONSE_INVALID' });
+    });
+
+    it('rejects a literal source delimiter collision', async () => {
+      vi.spyOn(provider, '_executeRequest').mockImplementation(async opts =>
+        opts.extractResponse([[[ 'one[[---]]two[[---]]three', 'first[[---]]part\n[[---]]\nsecond' ]]])
+      );
+
+      await expect(provider._translateChunk(
+        ['first[[---]]part', 'second'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+      )).rejects.toMatchObject({ type: 'API_RESPONSE_INVALID' });
     });
 
     it('appends single-segment dictionary output using the current Markdown contract', async () => {

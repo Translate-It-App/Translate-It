@@ -1,0 +1,34 @@
+{
+  "provenance": "Prior runtime-google.json, live public GitHub page, first non-bilingual HTTP 200",
+  "provider": "google",
+  "source": "auto",
+  "target": "fa",
+  "texts": [
+    "Repository files navigation",
+    "README",
+    "Windows PowerShell",
+    "也可以从 Release 页面手动下载对应压缩包。程序默认监听",
+    "；需要让局域网或容器外部访问时，将",
+    "设置为",
+    "源码构建",
+    "需要安装 Rust stable 工具链。",
+    "生成文件：",
+    "运行：",
+    "Linux/macOS：",
+    "Windows："
+  ],
+  "response": [
+    [
+      [
+        "ناوبری فایل های مخزن\n[[---]]\nREADME\n[[---]]\nWindows PowerShell\n[[---]]\nهمچنین می توانید بسته فشرده مربوطه را به صورت دستی از صفحه Release دانلود کنید. برنامه به طور پیش فرض نظارت می کند\n[[---]]\n؛ در صورت نیاز به اجازه دسترسی از خارج از LAN یا کانتینر، استفاده کنید\n[[---]]\nتنظیم کنید\n[[---]]\nساخت کد منبع\n[[---]]\nبرای نصب نیاز به زنجیره ابزار پایدار Rust دارد.\n[[---]]\nتولید فایل:\n[[---]]\nاجرا کنید:\n[[---]]\nLinux/macOS:\n[[---]]\nویندوز:",
+        "Repository files navigation\n[[---]]\nREADME\n[[---]]\nWindows PowerShell\n[[---]]\n也可以从 Release 页面手动下载对应压缩包。程序默认监听\n[[---]]\n；需要让局域网或容器外部访问时，将\n[[---]]\n设置为\n[[---]]\n源码构建\n[[---]]\n需要安装 Rust stable 工具链。\n[[---]]\n生成文件：\n[[---]]\n运行：\n[[---]]\nLinux/macOS：\n[[---]]\nWindows："
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    null,
+    "zh-CN"
+  ]
+}
