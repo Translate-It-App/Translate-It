@@ -1867,6 +1867,85 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
     expect(queueManager.getQueueStatus('GoogleTranslateV2::parallel').total).toBe(0);
   });
 
+  it('maps a valid multi-item V2 response to Page IDs from one physical request', async () => {
+    proxyManager.fetch.mockImplementation(async (_url, options) => {
+      const source = new URLSearchParams(options.body).get('q');
+      attempts.push({ source, start: Date.now(), end: Date.now() });
+      const sourceItems = source.split('\n[[---]]\n');
+      const translatedItems = sourceItems.map(text => `translated:${text}`);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => [[[translatedItems.join(' [[---]]\n'), sourceItems.join('\n[[---]]\n')], null], null, 'en'],
+        clone() { return this; },
+      };
+    });
+    const resultPromise = coordinator.processRequest({
+      mode: TranslationMode.Page,
+      messageId: 'multi-item-page',
+      data: {
+        provider: 'googlev2',
+        sessionId: 'multi-item-session',
+        sourceLanguage: 'en',
+        targetLanguage: 'ja',
+        text: JSON.stringify([{ id: 'page-a', text: 'first' }, { id: 'page-b', text: 'second' }]),
+      },
+    }, { translationEngine: engine });
+
+    await pumpUntil(() => attempts.length === 1);
+    const result = await resultPromise;
+    expect(result.success).toBe(true);
+    expect(JSON.parse(result.translatedText)).toEqual([
+      { id: 'page-a', text: 'translated:first' },
+      { id: 'page-b', text: 'translated:second' },
+    ]);
+    expect(attempts).toHaveLength(1);
+  });
+
+  it('rejects ambiguous multi-item V2 output without accepting partial Page results', async () => {
+    proxyManager.fetch.mockImplementation(async (_url, options) => {
+      const source = new URLSearchParams(options.body).get('q');
+      attempts.push({ source, start: Date.now(), end: Date.now() });
+      const [first] = source.split('\n[[---]]\n');
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => [[['translated:first', first]], null, 'en'],
+        clone() { return this; },
+      };
+    });
+    const resultPromise = coordinator.processRequest({
+      mode: TranslationMode.Page,
+      messageId: 'ambiguous-multi-item-page',
+      data: {
+        provider: 'googlev2',
+        sessionId: 'ambiguous-multi-item-session',
+        sourceLanguage: 'en',
+        targetLanguage: 'ja',
+        text: JSON.stringify([{ id: 'page-a', text: 'first' }, { id: 'page-b', text: 'second' }]),
+      },
+    }, { translationEngine: engine });
+
+    await pumpUntil(() => attempts.length === 1);
+    let result;
+    let settled = false;
+    resultPromise.then(value => {
+      result = value;
+      settled = true;
+    });
+    for (let retry = 0; retry < 10 && !settled; retry++) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.dynamicImportSettled();
+    }
+    expect(settled).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.translatedText).not.toContain('translated:first');
+    expect(attempts.length).toBeGreaterThan(1);
+    expect(attempts.every(attempt => attempt.source === attempts[0].source)).toBe(true);
+  });
+
   it('keeps unresolved AUTO sibling batches behind the first Google V2 provider batch', async () => {
     const detection = vi.spyOn(LanguageDetectionService, 'detectDetailed')
       .mockResolvedValueOnce({ language: null, confidence: 'unknown', provenance: 'unknown', reliable: false })

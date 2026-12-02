@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GoogleTranslateV2Provider } from './GoogleTranslateV2Provider.js';
 import { BaseTranslateProvider } from './BaseTranslateProvider.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
+import { getBrowserInfoSync } from '@/utils/browser/compatibility.js';
 import {
   getDictionaryShowPronunciationAsync,
   getDictionaryShowPosAsync,
@@ -579,8 +580,8 @@ describe('GoogleTranslateV2Provider delimiter classification', () => {
       opts.extractResponse([
         [
           ['ترجمه اول', 'A'],
-          ['', '\n[[---]]\n'],
-          ['', '[[---]]\n'],
+          ['\n[[---]]\n', '\n[[---]]\n'],
+          ['[[---]]\n', '[[---]]\n'],
           ['ترجمه دوم', 'B']
         ]
       ])
@@ -645,6 +646,42 @@ describe('GoogleTranslateV2Provider delimiter classification', () => {
     expect(result).toEqual(['یک', 'دو', 'سه']);
   });
 
+  it('preserves consecutive delimiter boundaries around a blank source slot', async () => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) =>
+      opts.extractResponse([
+        [
+          ['ترجمه اول', 'A'],
+          ['\n[[---]]\n', '\n[[---]]\n'],
+          ['[[---]]\n', '[[---]]\n'],
+          ['ترجمه دوم', 'B']
+        ]
+      ])
+    );
+
+    const result = await provider._translateChunk(
+      ['A', '', 'B'], 'en', 'fa', 'page', null, 0, 3, 0, 1, {}
+    );
+
+    expect(result).toEqual(['ترجمه اول', '', 'ترجمه دوم']);
+  });
+
+  it('rejects translated text attributed only to invisible source characters', async () => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) =>
+      opts.extractResponse([[
+        ['meaningful translation', '\u200B'],
+        ['[[---]]', '[[---]]'],
+        ['ترجمه', 'A']
+      ]])
+    );
+
+    await expect(provider._translateChunk(
+      ['\u200B', 'A'], 'en', 'fa', 'page', null, 0, 2, 0, 1, {}
+    )).rejects.toMatchObject({
+      type: ErrorTypes.API_RESPONSE_INVALID,
+      message: 'Google V2 response has invalid multi-item boundaries',
+    });
+  });
+
   it('11. still rejects truly missing/omitted segments with API_RESPONSE_INVALID', async () => {
     vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) =>
       // Response contains translation for 'first' only, missing 'second'
@@ -664,7 +701,7 @@ describe('GoogleTranslateV2Provider delimiter classification', () => {
 
     expect(caughtError).toBeDefined();
     expect(caughtError.type).toBe(ErrorTypes.API_RESPONSE_INVALID);
-    expect(caughtError.message).toBe('Google V2 response omitted a translated segment');
+    expect(caughtError.message).toBe('Google V2 response has invalid multi-item boundaries');
   });
 });
 
@@ -696,10 +733,62 @@ describe('GoogleTranslateV2Provider collapsed response reconstruction', () => {
     await expect(translate(['A', 'B', 'C'])).resolves.toEqual(['الف', 'ب', 'ج']);
   });
 
+  it('reconstructs the archived V2 response with translated delimiter whitespace variation', async () => {
+    const sources = [
+      '這是一個用於測試翻譯的繁體中文句子。它描述了如何翻譯網站上的內容，並且應該保留句子的原意。 10.',
+      '這是一個用於測試翻譯的繁體中文句子。它描述了如何翻譯網站上的內容，並且應該保留句子的原意。 11.',
+      '这是一个用于测试翻译的简体中文句子。它描述了如何翻译网站上的内容，并且应该保留句子的原意。 12.',
+    ];
+    const translations = [
+      'این یک جمله چینی سنتی است که برای آزمایش ترجمه استفاده می شود. توضیح می دهد که چگونه محتوای وب سایت باید ترجمه شود و معنای اصلی جملات باید حفظ شود. 10.',
+      'این یک جمله چینی سنتی است که برای آزمایش ترجمه استفاده می شود. توضیح می دهد که چگونه محتوای وب سایت باید ترجمه شود و معنای اصلی جملات باید حفظ شود. 11.',
+      'این یک جمله چینی ساده شده است که برای تست ترجمه استفاده می شود. توضیح می دهد که چگونه محتوای وب سایت باید ترجمه شود و معنای اصلی جملات باید حفظ شود. 12.',
+    ];
+    mockCollapsedResponse(
+      sources.join(delimiter),
+      `${translations[0]} [[---]]\n${translations[1]} [[---]]\n${translations[2]}`
+    );
+
+    await expect(translate(sources)).resolves.toEqual(translations);
+  });
+
+  it.each([
+    ['reordered source echoes', ['B', 'A'].join(delimiter), ['الف', 'ب'].join(delimiter)],
+    ['contradictory row boundaries', 'A' + delimiter + 'B', 'الف گمراه‌کننده ب'],
+  ])('rejects %s', async (_label, original, translated) => {
+    mockCollapsedResponse(original, translated);
+    await expect(translate(['A', 'B', 'C'].slice(0, original.split('[[---]]').length)))
+      .rejects.toMatchObject({ type: ErrorTypes.API_RESPONSE_INVALID });
+  });
+
+  it('rejects a delimiter formed across separate response rows', async () => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async opts => opts.extractResponse([[
+      ['ترجمه اول [[', 'A [['],
+      ['---]] ترجمه دوم', '---]] B'],
+    ]]));
+    await expect(translate(['A', 'B'])).rejects.toMatchObject({
+      type: ErrorTypes.API_RESPONSE_INVALID,
+    });
+  });
+
+  it('rejects collapsed candidates that overlap an ordinary row or would otherwise be ignored', async () => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async opts => opts.extractResponse([[
+      ['الف', 'A'],
+      [delimiter, delimiter],
+      ['ب', 'B'],
+      [delimiter, delimiter],
+      ['ج', 'C'],
+      ['extra' + delimiter + 'ignored', 'B' + delimiter + 'C'],
+    ]]));
+    await expect(translate(['A', 'B', 'C'])).rejects.toMatchObject({
+      type: ErrorTypes.API_RESPONSE_INVALID,
+    });
+  });
+
   it('reconstructs collapsed response starting at nonzero logical index', async () => {
     vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) => opts.extractResponse([[
       ['اول', 'A'],
-      ['', delimiter],
+      [delimiter, delimiter],
       ['دوم' + delimiter + 'سوم', 'B' + delimiter + 'C'],
     ]]));
 
@@ -725,14 +814,13 @@ describe('GoogleTranslateV2Provider collapsed response reconstruction', () => {
   });
 
   it.each([
-    ['original delimiter missing', ['A', 'B', 'C'].join(' '), ['الف', 'ب', 'ج'].join(delimiter)],
-    ['original delimiter extra', ['A', 'B', 'C', 'D'].join(delimiter), ['الف', 'ب', 'ج', 'د'].join(delimiter)],
-    ['translated delimiter missing', ['A', 'B', 'C'], ['الف', 'ب'].join(' ')],
-    ['translated delimiter extra', ['A', 'B', 'C'], ['الف', 'ب', 'ج', 'د'].join(delimiter)],
-    ['source delimiter collision', ['A' + delimiter, 'B'], ['الف', 'ب'].join(delimiter)],
-  ])('fails closed for %s', async (_label, source, translated) => {
-    const original = Array.isArray(source) ? source.join(delimiter) : source;
-    const sourceItems = Array.isArray(source) ? source : ['A', 'B', 'C'];
+    ['original delimiter missing', ['A', 'B', 'C'], ['A', 'B', 'C'].join(' '), ['الف', 'ب', 'ج'].join(delimiter)],
+    ['original delimiter extra', ['A', 'B', 'C'], ['A', 'B', 'C', 'D'].join(delimiter), ['الف', 'ب', 'ج', 'د'].join(delimiter)],
+    ['translated delimiter missing', ['A', 'B', 'C'], ['A', 'B', 'C'].join(delimiter), ['الف', 'ب'].join(' ')],
+    ['translated delimiter extra', ['A', 'B', 'C'], ['A', 'B', 'C'].join(delimiter), ['الف', 'ب', 'ج', 'د'].join(delimiter)],
+    ['source delimiter collision', ['A' + delimiter, 'B'], ['A' + delimiter, 'B'].join(delimiter), ['الف', 'ب'].join(delimiter)],
+    ['translation owned by empty source span', ['A', '', 'B'], ['A', '', 'B'].join(delimiter), ['الف', 'بدون‌منبع', 'ب'].join(delimiter)],
+  ])('fails closed for %s', async (_label, sourceItems, original, translated) => {
     mockCollapsedResponse(original, translated);
 
     await expect(translate(sourceItems)).rejects.toMatchObject({
@@ -755,6 +843,7 @@ describe('GoogleTranslateV2Provider collapsed response reconstruction', () => {
     vi.spyOn(provider, '_executeApiCall').mockImplementation(async (opts) => opts.extractResponse([[
       ['الف' + delimiter + 'ب', 'A' + delimiter + 'B'],
       null,
+      [null, null],
     ]]));
 
     await expect(translate(['A', 'B'])).resolves.toEqual(['الف', 'ب']);
@@ -769,5 +858,83 @@ describe('GoogleTranslateV2Provider collapsed response reconstruction', () => {
     await expect(translate(['A', 'B'])).rejects.toMatchObject({
       type: ErrorTypes.API_RESPONSE_INVALID,
     });
+  });
+
+  it('rejects a structural source delimiter without its translated boundary', async () => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async opts => opts.extractResponse([[
+      ['one', 'A'],
+      ['', '[[---]]'],
+      ['two', 'B'],
+    ]]));
+
+    await expect(translate(['A', 'B'])).rejects.toMatchObject({
+      type: ErrorTypes.API_RESPONSE_INVALID,
+    });
+  });
+
+  it.each([
+    {
+      label: 'unowned translated row',
+      segments: [
+        ['stray', ''],
+        ['one', 'first'],
+        ['[[---]]', '[[---]]'],
+        ['two', 'second'],
+      ],
+    },
+    {
+      label: 'translated content in an empty span',
+      segments: [
+        ['one[[---]]stray', 'first[[---]]'],
+        ['two', 'second'],
+      ],
+    },
+  ])('rejects $label without a source owner', async ({ segments }) => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async opts =>
+      opts.extractResponse([segments])
+    );
+
+    await expect(translate(['first', 'second'])).rejects.toMatchObject({
+      type: ErrorTypes.API_RESPONSE_INVALID,
+    });
+  });
+
+  it.each([
+    [['translation', null]],
+    [[null, 'source']],
+    [[42, 'source']],
+    [['translation', 42]],
+  ])('rejects non-null rows with malformed fields: %o', async row => {
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async opts => opts.extractResponse([[row]]));
+
+    await expect(translate(['source', 'second'])).rejects.toMatchObject({
+      type: ErrorTypes.API_RESPONSE_INVALID,
+    });
+  });
+});
+
+describe('GoogleTranslateV2Provider client routing', () => {
+  let provider;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    provider = new GoogleTranslateV2Provider();
+  });
+
+  it.each([
+    [{ isFirefox: false, isMobile: false }, 't'],
+    [{ isFirefox: true, isMobile: false }, 'gtx'],
+    [{ isFirefox: false, isMobile: true }, 'gtx'],
+  ])('keeps the established client route for browser info %o', async (browserInfo, client) => {
+    vi.mocked(getBrowserInfoSync).mockReturnValue(browserInfo);
+    let requestUrl;
+    vi.spyOn(provider, '_executeApiCall').mockImplementation(async options => {
+      requestUrl = options.url;
+      return options.extractResponse([[[ 'translation', 'source' ]]]);
+    });
+
+    await provider._translateChunk(['source'], 'en', 'fa', 'page', null, 0, 1, 0, 1, {});
+
+    expect(new URL(requestUrl).searchParams.get('client')).toBe(client);
   });
 });

@@ -20,19 +20,14 @@ import { formatGoogleDictionaryMarkdown } from "./utils/GoogleDictionaryMarkdown
 
 const logger = getScopedLogger(LOG_COMPONENTS.PROVIDERS, 'GoogleTranslateV2');
 
-function countExactDelimiters(value, delimiter) {
-  if (typeof value !== 'string' || !delimiter) return 0;
-  return value.split(delimiter).length - 1;
+const GOOGLE_V2_DELIMITER = '[[---]]';
+const GOOGLE_V2_DELIMITER_PATTERN = /\s*\[\[---\]\]\s*/gu;
+
+function countV2Delimiters(value) {
+  return typeof value === 'string' ? [...value.matchAll(GOOGLE_V2_DELIMITER_PATTERN)].length : 0;
 }
 
-function isCollapsedResponseCandidate(translated, original, delimiter) {
-  if (typeof translated !== 'string' || typeof original !== 'string') return false;
-  if (original.trim() === delimiter.trim()) return false;
-  return countExactDelimiters(original, delimiter) > 0
-    && countExactDelimiters(translated, delimiter) > 0;
-}
-
-function normalizeCollapsedSourceText(value) {
+function normalizeV2SourceEcho(value) {
   return String(value ?? '')
     .replace(/\u00A0/g, ' ')
     .replace(/[\u200B-\u200D\uFEFF\u200E\u200F]/gu, '')
@@ -236,97 +231,100 @@ export class GoogleTranslateV2Provider extends BaseTranslateProvider {
             return { translatedText, candidateText: candidateText.trim() };
           }
 
-          // For multiple segments, reconstruct the array to prevent delimiter leakage.
-          // Multiple segments NEVER use dj=1 in our implementation, so we keep the legacy logic.
+          // Reconstruct every requested item from source-verified, ordered boundaries.
           const segments = data[0];
           if (!Array.isArray(segments)) {
             const error = new Error('Google V2 response has invalid segment data');
             error.type = ErrorTypes.API_RESPONSE_INVALID;
             throw error;
           }
-          const results = new Array(chunkTexts.length).fill("");
-          let currentIdx = 0;
-          let inDelimiterZone = false;
-          const collapsedCandidates = [];
-          let malformedResponseRow = false;
-
-          const delimiterToken = TRANSLATION_CONSTANTS.TEXT_DELIMITER.trim();
-          for (const segment of segments) {
-            if (segment == null) continue;
-            if (!Array.isArray(segment)) {
-              malformedResponseRow = true;
-              continue;
-            }
-
-            const trans = segment[0] || "";
-            const orig = segment[1] || "";
-
-            if (isCollapsedResponseCandidate(trans, orig, TRANSLATION_CONSTANTS.TEXT_DELIMITER)) {
-              collapsedCandidates.push({
-                startIndex: currentIdx,
-                original: orig,
-                translated: trans,
-              });
-              continue;
-            }
-
-            const isStructuralDelimiter = orig.trim() === delimiterToken;
-
-            if (isStructuralDelimiter) {
-              if (!inDelimiterZone) {
-                currentIdx++;
-                inDelimiterZone = true;
-              }
-              continue;
-            }
-
-            // Delimiter-like orig WITH meaningful translated text is real content.
-            // Also: any non-delimiter orig is real content. In both cases, write
-            // the translation to the current logical slot.
-            inDelimiterZone = false;
-            if (currentIdx < results.length) {
-              const cleanTrans = TraditionalTextProcessor.scrubBidiArtifacts(trans);
-              results[currentIdx] += cleanTrans;
-            }
-          }
-
-          let hasEmpty = results.some((r, i) => !r.trim() && chunkTexts[i] && getTextInfo(chunkTexts[i]).text.trim());
-          if (hasEmpty && collapsedCandidates.length === 1 && !malformedResponseRow) {
-            const candidate = collapsedCandidates[0];
-            const originalParts = candidate.original.split(TRANSLATION_CONSTANTS.TEXT_DELIMITER);
-            const translatedParts = candidate.translated.split(TRANSLATION_CONSTANTS.TEXT_DELIMITER);
-            const spanLength = originalParts.length;
-            const spanEnd = candidate.startIndex + spanLength;
-            const sourceCollision = chunkTexts
-              .slice(candidate.startIndex, spanEnd)
-              .some((item) => getTextInfo(item).text.includes(TRANSLATION_CONSTANTS.TEXT_DELIMITER));
-            const sourceSpan = chunkTexts.slice(candidate.startIndex, spanEnd);
-            const originalMatchesSource = sourceSpan.length === originalParts.length
-              && originalParts.every((part, index) => normalizeCollapsedSourceText(part)
-                === normalizeCollapsedSourceText(getTextInfo(sourceSpan[index]).text));
-            const overlapsOwnedOutput = results
-              .slice(candidate.startIndex, spanEnd)
-              .some((result) => result.trim().length > 0);
-            const validCounts = spanLength > 1
-              && translatedParts.length === spanLength
-              && originalParts.length - 1 === countExactDelimiters(candidate.original, TRANSLATION_CONSTANTS.TEXT_DELIMITER)
-              && translatedParts.length - 1 === countExactDelimiters(candidate.translated, TRANSLATION_CONSTANTS.TEXT_DELIMITER)
-              && spanEnd <= chunkTexts.length
-              && originalMatchesSource;
-
-            if (validCounts && !sourceCollision && !overlapsOwnedOutput) {
-              translatedParts.forEach((part, index) => {
-                results[candidate.startIndex + index] = TraditionalTextProcessor.scrubBidiArtifacts(part);
-              });
-              hasEmpty = results.some((r, i) => !r.trim() && chunkTexts[i] && getTextInfo(chunkTexts[i]).text.trim());
-            }
-          }
-
-          if (hasEmpty || malformedResponseRow) {
-            const error = new Error('Google V2 response omitted a translated segment');
+          const sourceTexts = chunkTexts.map(item => getTextInfo(item).text);
+          const failReconstruction = () => {
+            const error = new Error('Google V2 response has invalid multi-item boundaries');
             error.type = ErrorTypes.API_RESPONSE_INVALID;
             throw error;
+          };
+          if (sourceTexts.some(text => text.includes(GOOGLE_V2_DELIMITER))) failReconstruction();
+
+          const rows = [];
+          for (const segment of segments) {
+            if (segment == null) continue;
+            if (!Array.isArray(segment)) failReconstruction();
+            if (segment[0] === null && segment[1] === null) continue;
+            if (typeof segment[0] !== 'string' || typeof segment[1] !== 'string') failReconstruction();
+            const translated = segment[0];
+            const original = segment[1];
+            rows.push({ translated, original });
           }
+
+          const rowDelimiterCount = rows.reduce((total, row) =>
+            total + countV2Delimiters(row.original) + countV2Delimiters(row.translated), 0);
+          const joinedOriginal = rows.map(row => row.original).join('');
+          const joinedTranslated = rows.map(row => row.translated).join('');
+          if (countV2Delimiters(joinedOriginal) + countV2Delimiters(joinedTranslated) !== rowDelimiterCount) {
+            failReconstruction();
+          }
+
+          const originalParts = [];
+          const translatedParts = [];
+          let originalPart = '';
+          let translatedPart = '';
+          let inStructuralDelimiterZone = false;
+          for (const row of rows) {
+            const originalDelimiters = countV2Delimiters(row.original);
+            const translatedDelimiters = countV2Delimiters(row.translated);
+            const structuralDelimiter = row.original.trim() === GOOGLE_V2_DELIMITER;
+            if (structuralDelimiter) {
+              if (originalDelimiters !== translatedDelimiters || translatedDelimiters !== 1
+                || row.translated.replace(GOOGLE_V2_DELIMITER_PATTERN, '').trim()) {
+                failReconstruction();
+              }
+              if (inStructuralDelimiterZone) {
+                const nextSourceIndex = originalParts.length;
+                if (nextSourceIndex < sourceTexts.length - 1
+                  && !normalizeV2SourceEcho(sourceTexts[nextSourceIndex])) {
+                  originalParts.push(originalPart);
+                  translatedParts.push(translatedPart);
+                  originalPart = '';
+                  translatedPart = '';
+                }
+                continue;
+              }
+              originalParts.push(originalPart);
+              translatedParts.push(translatedPart);
+              originalPart = '';
+              translatedPart = '';
+              inStructuralDelimiterZone = true;
+              continue;
+            }
+            inStructuralDelimiterZone = false;
+            if (originalDelimiters !== translatedDelimiters) failReconstruction();
+            const originals = row.original.split(GOOGLE_V2_DELIMITER_PATTERN);
+            const translations = row.translated.split(GOOGLE_V2_DELIMITER_PATTERN);
+            if (originals.length !== translations.length) failReconstruction();
+            for (let index = 0; index < originals.length; index++) {
+              if (!normalizeV2SourceEcho(originals[index]) && translations[index].trim()) failReconstruction();
+              originalPart += originals[index];
+              translatedPart += translations[index];
+              if (index < originals.length - 1) {
+                originalParts.push(originalPart);
+                translatedParts.push(translatedPart);
+                originalPart = '';
+                translatedPart = '';
+              }
+            }
+          }
+          originalParts.push(originalPart);
+          translatedParts.push(translatedPart);
+          if (originalParts.length !== chunkTexts.length || translatedParts.length !== chunkTexts.length
+            || originalParts.some((part, index) => normalizeV2SourceEcho(part)
+              !== normalizeV2SourceEcho(sourceTexts[index]))) failReconstruction();
+
+          const results = translatedParts.map((part, index) => {
+            const clean = TraditionalTextProcessor.scrubBidiArtifacts(part);
+            if (sourceTexts[index].trim() ? !clean.trim() : clean.trim()) failReconstruction();
+            return clean;
+          });
 
           this._setExecutionDetectedLanguage(options, detectedLanguage);
 
