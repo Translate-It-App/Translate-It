@@ -80,7 +80,7 @@ import { TranslationMode } from '@/shared/config/config.js';
 import { CUSTOM_FIXTURE_URL, mapCustomStaleSuccessResponse } from './e2e-benchmark/custom-fixture.mjs';
 import { classifyHeldFetchRelease, matchProviderPhysicalRoot, resolveCustomProviderRoot, selectCustomProviderRoot } from './e2e-benchmark/cancellation-probes.mjs';
 import { isValidatedStaleCancellation, parseCustomStaleSuccessScheduling, selectCustomPhysicalOperation, validateStaleSiblingDrain } from './e2e-benchmark/successful-reply-probes.mjs';
-import { waitForHeldFetchCancellationEvidence } from './e2e-benchmark/stale-success-runner.mjs';
+import { classifyStaleSiblingCancellation, selectDelayedStaleResponses, waitForHeldFetchCancellationEvidence } from './e2e-benchmark/stale-success-runner.mjs';
 import { shouldRunProviderPerformanceLane } from './e2e-benchmark/scenario-plan.mjs';
 import { installTimedCallThrough } from './e2e-benchmark/trace.mjs';
 
@@ -92,6 +92,56 @@ function deferred() {
 }
 
 describe('successful stale Page reply probe', () => {
+  it('selects every uniquely correlated concurrent A sibling for ordered post-invalidation settlement', () => {
+    const first = { record: { role: 'stale-A-sibling', requestId: 'fetch-2', batchMessageId: 'batch-2',
+      networkId: 'network-2', targetId: 'target-cdp' }, pageSessionId: 'A' };
+    const second = { record: { role: 'stale-A-sibling', requestId: 'fetch-3', batchMessageId: 'batch-3',
+      networkId: 'network-3', targetId: 'target-cdp' }, pageSessionId: 'A' };
+    const unrelated = { ...first, record: { ...first.record, requestId: 'fetch-B' }, pageSessionId: 'B' };
+    expect(selectDelayedStaleResponses([first, unrelated, second], 'A', 'batch-1')).toMatchObject({
+      requests: [first, second], issues: [],
+    });
+    expect(selectDelayedStaleResponses([first, { ...second, record: { ...second.record, requestId: 'fetch-2' } }], 'A', 'batch-1')
+      .issues).toContain('delayed A responses contain duplicate Fetch or provider message identities');
+    expect(selectDelayedStaleResponses([first], 'A', 'batch-2').issues)
+      .toContain('delayed A response lacks unique held Fetch/provider correlation');
+    expect(selectDelayedStaleResponses([], 'A', 'batch-1').issues)
+      .toContain('no concurrent held A sibling response was observed for A');
+  });
+
+  it('classifies a sibling only after exact post-invalidation cancellation settles every layer', () => {
+    const evidence = {
+      held: {
+        requestId: 'fetch-A2', sessionId: 'cdp-session', targetId: 'target-cdp',
+        networkId: 'network-A2',
+        pageSessionId: 'page-A', batchMessageId: 'batch-A2', invalidationSequence: 12,
+        controllerAbortedAtPause: false, controllerAbortedAfterInvalidation: { aborted: true },
+      },
+      releaseOutcome: { ok: false, error: 'Invalid InterceptionId.' },
+      root: { sessionId: 'page-A', messageId: 'batch-A2', status: 'rejected', settledSequence: 18 },
+      physical: { sessionId: 'page-A', messageId: 'batch-A2', status: 'rejected',
+        controllerAbortedAtEnd: true, settledSequence: 17 },
+      abort: { sessionId: 'page-A', messageId: 'batch-A2', sequence: 14 },
+      networkEvent: { sessionId: 'cdp-session', targetId: 'target-cdp', params: {
+        requestId: 'network-A2', canceled: true, errorText: 'net::ERR_ABORTED',
+      } },
+    };
+    expect(classifyStaleSiblingCancellation(evidence)).toMatchObject({ ok: true, issues: [] });
+    expect(classifyStaleSiblingCancellation({
+      ...evidence,
+      networkEvent: { ...evidence.networkEvent, params: { ...evidence.networkEvent.params, requestId: 'wrong-network-id' } },
+    }).ok).toBe(false);
+    expect(classifyStaleSiblingCancellation({
+      ...evidence, held: { ...evidence.held, controllerAbortedAtPause: true },
+    }).ok).toBe(false);
+    expect(classifyStaleSiblingCancellation({
+      ...evidence, networkEvent: { ...evidence.networkEvent, params: { ...evidence.networkEvent.params, canceled: false } },
+    }).ok).toBe(false);
+    expect(classifyStaleSiblingCancellation({
+      ...evidence, physical: { ...evidence.physical, status: 'fulfilled' },
+    }).ok).toBe(false);
+  });
+
   it('correlates the real Page batch conversion to AI-generated positional Custom wire IDs', async () => {
     const pageItems = [{ id: 'page-item-41', t: 'first source' }, { id: 'page-item-92', t: 'second source' }];
     let texts;

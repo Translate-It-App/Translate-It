@@ -15,7 +15,7 @@ import {
   validateCancellationSetup,
   validateMatchedCancellation,
   validateReplacementOwnership,
-  validateSingleHeldRequest,
+  validateHeldRequests,
 } from './e2e-benchmark/cancellation-probes.mjs';
 
 describe('Sliced discovery cancellation probe evidence', () => {
@@ -35,12 +35,17 @@ describe('Sliced discovery cancellation probe evidence', () => {
     expect(validateCancellationSetup({ ...valid, acceptedIds: firstBatchIds.slice(1) }).ok).toBe(false);
   });
 
-  it('refuses to reuse one HTTP correlation proof for multiple held batches or another owner', () => {
-    const held = { pageSessionId: 'A', requestId: 'fetch-1', batchMessageId: 'batch-1', targetIds: ['target-21'] };
-    expect(validateSingleHeldRequest([held], 'A').ok).toBe(true);
-    expect(validateSingleHeldRequest([held, { ...held, requestId: 'fetch-2' }], 'A').ok).toBe(false);
-    expect(validateSingleHeldRequest([held], 'B').ok).toBe(false);
-    expect(validateSingleHeldRequest([{ ...held, batchMessageId: null }], 'A').ok).toBe(false);
+  it('requires every concurrent held Fetch request to have unique complete ownership correlation', () => {
+    const held = { pageSessionId: 'A', requestId: 'fetch-1', networkId: 'network-1', targetId: 'target-cdp',
+      batchMessageId: 'batch-1', targetIds: ['target-21'] };
+    expect(validateHeldRequests([held], 'A').ok).toBe(true);
+    expect(validateHeldRequests([held, { ...held, requestId: 'fetch-2', networkId: 'network-2',
+      batchMessageId: 'batch-2' }], 'A').ok).toBe(true);
+    expect(validateHeldRequests([], 'A').ok).toBe(false);
+    expect(validateHeldRequests([held], 'B').ok).toBe(false);
+    expect(validateHeldRequests([{ ...held, batchMessageId: null }], 'A').ok).toBe(false);
+    expect(validateHeldRequests([held, { ...held, requestId: 'fetch-2' }], 'A').issues)
+      .toContain('duplicate held provider message ID batch-1');
   });
 
   it('requires the actual matching service-cancel success before a later controller abort', () => {

@@ -1,5 +1,5 @@
 import { mapEdgeResponse, validateEffectiveSettings } from './metrics.mjs';
-import { classifyHeldFetchRelease, validateActiveReplacementCheckpoint, validateCancellationQuiescence, validateCancellationSetup, validateMatchedCancellation, validatePostInvalidationEvidence, validateReplacementOwnership, validateSingleHeldRequest } from './cancellation-probes.mjs';
+import { classifyHeldFetchRelease, validateActiveReplacementCheckpoint, validateCancellationQuiescence, validateCancellationSetup, validateMatchedCancellation, validatePostInvalidationEvidence, validateReplacementOwnership, validateHeldRequests } from './cancellation-probes.mjs';
 
 export function createCancellationCommandSender({ send, now, record }) {
   return async (action, data) => {
@@ -261,9 +261,9 @@ export async function runCancellationProbe({ trial, fixture, page, worker, probe
     if (!effectiveSettingsB.ok) throw new Error(`Replacement B changed effective fixture settings: ${effectiveSettingsB.issues.join('; ')}`);
     heldB = await waitHeldForSession(sessionIdB);
     const heldBRequestsBeforeRelease = cancellationControl.heldRequests.filter(item => item.pageSessionId === sessionIdB && !item.record.released);
-    const singleHeldBValidation = validateSingleHeldRequest(heldBRequestsBeforeRelease.map(item => item.record), sessionIdB);
-    trial.cancellation.singleHeldBValidation = singleHeldBValidation;
-    if (!singleHeldBValidation.ok) throw new Error(singleHeldBValidation.issues.join('; '));
+    const heldBValidation = validateHeldRequests(heldBRequestsBeforeRelease.map(item => item.record), sessionIdB);
+    trial.cancellation.heldBValidation = heldBValidation;
+    if (!heldBValidation.ok) throw new Error(heldBValidation.issues.join('; '));
     workerAtBStart = await workerSnapshot(sessionIdA);
     trial.cancellation.workerAtBStart = workerAtBStart;
     const trustedBStart = (await contentSnapshot(sessionIdB)).operations.find(operation => operation.kind === 'lifecycle.delivery'
@@ -320,9 +320,9 @@ export async function runCancellationProbe({ trial, fixture, page, worker, probe
   }
   cancellationControl.releaseAllA = true;
   const heldARequests = cancellationControl.heldRequests.filter(item => item.pageSessionId === sessionIdA).map(item => item.record);
-  const singleHeldAValidation = validateSingleHeldRequest(heldARequests, sessionIdA);
-  trial.cancellation.singleHeldAValidation = singleHeldAValidation;
-  if (!singleHeldAValidation.ok) throw new Error(singleHeldAValidation.issues.join('; '));
+  const heldAValidation = validateHeldRequests(heldARequests, sessionIdA);
+  trial.cancellation.heldAValidation = heldAValidation;
+  if (!heldAValidation.ok) throw new Error(heldAValidation.issues.join('; '));
   for (const held of heldARequests) await releaseHeld(held, 'fulfill');
 
   const quiescentA = await until(async () => {
@@ -363,19 +363,47 @@ export async function runCancellationProbe({ trial, fixture, page, worker, probe
   const abortAfterCancelBegin = Number.isInteger(controllerAbort?.sequence)
     && Number.isInteger(cancelServiceCall?.sequence) && controllerAbort.sequence > cancelServiceCall.sequence;
   const heldFetchClassifications = heldARequests.map(request => {
+    const requestRoot = quiescentA.worker.providerRoots.find(item => item.messageId === request.batchMessageId
+      && item.sessionId === sessionIdA);
+    const requestPhysical = quiescentA.worker.ledger.operations.find(item => item.kind === 'provider.physical'
+      && item.messageId === request.batchMessageId && item.sessionId === sessionIdA);
+    const requestController = quiescentA.worker.controllers.find(item => item.messageId === request.batchMessageId
+      && item.sessionId === sessionIdA);
+    const requestCancel = quiescentA.worker.ledger.operations.find(item => item.kind === 'service.cancelRequest'
+      && item.messageId === request.batchMessageId && item.sessionId === sessionIdA);
+    const requestAbort = quiescentA.worker.ledger.operations.find(item => item.kind === 'controller.abort'
+      && item.messageId === request.batchMessageId && item.sessionId === sessionIdA);
     const classification = classifyHeldFetchRelease({
       heldRequestId: request.requestId,
       matchedRequestId: request.requestId,
       releaseOutcome: request.releaseOutcome,
       networkCanceled: request.networkCanceled,
-      controllerAborted: heldController?.aborted === true && controllerAbort?.sequence > cancelServiceCall?.sequence,
-      cancelTargetMatched: cancelTargetMatched && abortAfterCancelBegin,
-      providerRootStatus: heldRoot?.status,
-      physicalStatus: heldPhysical?.status,
-      physicalControllerAborted: heldPhysical?.controllerAbortedAtEnd,
-      controllerAbortSequence: controllerAbort?.sequence,
-      providerRootSettledSequence: heldRoot?.settledSequence,
-      physicalSettledSequence: heldPhysical?.settledSequence,
+      controllerAborted: requestController?.aborted === true && requestAbort?.sequence > requestCancel?.sequence,
+      cancelTargetMatched: validateMatchedCancellation({
+        sessionId: sessionIdA, messageId: request.batchMessageId, serviceCall: requestCancel,
+        abortEvent: requestAbort, controller: requestController,
+      }).ok,
+      providerRootStatus: requestRoot?.status,
+      physicalStatus: requestPhysical?.status,
+      physicalControllerAborted: requestPhysical?.controllerAbortedAtEnd,
+      controllerAbortSequence: requestAbort?.sequence,
+      providerRootSettledSequence: requestRoot?.settledSequence,
+      physicalSettledSequence: requestPhysical?.settledSequence,
+      requireExactCorrelation: true,
+      correlation: {
+        fetchRequestId: request.requestId, fetchSessionId: request.sessionId,
+        fetchTargetId: request.targetId, networkSessionId: request.sessionId,
+        networkTargetId: request.targetId, networkId: request.networkId,
+        pageSessionId: request.pageSessionId, providerMessageId: request.batchMessageId,
+        controllerSessionId: requestController?.sessionId, controllerMessageId: requestController?.messageId,
+        rootSessionId: requestRoot?.sessionId, rootMessageId: requestRoot?.messageId,
+        physicalSessionId: requestPhysical?.sessionId, physicalMessageId: requestPhysical?.messageId,
+        invalidationObserved: Number.isInteger(invalidationSequence),
+        networkEventMatched: trial.cancellation.networkEvents.some(event => event.sessionId === request.sessionId
+          && event.targetId === request.targetId && event.params?.requestId === request.networkId
+          && event.method === 'Network.loadingFailed'),
+        networkCanceled: request.networkCanceled === true,
+      },
     });
     request.releaseClassification = classification;
     const heldControl = cancellationControl.heldRequests.find(item => item.record === request);
