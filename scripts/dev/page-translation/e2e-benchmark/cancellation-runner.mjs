@@ -11,6 +11,23 @@ export function createCancellationCommandSender({ send, now, record }) {
   };
 }
 
+export async function waitForHeldNetworkCancellation({ held, networkEvents, until }) {
+  const event = await until(() => {
+    const matches = networkEvents().filter(event => event.method === 'Network.loadingFailed'
+      && event.sessionId === held.sessionId && event.targetId === held.targetId
+      && event.params?.requestId === held.networkId);
+    if (matches.length > 1) throw new Error(`Multiple Network cancellation events matched held Fetch ${held.requestId}.`);
+    const event = matches[0];
+    if (!event) return null;
+    if (event.params?.canceled !== true) {
+      throw new Error(`Network loadingFailed for held Fetch ${held.requestId} was not classified as canceled.`);
+    }
+    return event;
+  }, 5_000);
+  if (!event) throw new Error(`Held Fetch ${held.requestId} lacks bounded correlated Network cancellation evidence.`);
+  return event;
+}
+
 export async function runCancellationProbe({ trial, fixture, page, worker, probe, measurement, helpers }) {
   const { fixtureConfig, originals, originalById } = fixture;
   const { chrome, pageSession, contentContext, evaluate } = page;
@@ -65,7 +82,7 @@ export async function runCancellationProbe({ trial, fixture, page, worker, probe
   const waitHeldForSession = owner => until(() => cancellationControl.heldRequests
     .filter(request => request.pageSessionId === owner && !request.released)
     .map(request => request.record).find(Boolean) ?? null, 30_000);
-  const releaseHeld = async (held, action = 'fulfill', failReason = null) => {
+  const releaseHeld = async (held, action = 'fulfill', failReason = null, { expectNetworkCancellation = false } = {}) => {
     const control = cancellationControl.heldRequests.find(item => item.record === held);
     if (!control) throw new Error(`Held Fetch ${held?.requestId ?? 'unknown'} is not owned by this trial.`);
     held.releaseAction = action;
@@ -76,9 +93,12 @@ export async function runCancellationProbe({ trial, fixture, page, worker, probe
       : { errorReason: failReason ?? 'Aborted' };
     await control.reservation.release(action, detail);
     await until(() => held.handlerSettled && held.releaseOutcome ? held : null, 10_000);
-    held.networkCanceled = trial.cancellation.networkEvents.some(event => event.method === 'Network.loadingFailed'
-      && event.sessionId === held.sessionId && event.targetId === held.targetId
-      && event.params?.requestId === held.networkId && event.params?.canceled === true);
+    if (expectNetworkCancellation) {
+      held.networkEvent = await waitForHeldNetworkCancellation({
+        held, networkEvents: () => trial.cancellation.networkEvents, until,
+      });
+      held.networkCanceled = held.networkEvent.params.canceled === true;
+    }
     return held;
   };
   const validateDomState = (snapshot, translatedIds, stage, { restored = false } = {}) => {
@@ -323,7 +343,7 @@ export async function runCancellationProbe({ trial, fixture, page, worker, probe
   const heldAValidation = validateHeldRequests(heldARequests, sessionIdA);
   trial.cancellation.heldAValidation = heldAValidation;
   if (!heldAValidation.ok) throw new Error(heldAValidation.issues.join('; '));
-  for (const held of heldARequests) await releaseHeld(held, 'fulfill');
+  for (const held of heldARequests) await releaseHeld(held, 'fulfill', null, { expectNetworkCancellation: true });
 
   const quiescentA = await until(async () => {
     const content = await contentSnapshot(sessionIdA);
@@ -399,9 +419,10 @@ export async function runCancellationProbe({ trial, fixture, page, worker, probe
         rootSessionId: requestRoot?.sessionId, rootMessageId: requestRoot?.messageId,
         physicalSessionId: requestPhysical?.sessionId, physicalMessageId: requestPhysical?.messageId,
         invalidationObserved: Number.isInteger(invalidationSequence),
-        networkEventMatched: trial.cancellation.networkEvents.some(event => event.sessionId === request.sessionId
-          && event.targetId === request.targetId && event.params?.requestId === request.networkId
-          && event.method === 'Network.loadingFailed'),
+        networkEventMatched: request.networkEvent?.sessionId === request.sessionId
+          && request.networkEvent?.targetId === request.targetId
+          && request.networkEvent?.params?.requestId === request.networkId
+          && request.networkEvent?.method === 'Network.loadingFailed',
         networkCanceled: request.networkCanceled === true,
       },
     });

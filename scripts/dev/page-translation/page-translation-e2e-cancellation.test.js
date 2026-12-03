@@ -17,6 +17,7 @@ import {
   validateReplacementOwnership,
   validateHeldRequests,
 } from './e2e-benchmark/cancellation-probes.mjs';
+import { waitForHeldNetworkCancellation } from './e2e-benchmark/cancellation-runner.mjs';
 
 describe('Sliced discovery cancellation probe evidence', () => {
   it('parses only the three explicit cancellation cases', () => {
@@ -46,6 +47,48 @@ describe('Sliced discovery cancellation probe evidence', () => {
     expect(validateHeldRequests([{ ...held, batchMessageId: null }], 'A').ok).toBe(false);
     expect(validateHeldRequests([held, { ...held, requestId: 'fetch-2' }], 'A').issues)
       .toContain('duplicate held provider message ID batch-1');
+  });
+
+  it('waits for the exact delayed Network cancellation event before returning evidence', async () => {
+    const held = { requestId: 'fetch-1', sessionId: 'cdp-session', targetId: 'target-1', networkId: 'network-1' };
+    const events = [{
+      method: 'Network.loadingFailed', sessionId: 'other-session', targetId: 'target-1',
+      params: { requestId: 'network-1', canceled: true },
+    }];
+    let signalPublish;
+    let signalStarted;
+    const started = new Promise(resolve => { signalStarted = resolve; });
+    const publish = new Promise(resolve => { signalPublish = resolve; });
+    const waiting = waitForHeldNetworkCancellation({
+      held,
+      networkEvents: () => events,
+      until: async (read, timeout) => {
+        expect(timeout).toBe(5_000);
+        expect(read()).toBeNull();
+        signalStarted();
+        await publish;
+        return read();
+      },
+    });
+    await started;
+    const matchingEvent = {
+      method: 'Network.loadingFailed', sessionId: 'cdp-session', targetId: 'target-1',
+      params: { requestId: 'network-1', canceled: true, errorText: 'net::ERR_ABORTED' },
+    };
+    events.push(matchingEvent);
+    signalPublish();
+    await expect(waiting).resolves.toBe(matchingEvent);
+  });
+
+  it('fails closed when a held Fetch cancellation event never arrives', async () => {
+    await expect(waitForHeldNetworkCancellation({
+      held: { requestId: 'fetch-2', sessionId: 'cdp-session', targetId: 'target-2', networkId: 'network-2' },
+      networkEvents: () => [],
+      until: async (_read, timeout) => {
+        expect(timeout).toBe(5_000);
+        return null;
+      },
+    })).rejects.toThrow('lacks bounded correlated Network cancellation evidence');
   });
 
   it('requires the actual matching service-cancel success before a later controller abort', () => {
