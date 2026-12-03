@@ -17,6 +17,19 @@
         </p>
       </div>
 
+      <div
+        id="SHOW_UPDATE_NOTIFICATIONS"
+        class="setting-group vertical"
+      >
+        <BaseCheckbox
+          v-model="showUpdateNotifications"
+          :label="t('show_update_notifications_label') || 'Show Update Notifications'"
+        />
+        <p class="setting-description">
+          {{ t('show_update_notifications_description') || 'Receive a notification when Translate It is updated.' }}
+        </p>
+      </div>
+
       <div class="setting-group vertical">
         <label class="setting-label">{{ t('excluded_sites_label') || 'Exclude these sites (comma separated)' }}</label>
         <BaseTextarea
@@ -283,6 +296,9 @@ onUnmounted(() => {
 // --- Settings ---
 
 const enableTranslationHistory = createSetting('ENABLE_TRANSLATION_HISTORY', true)
+const showUpdateNotifications = createSetting('SHOW_UPDATE_NOTIFICATIONS', false, {
+  transformGet: (value) => value === true
+})
 
 const excludedSites = createSetting('EXCLUDED_SITES', [], {
   transformGet: (v) => Array.isArray(v) ? v.join(', ') : v,

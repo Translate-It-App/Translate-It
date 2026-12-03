@@ -208,6 +208,9 @@ async function handleFreshInstallation() {
  */
 async function handleExtensionUpdate() {
   try {
+    const settings = await storageManager.getFresh('SHOW_UPDATE_NOTIFICATIONS');
+    if (settings.SHOW_UPDATE_NOTIFICATIONS !== true) return;
+
     const manifest = browser.runtime.getManifest();
     const version = manifest.version;
 
@@ -329,6 +332,7 @@ export async function manualTriggerMigration() {
  * Manual trigger for testing update notifications (for development)
  */
 export async function triggerTestUpdateNotification() {
+  await migrateConfigSettings();
   await handleExtensionUpdate();
 }
 

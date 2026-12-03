@@ -3,14 +3,18 @@ import { storageManager } from '@/shared/storage/core/StorageCore.js';
 import { runSettingsMigrations } from '@/shared/config/settingsMigrations.js';
 import { PROMPT_REGISTRY } from '@/shared/config/PromptRegistry.js';
 import { getPersistedDefaultSettings } from '@/shared/config/settingsDefaults.js';
+import { utilsFactory } from '@/utils/UtilsFactory.js';
 import {
   runIncrementalSettingsMigrations,
-  handleInstallationEvent
+  handleInstallationEvent,
+  triggerTestUpdateNotification
 } from '@/handlers/lifecycle/InstallHandler.js';
+import browser from 'webextension-polyfill';
 
 vi.mock('@/shared/storage/core/StorageCore.js', () => ({
   storageManager: {
     get: vi.fn(),
+    getFresh: vi.fn(),
     set: vi.fn().mockResolvedValue(true),
     remove: vi.fn().mockResolvedValue(true),
     on: vi.fn(),
@@ -139,6 +143,70 @@ describe('InstallHandler fresh-install persistence', () => {
     expect(persisted.TRANSLATION_API).toBe('edge');
     expect(persisted.GEMINI_MODEL).toBe('gemini-3.5-flash-lite');
     expect(persisted.WEBAI_API_MODEL).toBe('gemini-auto');
+    expect(browser.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['browser_update', 'chrome_update'])(
+    'does not create an update notification for %s events',
+    async reason => {
+      await handleInstallationEvent({ reason });
+
+      expect(runSettingsMigrations).toHaveBeenCalled();
+      expect(browser.notifications.create).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('InstallHandler update notifications', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    storageManager.getFresh.mockImplementation(keys => storageManager.get(keys));
+    runSettingsMigrations.mockResolvedValue({ updates: {}, removals: [], logs: [] });
+    storageManager.get.mockResolvedValue({ SHOW_UPDATE_NOTIFICATIONS: false });
+    utilsFactory.getI18nUtils = vi.fn().mockResolvedValue({
+      getTranslationString: vi.fn(async key => ({
+        name: 'Translate It!',
+        notification_update_title: 'Updated',
+        notification_update_message: '{appName} {version}'
+      })[key])
+    });
+  });
+
+  it.each([{}, { SHOW_UPDATE_NOTIFICATIONS: false }, { SHOW_UPDATE_NOTIFICATIONS: 'true' }])(
+    'does not notify unless the persisted preference is strictly true (%o)',
+    async setting => {
+      storageManager.get.mockResolvedValue(setting);
+
+      await handleInstallationEvent({ reason: 'update' });
+
+      expect(runSettingsMigrations).toHaveBeenCalled();
+      expect(storageManager.getFresh).toHaveBeenCalledWith('SHOW_UPDATE_NOTIFICATIONS');
+      expect(browser.notifications.create).not.toHaveBeenCalled();
+    }
+  );
+
+  it('uses the established notification ID and payload when explicitly enabled', async () => {
+    storageManager.get.mockResolvedValue({ SHOW_UPDATE_NOTIFICATIONS: true });
+
+    await handleInstallationEvent({ reason: 'update' });
+
+    expect(browser.notifications.create).toHaveBeenCalledWith('update-notification', {
+      type: 'basic',
+      iconUrl: 'chrome-extension://x/icons/extension/extension_icon_128.png',
+      title: 'Updated',
+      message: 'Translate It! 0.0.0'
+    });
+    expect(storageManager.getFresh).toHaveBeenCalledWith('SHOW_UPDATE_NOTIFICATIONS');
+  });
+
+  it('does not let the development trigger bypass the setting or migrations', async () => {
+    storageManager.get.mockResolvedValue({});
+
+    await triggerTestUpdateNotification();
+
+    expect(runSettingsMigrations).toHaveBeenCalled();
+    expect(storageManager.getFresh).toHaveBeenCalledWith('SHOW_UPDATE_NOTIFICATIONS');
+    expect(browser.notifications.create).not.toHaveBeenCalled();
   });
 });
 

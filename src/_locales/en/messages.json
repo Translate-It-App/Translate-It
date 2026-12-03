@@ -2034,6 +2034,12 @@
   "excluded_sites_label": {
     "message": "Exclude these sites (comma separated)"
   },
+  "show_update_notifications_label": {
+    "message": "Show Update Notifications"
+  },
+  "show_update_notifications_description": {
+    "message": "Receive a notification when Translate It is updated."
+  },
   "advance_debug_mode_label": {
     "message": "Debug Mode"
   },
