@@ -120,7 +120,7 @@ The `features` array defines what the UI and Orchestrators allow for this provid
 | `configurable` | Supports custom API URLs and model selections. | Used for OpenAI-compatible and Custom providers. |
 | `autoLanguage` | Specialized dictionary-centric language detection. | Used by Vajehyab to prioritize Persian context. |
 
-`supportsPagePerItemAutoDetection` is a separate manifest boolean, not a `features` entry. It defaults to `false`; set it to `true` only when the provider can safely handle each Page AUTO item independently. It bypasses Page's session source-pair resolution for AUTO requests only; it does not imply this behavior from `autoDetect` or `bulk`, and it does not affect explicit sources or other modes. Microsoft Edge is currently the only opted-in provider.
+`supportsPagePerItemAutoDetection` is a separate manifest boolean, not a `features` entry. It defaults to `false`; set it to `true` only when the provider can safely handle each Page AUTO item independently. It bypasses Page's session source-pair resolution for AUTO requests only; it does not imply this behavior from `autoDetect` or `bulk`, and it does not affect explicit sources or other modes. Microsoft Edge and DeepL are opted in. DeepL Free was live-validated; DeepL Pro is assumed compatible from the shared request/parser implementation and has not been live-verified.
 
 ---
 
