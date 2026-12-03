@@ -1440,7 +1440,7 @@ describe('page translation benchmark measurements', () => {
     }).ok).toBe(true);
     expect(validateProviderSchedulerRuntime({ provider: 'edge', optimizationLevel: 3, providerRuntime, scheduler: null }).ok).toBe(false);
     for (const [optimizationLevel, characterLimit, maxConcurrent, pageWorkers, chunkSize, parallelExecution] of [
-      [1, 7500, 1, 1, 50, false], [3, 5000, 4, 2, 25, true], [5, 3000, 8, 4, 10, true],
+      [1, 7500, 1, 1, 50, false], [3, 5000, 6, 3, 25, true], [5, 3000, 8, 4, 10, true],
     ]) {
       const runtime = { provider: 'googlev2', optimizationLevel, batching: { characterLimit }, expectedBatching: { characterLimit }, maxConcurrent, configuredMaxConcurrent: maxConcurrent };
       expect(validateProviderRuntime({ requestedProvider: 'googlev2', requestedOptimizationLevel: optimizationLevel, snapshot: runtime }).ok).toBe(true);
@@ -1632,15 +1632,15 @@ describe('page translation benchmark measurements', () => {
       const result = validateProviderConcurrencyObservations({
         provider: 'googlev2', optimizationLevel, targetCount: 1000,
         logical: { peakLogicalBatchConcurrency: peak }, physical: { peakPhysicalConcurrency: peak },
-        pageWorkerLimit: optimizationLevel === 1 ? 1 : optimizationLevel === 3 ? 2 : 4,
-        providerLimiterCapacity: optimizationLevel === 1 ? 1 : optimizationLevel === 3 ? 4 : 8,
+        pageWorkerLimit: optimizationLevel === 1 ? 1 : optimizationLevel === 3 ? 3 : 4,
+        providerLimiterCapacity: optimizationLevel === 1 ? 1 : optimizationLevel === 3 ? 6 : 8,
       });
       expect(result.ok).toBe(true);
     }
     expect(validateProviderConcurrencyObservations({
       provider: 'googlev2', optimizationLevel: 3, targetCount: 1000,
-      logical: { peakLogicalBatchConcurrency: 3 }, physical: { peakPhysicalConcurrency: 5 },
-      pageWorkerLimit: 2, providerLimiterCapacity: 4,
+      logical: { peakLogicalBatchConcurrency: 4 }, physical: { peakPhysicalConcurrency: 7 },
+      pageWorkerLimit: 3, providerLimiterCapacity: 6,
     }).issues).toEqual(expect.arrayContaining([
       expect.stringContaining('exceeds Page worker limit'), expect.stringContaining('exceeds provider limiter capacity'),
     ]));

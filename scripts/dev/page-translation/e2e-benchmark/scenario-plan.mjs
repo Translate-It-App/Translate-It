@@ -82,7 +82,7 @@ export function validateProviderRuntime({ requestedProvider, requestedOptimizati
     if (!expected || snapshot?.batching?.characterLimit !== 5000) issues.push(`Custom characterLimit mismatch: expected 5000, got ${snapshot?.batching?.characterLimit ?? 'unavailable'}`);
     if (snapshot?.maxConcurrent !== expected) issues.push(`Custom provider limiter mismatch: expected ${expected ?? 'unsupported'}, got ${snapshot?.maxConcurrent ?? 'unavailable'}`);
   } else if (requestedProvider === 'googlev2') {
-    const expected = { 1: { characterLimit: 7500, maxConcurrent: 1 }, 3: { characterLimit: 5000, maxConcurrent: 4 }, 5: { characterLimit: 3000, maxConcurrent: 8 } }[requestedOptimizationLevel];
+    const expected = { 1: { characterLimit: 7500, maxConcurrent: 1 }, 3: { characterLimit: 5000, maxConcurrent: 6 }, 5: { characterLimit: 3000, maxConcurrent: 8 } }[requestedOptimizationLevel];
     if (expected && pageWorkerCap !== undefined) expected.maxConcurrent = pageWorkerCap * 2;
     if (!expected || snapshot?.batching?.characterLimit !== expected.characterLimit) issues.push(`Google V2 characterLimit mismatch: expected ${expected?.characterLimit ?? 'unsupported'}, got ${snapshot?.batching?.characterLimit ?? 'unavailable'}`);
     if (snapshot?.maxConcurrent !== expected?.maxConcurrent) issues.push(`Google V2 provider limiter mismatch: expected ${expected?.maxConcurrent ?? 'unsupported'}, got ${snapshot?.maxConcurrent ?? 'unavailable'}`);

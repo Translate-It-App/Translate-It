@@ -506,14 +506,17 @@ export async function runTrial({ mode, scenario, ordinal, globalRunOrder, phase,
             if (ordinal === 0) cancellationControl.firstBatchBySession.set(sessionId, { messageId: root.messageId, targetIds, texts: body });
             const isInitialSession = sessionId === cancellationControl.initialSessionId
               || (!cancellationControl.initialSessionId && !cancellationControl.replacementSessionId);
-            const selectedMessageId = staleSuccessProbe === 'custom-stale-success' && isInitialSession
-              ? (await evaluate(chrome, pageSession,
-                'window.__pageTranslationBenchmark.successfulReplySnapshot()?.selectedBatch?.messageId', contentContext, false))
+            const selectedReply = staleSuccessProbe
+              ? await evaluate(chrome, pageSession, 'window.__pageTranslationBenchmark.successfulReplySnapshot()', contentContext, false)
               : null;
-            const staleASibling = staleSuccessProbe === 'custom-stale-success' && isInitialSession
-              && typeof selectedMessageId === 'string' && root.messageId !== selectedMessageId;
+            const selectedMessageId = selectedReply?.selectedBatch?.messageId;
+            if (staleSuccessProbe && !selectedMessageId) {
+              throw new Error('Cannot classify stale-success provider request without the exact selected Page batch message ID.');
+            }
+            const staleASibling = !!staleSuccessProbe && isInitialSession && root.messageId !== selectedMessageId;
             const shouldHold = cancellationControl.probe === 'stale-success'
-              ? staleASibling || sessionId === cancellationControl.replacementSessionId && !cancellationControl.releaseReplacement
+              ? staleASibling && !(staleSuccessProbe !== 'custom-stale-success' && cancellationControl.releaseStaleSiblings)
+                || sessionId === cancellationControl.replacementSessionId && !cancellationControl.releaseReplacement
               : isInitialSession
                 ? ordinal > 0 && !cancellationControl.releaseAllA
                 : cancellationControl.probe === 'replacement' && sessionId !== cancellationControl.initialSessionId

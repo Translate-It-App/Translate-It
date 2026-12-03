@@ -37,6 +37,67 @@ export async function waitForHeldFetchCancellationEvidence({ snapshotWorker, net
   }, 5_000);
 }
 
+export function selectDelayedStaleResponses(requests, sessionId, primaryMessageId) {
+  if (!Array.isArray(requests) || !sessionId || !primaryMessageId) return { requests: [], issues: ['stale response barrier identity is unavailable'] };
+  const delayed = requests.filter(item => item.pageSessionId === sessionId && item.record?.role === 'stale-A-sibling');
+  const ids = delayed.map(item => item.record?.requestId);
+  const messages = delayed.map(item => item.record?.batchMessageId);
+  const issues = [];
+  if (!delayed.length) issues.push(`no concurrent held A sibling response was observed for ${sessionId}`);
+  if (delayed.some(item => item.record?.released || !item.record?.requestId || !item.record?.batchMessageId
+      || !item.record?.networkId || !item.record?.targetId || item.record.batchMessageId === primaryMessageId)) {
+    issues.push('delayed A response lacks unique held Fetch/provider correlation');
+  }
+  if (new Set(ids).size !== ids.length || new Set(messages).size !== messages.length) {
+    issues.push('delayed A responses contain duplicate Fetch or provider message identities');
+  }
+  return { requests: delayed, issues };
+}
+
+export function classifyStaleSiblingCancellation({ held, releaseOutcome, root, physical, abort, networkEvent }) {
+  const controllerAbortedAfterInvalidation = held?.controllerAbortedAtPause === false
+    && held?.controllerAbortedAfterInvalidation?.aborted === true;
+  const networkCanceled = networkEvent?.params?.canceled === true
+    && networkEvent?.params?.errorText === 'net::ERR_ABORTED';
+  const classification = classifyHeldFetchRelease({
+    heldRequestId: held?.requestId,
+    matchedRequestId: held?.requestId,
+    releaseOutcome,
+    networkCanceled,
+    controllerAborted: controllerAbortedAfterInvalidation,
+    cancelTargetMatched: abort?.sessionId === held?.pageSessionId && abort?.messageId === held?.batchMessageId,
+    providerRootStatus: root?.status,
+    physicalStatus: physical?.status,
+    physicalControllerAborted: physical?.controllerAbortedAtEnd === true,
+    controllerAbortSequence: abort?.sequence,
+    providerRootSettledSequence: root?.settledSequence,
+    physicalSettledSequence: physical?.settledSequence,
+    requireExactCorrelation: true,
+    correlation: {
+      fetchRequestId: held?.requestId,
+      fetchSessionId: held?.sessionId,
+      fetchTargetId: held?.targetId,
+      networkSessionId: networkEvent?.sessionId,
+      networkTargetId: networkEvent?.targetId,
+      networkId: held?.networkId,
+      pageSessionId: held?.pageSessionId,
+      providerMessageId: held?.batchMessageId,
+      controllerSessionId: abort?.sessionId,
+      controllerMessageId: abort?.messageId,
+      rootSessionId: root?.sessionId,
+      rootMessageId: root?.messageId,
+      physicalSessionId: physical?.sessionId,
+      physicalMessageId: physical?.messageId,
+      invalidationObserved: held?.invalidationSequence != null && controllerAbortedAfterInvalidation,
+      networkEventMatched: networkEvent?.sessionId === held?.sessionId
+        && networkEvent?.targetId === held?.targetId
+        && networkEvent?.params?.requestId === held?.networkId,
+      networkCanceled,
+    },
+  });
+  return classification;
+}
+
 export async function runStaleSuccessProbe({ trial, fixture, page, worker, probe, helpers }) {
   const { fixtureConfig, originals, originalById } = fixture;
   const { chrome, pageSession, contentContext, evaluate } = page;
@@ -98,6 +159,66 @@ export async function runStaleSuccessProbe({ trial, fixture, page, worker, probe
       'window.__pageTranslationBenchmark.successfulReplySnapshot()', contentContext, false),
     until,
   });
+  const cancelInvalidatedASiblings = async () => {
+    cancellationControl.releaseStaleSiblings = true;
+    const selectedDelayed = selectDelayedStaleResponses(cancellationControl.heldRequests, sessionIdA, capturedMessage.messageId);
+    if (selectedDelayed.issues.length) throw new Error(selectedDelayed.issues.join('; '));
+    trial.staleSuccess.responseBarrier = {
+      primaryMessageId: capturedMessage.messageId,
+      delayedRequestIds: selectedDelayed.requests.map(item => item.record.requestId),
+      primaryReplyRemainsGated: true,
+      siblingSettlementOrder: [],
+    };
+    for (const control of selectedDelayed.requests) {
+      const held = control.record;
+      const request = trial.requests.find(item => item.heldFetch === held);
+      if (!request || request.cancellationCorrelation?.pageSessionId !== sessionIdA
+          || request.cancellationCorrelation?.batchMessageId !== held.batchMessageId
+          || held.controllerAbortedAtPause !== false) {
+        throw new Error(`Held A sibling Fetch ${held.requestId} is not uniquely correlated with a live provider controller.`);
+      }
+      const aborted = await until(async () => {
+        const state = await snapshotWorker(held.pageSessionId, [capturedMessage.messageId, held.batchMessageId], [held.pageSessionId]);
+        const controller = state.probe.controllers.find(item => item.sessionId === held.pageSessionId && item.messageId === held.batchMessageId);
+        return controller?.aborted === true ? { controller } : null;
+      }, 5_000);
+      held.controllerAbortedAfterInvalidation = aborted.controller;
+      held.invalidationSequence = invalidationSequence;
+      held.released = true;
+      held.releaseOutcome = await control.reservation.release('fail', {
+        errorReason: 'Aborted', reason: 'A session invalidated before sibling Fetch fulfilled',
+        response: { reason: 'late-A-session-cancelled' },
+      });
+      await until(() => held.handlerSettled ? true : null, 5_000);
+      held.settledOrder = ++causalOrder;
+      held.controllerAborted = held.controllerAbortedAfterInvalidation?.aborted === true;
+      const { root, physical, abort, networkEvent } = await waitForHeldFetchCancellationEvidence({
+        snapshotWorker,
+        networkEvents: () => trial.staleSuccess.networkEvents ?? [],
+        until, sessionId: held.pageSessionId, networkSessionId: held.sessionId, messageId: held.batchMessageId,
+        targetId: held.targetId, networkId: held.networkId,
+      });
+      const classification = classifyStaleSiblingCancellation({
+        held, releaseOutcome: held.releaseOutcome, root, physical, abort, networkEvent,
+      });
+      held.releaseClassification = classification;
+      if (!classification.ok) {
+        throw new Error(`Invalidated A sibling ${held.requestId} cancellation was not positively classified: ${classification.issues.join('; ')}`);
+      }
+      control.reservation.classifyRelease(classification);
+      request.lateCancelledAClassification = classification;
+      request.lateCancelledA = true;
+      request.validatedCancellationAttemptId = request.physicalAttempt?.attemptId ?? null;
+      trial.staleSuccess.responseBarrier.siblingSettlementOrder.push({
+        requestId: held.requestId,
+        messageId: held.batchMessageId,
+        settledOrder: held.settledOrder,
+        releaseOutcome: held.releaseOutcome,
+        releaseClassification: classification,
+        handlerSettled: held.handlerSettled,
+      });
+    }
+  };
 
   const sessionIdA = sessionId;
   trial.staleSuccess.sessionA = sessionIdA;
@@ -191,66 +312,10 @@ export async function runStaleSuccessProbe({ trial, fixture, page, worker, probe
   }
   trial.staleSuccess.invalidation = { command: invalidationCommand, terminalEvent, event: invalidated.event, sequence: invalidationSequence, order: invalidationOrder, dom: afterInvalidation };
 
+  await cancelInvalidatedASiblings();
   if (staleSuccessProbe === 'custom-stale-success') {
     const heldSiblings = cancellationControl.heldRequests.filter(item => item.pageSessionId === sessionIdA
-      && item.record.role === 'stale-A-sibling' && !item.record.released);
-    for (const held of heldSiblings) {
-      const aborted = await until(async () => {
-        const state = await snapshotWorker(sessionIdA, [capturedMessage.messageId, held.batchMessageId], [sessionIdA]);
-        const controller = state.probe.controllers.find(item => item.sessionId === sessionIdA && item.messageId === held.batchMessageId);
-        return controller?.aborted === true ? { controller } : null;
-      }, 5_000);
-      held.controllerAbortedAfterInvalidation = aborted.controller;
-      held.record.controllerAbortedAfterInvalidation = aborted.controller;
-      held.record.invalidationSequence = invalidationSequence;
-      held.released = true;
-      held.releaseOutcome = await held.reservation.release('fail', {
-        errorReason: 'Aborted', reason: 'A session invalidated before Custom sibling Fetch fulfilled',
-        response: { reason: 'late-A-session-cancelled' },
-      });
-      await until(() => held.record.handlerSettled ? true : null, 5_000);
-      held.record.settledOrder = ++causalOrder;
-      held.record.controllerAborted = held.record.controllerAbortedAfterInvalidation?.aborted === true;
-      const requestRecord = held.reservation.requestRecord;
-      const { root, physical, abort, networkEvent } = await waitForHeldFetchCancellationEvidence({
-        snapshotWorker,
-        networkEvents: () => trial.staleSuccess.networkEvents ?? [],
-        until, sessionId: sessionIdA, networkSessionId: held.sessionId, messageId: held.batchMessageId,
-        targetId: held.targetId, networkId: held.networkId,
-      });
-      const classification = classifyHeldFetchRelease({
-        heldRequestId: held.requestId, matchedRequestId: held.reservation.requestId,
-        releaseOutcome: held.releaseOutcome, networkCanceled: networkEvent?.params?.canceled === true
-          && networkEvent.params.errorText === 'net::ERR_ABORTED',
-        controllerAborted: held.record.controllerAborted,
-        cancelTargetMatched: abort?.sessionId === sessionIdA && abort?.messageId === held.batchMessageId,
-        providerRootStatus: root?.status, physicalStatus: physical?.status,
-        physicalControllerAborted: physical?.controllerAbortedAtEnd === true,
-        controllerAbortSequence: abort?.sequence,
-        providerRootSettledSequence: root?.settledSequence,
-        physicalSettledSequence: physical?.settledSequence,
-        requireExactCorrelation: true,
-        correlation: {
-          fetchRequestId: held.reservation.requestId, fetchSessionId: held.reservation.sessionId,
-          fetchTargetId: requestRecord.targetId, networkSessionId: networkEvent?.sessionId,
-          networkTargetId: networkEvent?.targetId, networkId: networkEvent?.params?.requestId,
-          pageSessionId: held.pageSessionId, providerMessageId: held.batchMessageId,
-          controllerSessionId: abort?.sessionId, controllerMessageId: abort?.messageId,
-          rootSessionId: root?.sessionId, rootMessageId: root?.messageId,
-          physicalSessionId: physical?.sessionId, physicalMessageId: physical?.messageId,
-          invalidationObserved: held.record.invalidationSequence === invalidationSequence,
-          networkEventMatched: !!networkEvent,
-          networkCanceled: networkEvent?.params?.canceled === true && networkEvent.params.errorText === 'net::ERR_ABORTED',
-        },
-      });
-      held.record.releaseClassification = classification;
-      if (classification.ok) {
-        held.reservation.classifyRelease(classification);
-        requestRecord.lateCancelledAClassification = classification;
-        requestRecord.lateCancelledA = true;
-        requestRecord.validatedCancellationAttemptId = requestRecord.physicalAttempt?.attemptId ?? null;
-      } else throw new Error(`Custom stale-A sibling release was not positively classified${held.releaseOutcome?.error === 'Invalid InterceptionId.' ? ' after Invalid InterceptionId.' : ''}: ${classification.issues.join('; ')}`);
-    }
+      && item.record.role === 'stale-A-sibling');
     const siblings = await until(async () => {
       const state = await snapshotWorker(sessionIdA, [capturedMessage.messageId], [sessionIdA]);
       const otherRoots = state.probe.providerRoots.filter(root => root.sessionId === sessionIdA

@@ -413,15 +413,27 @@ export function validateCancellationSetup({ sessionId, firstBatchIds, acceptedId
   return { ok: issues.length === 0, issues };
 }
 
-export function validateSingleHeldRequest(requests, sessionId) {
+export function validateHeldRequests(requests, sessionId) {
   const issues = [];
-  if (!Array.isArray(requests) || requests.length !== 1) issues.push(`expected exactly one held request for ${sessionId}, got ${Array.isArray(requests) ? requests.length : 'unavailable'}`);
-  const request = Array.isArray(requests) && requests.length === 1 ? requests[0] : null;
-  if (request && (request.pageSessionId !== sessionId || typeof request.requestId !== 'string'
-      || typeof request.batchMessageId !== 'string' || !Array.isArray(request.targetIds))) {
-    issues.push(`held request is not fully correlated to ${sessionId}`);
+  if (!Array.isArray(requests) || !requests.length) issues.push(`expected one or more held requests for ${sessionId}`);
+  const ids = new Set();
+  const messages = new Set();
+  for (const request of Array.isArray(requests) ? requests : []) {
+    if (request?.pageSessionId !== sessionId || typeof request.requestId !== 'string' || !request.requestId
+        || typeof request.batchMessageId !== 'string' || !request.batchMessageId
+        || typeof request.networkId !== 'string' || !request.networkId
+        || typeof request.targetId !== 'string' || !request.targetId
+        || !Array.isArray(request.targetIds) || !request.targetIds.length
+        || request.targetIds.some(id => typeof id !== 'string' || !id)) {
+      issues.push(`held request is not fully correlated to ${sessionId}`);
+      continue;
+    }
+    if (ids.has(request.requestId)) issues.push(`duplicate held Fetch request ID ${request.requestId}`);
+    if (messages.has(request.batchMessageId)) issues.push(`duplicate held provider message ID ${request.batchMessageId}`);
+    ids.add(request.requestId);
+    messages.add(request.batchMessageId);
   }
-  return { ok: issues.length === 0, issues, request };
+  return { ok: issues.length === 0, issues, requests: Array.isArray(requests) ? requests : [] };
 }
 
 export function validateCancellationQuiescence({
