@@ -469,6 +469,26 @@ describe('UnifiedModeCoordinator', () => {
     }
 
     describe('Concurrency race', () => {
+      it('dispatches concurrent DeepL Page AUTO batches without session source resolution', async () => {
+        const provider = deferredProvider();
+        mockEngine.getProvider.mockResolvedValue(provider);
+
+        const batches = ['m1', 'm2'].map(messageId => coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'deepl-auto', messageId, provider: 'deepl' }),
+          { translationEngine: mockEngine }
+        ));
+
+        await vi.waitFor(() => expect(provider.sources).toEqual(['auto', 'auto']));
+        expect(provider.targets).toEqual(['fa', 'fa']);
+        expect(provider.options.every(options => options.languagePairResolved === undefined)).toBe(true);
+        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+        expect(coordinator.pageSourceResolvers.size).toBe(0);
+
+        provider.pending.forEach(pending => pending.resolve(provider.success('en')));
+        await Promise.all(batches);
+        expect(coordinator.pageSourceResolvers.size).toBe(0);
+      });
+
       it('resolves one local operation sample before dispatch and releases all same-session batches', async () => {
         const provider = deferredProvider();
         const detection = deferred();
@@ -1132,16 +1152,16 @@ describe('UnifiedModeCoordinator', () => {
     });
 
     describe('Explicit source language', () => {
-      it('passes "de" for every concurrent batch and creates no resolver state', async () => {
+      it.each(['google', 'deepl'])('passes "de" to concurrent %s batches without creating resolver state', async providerName => {
         const provider = deferredProvider();
         mockEngine.getProvider.mockResolvedValue(provider);
 
         const batch1 = coordinator.processRequest(
-          pageBatchRequest({ sessionId: 's1', messageId: 'm1', sourceLanguage: 'de' }),
+          pageBatchRequest({ sessionId: 's1', messageId: 'm1', sourceLanguage: 'de', provider: providerName }),
           { translationEngine: mockEngine }
         );
         const batch2 = coordinator.processRequest(
-          pageBatchRequest({ sessionId: 's1', messageId: 'm2', sourceLanguage: 'de' }),
+          pageBatchRequest({ sessionId: 's1', messageId: 'm2', sourceLanguage: 'de', provider: providerName }),
           { translationEngine: mockEngine }
         );
 

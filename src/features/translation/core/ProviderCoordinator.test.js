@@ -104,6 +104,25 @@ describe('ProviderCoordinator', () => {
       );
     });
 
+    it('keeps DeepL Page AUTO per-item and skips local detection and swapping', async () => {
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+      mockProvider.providerName = 'DeepLTranslate';
+      mockProvider.constructor = { isAI: false, supportsStreaming: false };
+      mockProvider.translate.mockResolvedValue(['Good morning', 'Hello']);
+
+      const result = await providerCoordinator.execute(
+        mockProvider, ['Guten Morgen', 'Hola'], AUTO_DETECT_VALUE, 'en', { mode: TranslationMode.Page }
+      );
+
+      expect(mockProvider.translate).toHaveBeenCalledWith(
+        ['Guten Morgen', 'Hola'], AUTO_DETECT_VALUE, 'en', expect.objectContaining({ mode: TranslationMode.Page })
+      );
+      expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
+      expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
+      expect(result.translatedText).toEqual(['Good morning', 'Hello']);
+    });
+
     it('should preserve an authoritative operation-level language pair', async () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");

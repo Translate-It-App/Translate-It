@@ -2208,44 +2208,60 @@ describe('Page → DeepLTranslateProvider bounded physical concurrency', () => {
     expect(providerState.activeRequests).toBe(0);
   });
 
-  it('locally resolves AUTO for parallel batches and serializes unresolved AUTO owner/waiter work', async () => {
-    settings.detectionResult = { isReliable: true, languages: [{ language: 'en', percentage: 100 }] };
-    const sample = 'An English sample that is long enough to resolve the AUTO source locally. '.repeat(8);
-    const locallyResolved = [pageRequest(0, 'auto', sample), pageRequest(1, 'auto', sample)];
-    await pumpUntil(() => requests.length === 2);
-    expect(requests.map(request => request.body.get('source_lang'))).toEqual(['EN', 'EN']);
-    requests.splice(0).forEach(request => request.release());
-    expect((await Promise.all(locallyResolved)).every(result => result.success)).toBe(true);
-
-    settings.detectionResult = { isReliable: false, languages: [{ language: 'en', percentage: 50 }] };
-    vi.spyOn(LanguageDetectionService, 'detectDetailed')
-      .mockResolvedValue({ language: null, confidence: 'unknown', provenance: 'unknown', reliable: false });
+  it.each([
+    ['reliable', { language: 'en', confidence: 'high', provenance: 'statistical', reliable: true }],
+    ['unreliable', { language: null, confidence: 'unknown', provenance: 'unknown', reliable: false }],
+  ])('dispatches independent AUTO Page batches with physical cancellation safety when local detection is %s', async (_reliability, detection) => {
+    vi.spyOn(LanguageDetectionService, 'detectDetailed').mockResolvedValue(detection);
     const provider = await engine.getProvider();
     const translate = vi.spyOn(provider, 'translate');
-    const unresolved = [
-      pageRequest(2, 'auto', 'ambiguous sample', 'deepl-unresolved-session'),
-      pageRequest(3, 'auto', 'another ambiguous sample', 'deepl-unresolved-session'),
-    ];
-    await pumpUntil(() => requests.length === 1);
-    expect(translate).toHaveBeenCalledTimes(1);
-    expect(translate.mock.calls[0][1]).toBe('auto');
-    requests[0].release();
-    await pumpUntil(() => requests.length === 2);
-    expect(translate.mock.calls[1][1]).toBe('auto');
-    requests[1].release();
-    expect((await Promise.all(unresolved)).every(result => result.success)).toBe(true);
-    expect(providerState.activeRequests).toBe(0);
+    const cancelled = pageRequest(0, 'auto', 'cancelled source', 'deepl-independent-auto-session');
+    const sibling = pageRequest(1, 'auto', 'sibling source', 'deepl-independent-auto-session');
+    const queuedSibling = pageRequest(2, 'auto', 'queued sibling source', 'deepl-independent-auto-session');
 
-    requests.length = 0;
-    const owner = pageRequest(4, 'auto', 'unresolved owner sample', 'deepl-cancel-auto-session');
-    const waiter = pageRequest(5, 'auto', 'unresolved waiter sample', 'deepl-cancel-auto-session');
-    await pumpUntil(() => requests.length === 1);
-    controllers.get('deepl-page-5').abort('user-cancelled');
-    expect((await waiter).success).toBe(false);
-    expect(requests).toHaveLength(1);
+    await pumpUntil(() => requests.length === 2);
+    expect(translate).toHaveBeenCalledTimes(3);
+    expect(translate.mock.calls.every(([, source]) => source === 'auto')).toBe(true);
+    expect(requests.map(request => request.texts[0])).toEqual(['cancelled source', 'sibling source']);
+    expect(requests.every(request => !request.body.has('source_lang'))).toBe(true);
+    expect(requests.every(request => request.body.get('target_lang') === 'JA')).toBe(true);
+    expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
+    expect(active).toBe(2);
+    expect(providerState.activeRequests).toBe(2);
+
+    let cancellationSettled = false;
+    cancelled.then(() => { cancellationSettled = true; });
+    controllers.get('deepl-page-0').abort('user-cancelled');
+    await pumpUntil(() => cancellationSettled);
+    expect((await cancelled).success).toBe(false);
+    expect(requests).toHaveLength(2);
+    expect(active).toBe(2);
+    expect(providerState.activeRequests).toBe(2);
+
+    requests[1].release();
+    await pumpUntil(() => requests.length === 3);
+    expect(requests[2].texts).toEqual(['queued sibling source']);
+    expect(requests[2].body.has('source_lang')).toBe(false);
+    expect(active).toBe(2);
+    expect(providerState.activeRequests).toBe(2);
+
+    requests[2].release();
     requests[0].release();
-    expect((await owner).success).toBe(true);
+    const [cancelledResult, siblingResult, queuedSiblingResult] = await Promise.all([
+      cancelled, sibling, queuedSibling,
+    ]);
+    expect(cancelledResult.success).toBe(false);
+    expect([siblingResult, queuedSiblingResult].map(result => JSON.parse(result.translatedText))).toEqual([
+      [{ id: 'page-1', text: 'translated:sibling source' }],
+      [{ id: 'page-2', text: 'translated:queued sibling source' }],
+    ]);
+    await pumpUntil(() => providerState.activeRequests === 0
+      && queueManager.getQueueStatus('DeepLTranslate::parallel').total === 0);
+    expect(active).toBe(0);
     expect(providerState.activeRequests).toBe(0);
+    expect(queueManager.getQueueStatus('DeepLTranslate::parallel').total).toBe(0);
+    expect(coordinator.pageSourceResolvers.has('deepl-independent-auto-session')).toBe(false);
+    expect(engine.lifecycleRegistry.unregisterRequest).toHaveBeenCalledTimes(3);
   });
 
   it('settles cancellation and timeout without releasing an unsettled transport slot', async () => {

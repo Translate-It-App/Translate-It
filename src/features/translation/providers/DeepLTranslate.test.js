@@ -697,6 +697,28 @@ describe('DeepLTranslateProvider response contract', () => {
     expect(missingOptions.providerMetadataRef.metadata).toEqual({});
   });
 
+  it('keeps mixed-language AUTO batch translations ordered without publishing a guessed source', async () => {
+    let capturedBody;
+    vi.spyOn(provider, '_executeRequest').mockImplementation(async (options) => {
+      capturedBody = options.fetchOptions.body;
+      return options.extractResponse({
+        translations: [
+          { text: 'Good morning', detected_source_language: 'de' },
+          { text: 'Hello', detected_source_language: 'es' },
+        ],
+      });
+    });
+    const options = { providerMetadataRef: { metadata: {} } };
+
+    await expect(provider._translateChunk(
+      ['Guten Morgen', 'Hola'], 'auto', 'en', 'page', null, 0, 2, 0, 1, options
+    )).resolves.toEqual(['Good morning', 'Hello']);
+
+    expect(capturedBody.has('source_lang')).toBe(false);
+    expect(capturedBody.getAll('text')).toEqual(['Guten Morgen', 'Hola']);
+    expect(options.providerMetadataRef.metadata).toEqual({});
+  });
+
   it.each([
     ['missing translations', {}],
     ['blank item', { translations: [{ text: '  ' }] }],

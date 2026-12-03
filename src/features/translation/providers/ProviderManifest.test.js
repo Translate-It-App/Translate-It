@@ -15,10 +15,11 @@ describe('provider manifest categories', () => {
     expect(findProviderById(ProviderRegistryIds.EDGE).supportsPageParallelExecution).toBe(true);
   });
 
-  it('opts only Edge into Page per-item AUTO detection', () => {
+  it('opts DeepL and Edge into Page per-item AUTO detection', () => {
     expect(findProviderById(ProviderRegistryIds.EDGE).supportsPagePerItemAutoDetection).toBe(true);
+    expect(findProviderById(ProviderRegistryIds.DEEPL).supportsPagePerItemAutoDetection).toBe(true);
     expect(getProviderManifest()
-      .filter(provider => provider.id !== ProviderRegistryIds.EDGE)
+      .filter(provider => ![ProviderRegistryIds.EDGE, ProviderRegistryIds.DEEPL].includes(provider.id))
       .every(provider => provider.supportsPagePerItemAutoDetection === false)).toBe(true);
   });
 
