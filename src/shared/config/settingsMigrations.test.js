@@ -46,6 +46,17 @@ describe('Settings Migrations', () => {
     expect(updates.DEEPSEEK_API_MODEL).toBe('deepseek-flash');
     expect(updates.WEBAI_API_MODEL).toBe('gemini-auto');
     expect(updates.CUSTOM_API_MODEL).toBe('');
+    expect(updates.SHOW_UPDATE_NOTIFICATIONS).toBe(false);
+  });
+
+  it('fills the update notification default only when missing and preserves explicit values', async () => {
+    const missing = await runSettingsMigrations({});
+    expect(missing.updates.SHOW_UPDATE_NOTIFICATIONS).toBe(false);
+
+    for (const value of [true, false]) {
+      const migrated = await runSettingsMigrations({ SHOW_UPDATE_NOTIFICATIONS: value });
+      expect(migrated.updates.SHOW_UPDATE_NOTIFICATIONS).toBeUndefined();
+    }
   });
 
   it('preserves existing text field shortcut preferences during defaults migration', async () => {

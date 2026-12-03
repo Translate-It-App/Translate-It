@@ -7,6 +7,7 @@ import { CONFIG } from '@/shared/config/config.js';
 import PromptTab from './tabs/PromptTab.vue';
 import TTSTab from './tabs/TTSTab.vue';
 import ProvidersTab from './tabs/ProvidersTab.vue';
+import AdvanceTab from './tabs/AdvanceTab.vue';
 import OptionsNavigation from '@/components/layout/OptionsNavigation.vue';
 
 /**
@@ -488,4 +489,34 @@ describe('Options save integration (store + tabs + Global Save)', () => {
     const reloadedTab = mountTab(PromptTab);
     expect(reloadedTab.find('#prompt-type-select').element.value).toBe('PROMPT_TEMPLATE_AUTO');
   });
+
+  it('(8) update notification preference stages, saves and restores after reload', async () => {
+    const store = await freshStore();
+    const tab = mountTab(AdvanceTab);
+    const nav = mountTab(OptionsNavigation);
+    const checkbox = tab.get('#SHOW_UPDATE_NOTIFICATIONS input');
+
+    expect(checkbox.element.checked).toBe(false);
+    await checkbox.setValue(true);
+    expect(store.settings.SHOW_UPDATE_NOTIFICATIONS).toBe(true);
+    expect(fakeBrowserStorage.writeCalls).toHaveLength(0);
+
+    await clickGlobalSave(nav);
+    expect(fakeBrowserStorage.data.SHOW_UPDATE_NOTIFICATIONS).toBe(true);
+
+    const reloadedStore = await reloadStore();
+    expect(reloadedStore.settings.SHOW_UPDATE_NOTIFICATIONS).toBe(true);
+    expect(mountTab(AdvanceTab).get('#SHOW_UPDATE_NOTIFICATIONS input').element.checked).toBe(true);
+  });
+
+  it.each(['false', 'true'])(
+    'renders invalid truthy update notification values as unchecked (%s)',
+    async value => {
+      fakeBrowserStorage.data.SHOW_UPDATE_NOTIFICATIONS = value;
+      await freshStore();
+
+      const tab = mountTab(AdvanceTab);
+      expect(tab.get('#SHOW_UPDATE_NOTIFICATIONS input').element.checked).toBe(false);
+    }
+  );
 });

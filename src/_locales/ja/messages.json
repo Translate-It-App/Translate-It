@@ -2034,6 +2034,12 @@
   "excluded_sites_label": {
     "message": "除外するサイト（カンマ区切り）"
   },
+  "show_update_notifications_label": {
+    "message": "更新通知を表示"
+  },
+  "show_update_notifications_description": {
+    "message": "Translate It! の更新時に通知を表示します。"
+  },
   "advance_debug_mode_label": {
     "message": "デバッグモード"
   },

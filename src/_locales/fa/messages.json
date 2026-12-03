@@ -2032,6 +2032,12 @@
   "excluded_sites_label": {
     "message": "نادیده گرفتن در این سایت‌ها (با کاما جدا کنید)"
   },
+  "show_update_notifications_label": {
+    "message": "نمایش اعلان‌های به‌روزرسانی"
+  },
+  "show_update_notifications_description": {
+    "message": "هنگام به‌روزرسانی Translate It! یک اعلان نمایش بده."
+  },
   "advance_debug_mode_label": {
     "message": "حالت اشکال‌زدایی (Debug Mode)"
   },

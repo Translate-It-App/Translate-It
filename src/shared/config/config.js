@@ -78,6 +78,7 @@ export const CONFIG = {
   COLLAPSED_PROVIDER_CATEGORIES: { ids: [], revision: 0 },
   COMPONENT_LOG_LEVELS: {}, // Custom log levels per component
   ENABLE_TRANSLATION_HISTORY: true, // Enable/disable translation history
+  SHOW_UPDATE_NOTIFICATIONS: false,
   APPLICATION_LOCALIZE: "en",
   SOURCE_LANGUAGE: "auto",
   TARGET_LANGUAGE: "en",

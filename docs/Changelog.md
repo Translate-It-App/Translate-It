@@ -1,3 +1,11 @@
+#### Unreleased
+
+##### Added
+
+- Added a [Show Update Notifications](#/advance?highlight=SHOW_UPDATE_NOTIFICATIONS) setting, disabled by default.
+
+---
+
 #### v1.29.0 – Released on December 02, 2026
 
 ##### Added
