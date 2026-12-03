@@ -56,8 +56,10 @@ The **Intelligence Engine** for text extraction. It uses precise browser APIs to
 - **Container**: Identifies the nearest block-level container (`p`, `div`, `li`, etc.) and extracts its full content.
 
 **Key Technical Features:**
-- **Range-at-Point**: Leverages `document.caretRangeFromPoint` for high-precision character detection.
-- **Strict Hit-Test**: Validates that mouse coordinates are actually within the bounding box of the detected text (with 5px tolerance) to prevent "accidental" nearby translations.
+- **Range-at-Point**: Uses `document.caretRangeFromPoint` for legacy Light DOM hits and `document.caretPositionFromPoint(x, y, { shadowRoots })` for hits in accessible open ShadowRoots. Roots are collected outer-to-inner from the current hit-test path.
+- **Strict Hit-Test**: Validates that the caret belongs to the actual current hit branch and that coordinates are within the detected text bounds (5px tolerance). Container lookup remains local to the text node's tree.
+- **Shadow DOM compatibility**: Open roots are supported only when the browser accepts the `shadowRoots` caret option and returns a caret in the hit branch. Unsupported or ignored options, closed roots, missing root hit-testing, and unrelated/occluded branches are safely skipped; no guessed text fallback or minimum browser-version change is used. Slotted Light DOM continues through its composed slot relationship.
+- **Container highlight**: A temporary style rule is added to the source shadow root because document-level injected CSS cannot cross the boundary; it is removed when ownership changes or hover state is cleaned up. Light DOM continues to use the document stylesheet.
 
 ### 3. MouseHoverTooltip.vue
 The **UI Component** rendered inside the extension's Shadow DOM host.

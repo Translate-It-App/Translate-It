@@ -189,4 +189,215 @@ describe('HoverTextDetector', () => {
     expect(result).not.toBeNull();
     expect(result.text).toBe('Testing');
   });
+
+  it.each(['word', 'sentence', 'container'])('detects %s text in an open shadow root', (scope) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const paragraph = document.createElement('p');
+    const text = document.createTextNode('First sentence. Second word');
+    paragraph.appendChild(text);
+    root.appendChild(paragraph);
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => paragraph);
+    document.caretPositionFromPoint = vi.fn(() => ({ offsetNode: text, offset: 24 }));
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 5, left: 5, right: 100, bottom: 15, width: 95, height: 10
+    });
+    vi.spyOn(paragraph, 'getBoundingClientRect').mockReturnValue({
+      top: 5, left: 5, right: 100, bottom: 15, width: 95, height: 10
+    });
+
+    const result = HoverTextDetector.detect(10, 10, scope);
+
+    expect(result).not.toBeNull();
+    expect(result.element).toBe(paragraph);
+    expect(document.caretPositionFromPoint).toHaveBeenCalledWith(10, 10, { shadowRoots: [root] });
+    if (scope === 'word') expect(result.text).toBe('word');
+    if (scope === 'sentence') expect(result.text).toBe('Second word');
+    if (scope === 'container') expect(result.text).toBe('First sentence. Second word');
+  });
+
+  it('passes nested open roots outside-in to caretPositionFromPoint', () => {
+    const outerHost = document.createElement('div');
+    document.body.appendChild(outerHost);
+    const outerRoot = outerHost.attachShadow({ mode: 'open' });
+    const innerHost = document.createElement('div');
+    outerRoot.appendChild(innerHost);
+    const innerRoot = innerHost.attachShadow({ mode: 'open' });
+    const paragraph = document.createElement('p');
+    const text = document.createTextNode('nested text');
+    paragraph.appendChild(text);
+    innerRoot.appendChild(paragraph);
+    document.elementFromPoint = vi.fn(() => outerHost);
+    outerRoot.elementFromPoint = vi.fn(() => innerHost);
+    innerRoot.elementFromPoint = vi.fn(() => paragraph);
+    document.caretPositionFromPoint = vi.fn(() => ({ offsetNode: text, offset: 2 }));
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10
+    });
+
+    expect(HoverTextDetector.detect(10, 5, 'word')?.text).toBe('nested');
+    expect(document.caretPositionFromPoint).toHaveBeenCalledWith(10, 5, {
+      shadowRoots: [outerRoot, innerRoot]
+    });
+  });
+
+  it('rejects a caret in an unrelated shadow sibling behind the current overlay', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const overlay = document.createElement('div');
+    const paragraph = document.createElement('p');
+    const text = document.createTextNode('covered text');
+    paragraph.appendChild(text);
+    root.append(overlay, paragraph);
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => overlay);
+    document.caretPositionFromPoint = vi.fn(() => ({ offsetNode: text, offset: 2 }));
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10
+    });
+
+    expect(HoverTextDetector.detect(10, 5, 'word')).toBeNull();
+    expect(document.caretPositionFromPoint).toHaveBeenCalledWith(10, 5, { shadowRoots: [root] });
+  });
+
+  it.each([
+    ['ignored options', (text) => ({ offsetNode: text, offset: 2 })],
+    ['unsupported options', null]
+  ])('fails safely when caretPositionFromPoint has %s', (_case, position) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const paragraph = document.createElement('p');
+    const innerText = document.createTextNode('inner branch');
+    paragraph.appendChild(innerText);
+    root.appendChild(paragraph);
+    const unrelated = document.createTextNode('unrelated document text');
+    document.body.appendChild(unrelated);
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => paragraph);
+    document.caretPositionFromPoint = vi.fn(() => position ? position(unrelated) : null);
+    document.caretRangeFromPoint.mockReturnValue({
+      startContainer: unrelated, startOffset: 2
+    });
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10
+    });
+
+    expect(HoverTextDetector.detect(10, 5, 'word')).toBeNull();
+    expect(document.caretRangeFromPoint).not.toHaveBeenCalled();
+  });
+
+  it('skips open-root detection when caretPositionFromPoint is unavailable', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const paragraph = document.createElement('p');
+    root.appendChild(paragraph);
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => paragraph);
+    document.caretPositionFromPoint = undefined;
+    document.caretRangeFromPoint.mockReturnValue({
+      startContainer: document.createTextNode('legacy fallback'), startOffset: 2
+    });
+
+    expect(HoverTextDetector.detect(10, 5, 'word')).toBeNull();
+    expect(document.caretRangeFromPoint).not.toHaveBeenCalled();
+  });
+
+  it('uses a validated legacy caret for a slotted Light DOM hit without caretPositionFromPoint', () => {
+    const host = document.createElement('div');
+    const text = document.createTextNode('legacy slotted text');
+    host.appendChild(text);
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const slot = document.createElement('slot');
+    root.appendChild(slot);
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => slot);
+    document.caretPositionFromPoint = undefined;
+    document.caretRangeFromPoint.mockReturnValue({
+      startContainer: text, startOffset: 3
+    });
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10
+    });
+
+    expect(text.assignedSlot).toBe(slot);
+    expect(HoverTextDetector.detect(10, 5, 'word')?.text).toBe('legacy');
+    expect(document.caretRangeFromPoint).toHaveBeenCalledWith(10, 5);
+  });
+
+  it.each([
+    ['slotted', true, 'legacy'],
+    ['unrelated', false, null]
+  ])('validates legacy fallback after ignored shadowRoots options (%s caret)', (_label, useSlotText, expected) => {
+    const host = document.createElement('div');
+    const slottedText = document.createTextNode('legacy slotted word');
+    host.appendChild(slottedText);
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const slot = document.createElement('slot');
+    const unrelated = document.createElement('p');
+    const unrelatedText = document.createTextNode('unrelated shadow word');
+    unrelated.appendChild(unrelatedText);
+    root.append(slot, unrelated);
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => slot);
+    document.caretPositionFromPoint = vi.fn(() => ({
+      offsetNode: unrelatedText, offset: 2
+    }));
+    document.caretRangeFromPoint.mockImplementation(() => ({
+      startContainer: useSlotText ? slottedText : unrelatedText,
+      startOffset: 2
+    }));
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10
+    });
+
+    const result = HoverTextDetector.detect(10, 5, 'word');
+
+    expect(document.caretPositionFromPoint).toHaveBeenCalledWith(10, 5, { shadowRoots: [root] });
+    expect(document.caretRangeFromPoint).toHaveBeenCalledWith(10, 5);
+    expect(result?.text ?? null).toBe(expected);
+  });
+
+  it('fails safely if open-root hit testing returns an already visited element', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => host);
+    document.caretPositionFromPoint = vi.fn();
+
+    expect(HoverTextDetector.detect(10, 5, 'word')).toBeNull();
+    expect(document.caretPositionFromPoint).not.toHaveBeenCalled();
+  });
+
+  it('retains Light DOM text assigned to a shadow slot', () => {
+    const host = document.createElement('div');
+    const slotted = document.createElement('p');
+    slotted.slot = 'content';
+    const text = document.createTextNode('slotted text');
+    slotted.appendChild(text);
+    host.appendChild(slotted);
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const slot = document.createElement('slot');
+    slot.name = 'content';
+    root.appendChild(slot);
+    document.elementFromPoint = vi.fn(() => host);
+    root.elementFromPoint = vi.fn(() => slot);
+    document.caretPositionFromPoint = vi.fn()
+      .mockImplementationOnce(() => { throw new TypeError('shadowRoots unsupported'); })
+      .mockReturnValue({ offsetNode: text, offset: 2 });
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10
+    });
+
+    expect(HoverTextDetector.detect(10, 5, 'word')?.text).toBe('slotted');
+    expect(document.caretPositionFromPoint).toHaveBeenNthCalledWith(2, 10, 5);
+  });
 });

@@ -30,7 +30,8 @@ vi.mock('@/shared/logging/logger.js', () => ({
 
 vi.mock('./HoverTextDetector.js', () => ({
   HoverTextDetector: {
-    detect: vi.fn()
+    detect: vi.fn(),
+    getHitTestInfo: vi.fn(() => null)
   }
 }));
 
@@ -85,6 +86,7 @@ describe('HoverTranslationManager', () => {
     vi.clearAllMocks();
     mockErrorHandler.handle.mockClear();
     mockIsUIElement.mockReset().mockReturnValue(false);
+    HoverTextDetector.getHitTestInfo.mockReset().mockReturnValue(null);
     isEditable.mockReset();
     isEditable.mockReturnValue(false);
     vi.useFakeTimers();
@@ -218,6 +220,172 @@ describe('HoverTranslationManager', () => {
     manager.handleMouseMove({ clientX: 100, clientY: 100, target: document.body });
 
     expect(manager.currentElement).toBe(sourceElement);
+  });
+
+  it('moves source ownership and shadow highlight for identical text without resending', async () => {
+    settingsManager.get.mockImplementation((key, def) => {
+      if (key === 'MOUSE_HOVER_SCOPE') return 'container';
+      if (key === 'MOUSE_HOVER_SHOW_CONTAINER_BORDER') return true;
+      return def;
+    });
+    const firstRoot = document.createElement('div').attachShadow({ mode: 'open' });
+    const secondRoot = document.createElement('div').attachShadow({ mode: 'open' });
+    const first = document.createElement('p');
+    const second = document.createElement('p');
+    first.style.setProperty('outline', '2px solid red', 'important');
+    firstRoot.append(first);
+    secondRoot.append(second);
+    HoverTextDetector.detect
+      .mockReturnValueOnce({ text: 'same text', element: first, rect: {} })
+      .mockReturnValueOnce({ text: 'same text', element: second, rect: {} });
+
+    await manager._processHover({ clientX: 10, clientY: 10 });
+    const requestId = manager.currentMessageId;
+    const oldLeaveHandler = manager.sourceLeaveHandler;
+    expect(manager.borderedStyleElement.getRootNode()).toBe(firstRoot);
+    expect(first.classList.contains('ti-hover-container-highlight')).toBe(true);
+    first.style.setProperty('outline', '3px dotted green');
+    await manager._processHover({ clientX: 20, clientY: 20 });
+
+    expect(manager.currentElement).toBe(second);
+    expect(manager.sourceLeaveElement).toBe(second);
+    expect(manager.sourceLeaveHandler).not.toBe(oldLeaveHandler);
+    expect(manager.currentMessageId).toBe(requestId);
+    expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledTimes(1);
+    expect(first.style.getPropertyValue('outline')).toBe('3px dotted green');
+    expect(manager.borderedStyleElement.getRootNode()).toBe(secondRoot);
+    expect(second.classList.contains('ti-hover-container-highlight')).toBe(true);
+    second.style.setProperty('outline', '4px dashed purple');
+
+    manager._handleMouseOut();
+    expect(second.style.getPropertyValue('outline')).toBe('4px dashed purple');
+    expect(second.classList.contains('ti-hover-container-highlight')).toBe(false);
+    expect(secondRoot.querySelector('style')).toBeNull();
+  });
+
+  it.each(['editable', 'extension UI'])('blocks delayed detection when current hit is %s', async (kind) => {
+    const inner = document.createElement(kind === 'editable' ? 'input' : 'div');
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    root.append(inner);
+    HoverTextDetector.getHitTestInfo.mockReturnValue({
+      element: inner, elements: [host, inner], roots: [root], shadowHit: true
+    });
+    if (kind === 'editable') isEditable.mockImplementation((element) => element === inner);
+    else mockIsUIElement.mockImplementation((element) => element === inner);
+    HoverTextDetector.detect.mockReturnValue({ text: 'blocked', element: inner, rect: {} });
+
+    await manager._processHover({ clientX: 10, clientY: 10 });
+
+    expect(HoverTextDetector.detect).not.toHaveBeenCalled();
+    expect(contentScriptIntegration.sendTranslationRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['editable assigned content', true, false, false],
+    ['extension UI assigned content', false, true, false],
+    ['eligible assigned text', false, false, true]
+  ])('_processHover checks detected slot-assigned source ancestry: %s', async (_label, editable, ui, allowed) => {
+    const host = document.createElement('div');
+    const owner = document.createElement('p');
+    owner.slot = 'source';
+    const sourceNode = document.createTextNode('assigned source text');
+    owner.appendChild(sourceNode);
+    host.appendChild(owner);
+    const root = host.attachShadow({ mode: 'open' });
+    const slot = document.createElement('slot');
+    slot.name = 'source';
+    root.appendChild(slot);
+    expect(owner.assignedSlot).toBe(slot);
+    HoverTextDetector.getHitTestInfo.mockReturnValue({
+      element: slot, elements: [host, slot], roots: [root], shadowHit: true
+    });
+    HoverTextDetector.detect.mockReturnValue({
+      text: 'assigned source text',
+      element: owner,
+      sourceNode,
+      rect: { top: 10, left: 10, right: 80, bottom: 30 }
+    });
+    isEditable.mockImplementation((element) => editable && element === owner);
+    mockIsUIElement.mockImplementation((element) => ui && element === owner);
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValue({ translatedText: 'translation' });
+
+    await manager._processHover({ clientX: 20, clientY: 20, target: host });
+
+    if (allowed) {
+      expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledTimes(1);
+    } else {
+      expect(contentScriptIntegration.sendTranslationRequest).not.toHaveBeenCalled();
+    }
+  });
+
+  it('uses the hit at delayed detection time after the DOM target is replaced', async () => {
+    await manager.activate();
+    settingsManager.get.mockImplementation((key, def) => {
+      if (key === 'MOUSE_HOVER_TRIGGER') return 'hover';
+      if (key === 'MOUSE_HOVER_DELAY') return 100;
+      return def;
+    });
+    const host = document.createElement('div');
+    const replacement = document.createElement('p');
+    manager.handleMouseMove({ clientX: 30, clientY: 40, target: host });
+    HoverTextDetector.getHitTestInfo.mockReturnValue({
+      element: replacement, elements: [host, replacement], roots: [], shadowHit: false
+    });
+    HoverTextDetector.detect.mockReturnValue({
+      text: 'replacement text', element: replacement,
+      rect: { top: 30, left: 30, right: 40, bottom: 40 }
+    });
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(HoverTextDetector.getHitTestInfo).toHaveBeenCalledWith(30, 40);
+    expect(HoverTextDetector.detect).toHaveBeenCalledWith(30, 40, 'sentence');
+    expect(manager.currentElement).toBe(replacement);
+  });
+
+  it.each(['hover', 'primary'])('%s trigger detects a current open-shadow source and cleans it up', async (trigger) => {
+    await manager.activate();
+    settingsManager.get.mockImplementation((key, def) => {
+      if (key === 'MOUSE_HOVER_TRIGGER') return trigger;
+      if (key === 'MOUSE_HOVER_DELAY') return 100;
+      if (key === 'MOUSE_HOVER_SCOPE') return 'container';
+      if (key === 'MOUSE_HOVER_SHOW_CONTAINER_BORDER') return true;
+      return def;
+    });
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    const source = document.createElement('p');
+    root.append(source);
+    HoverTextDetector.getHitTestInfo.mockReturnValue({
+      element: source, elements: [host, source], roots: [root], shadowHit: true
+    });
+    HoverTextDetector.detect.mockReturnValue({
+      text: 'shadow source', element: source,
+      rect: { top: 10, left: 10, right: 80, bottom: 30 }
+    });
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValue({});
+    const mouseEvent = { clientX: 20, clientY: 20, target: host };
+    manager.handleMouseMove(mouseEvent);
+    if (trigger === 'primary') {
+      manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
+      manager.handleKeyUp(keyEvent('Control'));
+    }
+
+    await vi.advanceTimersByTimeAsync(trigger === 'hover' ? 100 : 50);
+
+    expect(HoverTextDetector.getHitTestInfo).toHaveBeenCalledWith(20, 20);
+    expect(HoverTextDetector.detect).toHaveBeenCalledWith(20, 20, 'container');
+    expect(manager.currentElement).toBe(source);
+    expect(source.classList.contains('ti-hover-container-highlight')).toBe(true);
+    expect(manager.borderedStyleElement.getRootNode()).toBe(root);
+    const requestId = manager.currentMessageId;
+
+    manager.cleanup();
+
+    expect(contentScriptIntegration.cancelTranslationRequest).toHaveBeenCalledWith(requestId, expect.any(String));
+    expect(source.classList.contains('ti-hover-container-highlight')).toBe(false);
+    expect(root.querySelector('style')).toBeNull();
   });
 
   it('applies translation-hide ownership filtering and hides both associated tokens', () => {
@@ -360,6 +528,38 @@ describe('HoverTranslationManager', () => {
       vi.advanceTimersByTime(400);
       expect(HoverTextDetector.detect).not.toHaveBeenCalled();
     });
+
+    it('allows automatic hover over text while an editable in an open root remains focused', async () => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => {
+        if (key === 'MOUSE_HOVER_TRIGGER') return 'hover';
+        if (key === 'MOUSE_HOVER_DELAY') return 100;
+        return def;
+      });
+      const inputHost = document.createElement('div');
+      const inputRoot = inputHost.attachShadow({ mode: 'open' });
+      const input = document.createElement('input');
+      inputRoot.appendChild(input);
+      document.body.appendChild(inputHost);
+      input.focus();
+      isEditable.mockImplementation((element) => element === input);
+
+      const source = document.createElement('p');
+      HoverTextDetector.getHitTestInfo.mockReturnValue({
+        element: source, elements: [source], roots: [], shadowHit: false
+      });
+      HoverTextDetector.detect.mockReturnValue({
+        text: 'hoverable text', element: source,
+        rect: { top: 10, left: 10, right: 80, bottom: 30 }
+      });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValue({});
+      manager.handleMouseMove({ clientX: 20, clientY: 20, target: source });
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(inputRoot.activeElement).toBe(input);
+      expect(HoverTextDetector.detect).toHaveBeenCalledWith(20, 20, 'sentence');
+      expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('handleKeyDown', () => {
@@ -468,6 +668,30 @@ describe('HoverTranslationManager', () => {
       vi.advanceTimersByTime(50);
 
       expect(HoverTextDetector.detect).not.toHaveBeenCalled();
+    });
+
+    it('does not trigger modifier detection when an editable inside an open shadow root is focused', async () => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => (
+        key === 'MOUSE_HOVER_TRIGGER' ? 'primary' : def
+      ));
+      const host = document.createElement('div');
+      const root = host.attachShadow({ mode: 'open' });
+      const input = document.createElement('input');
+      root.appendChild(input);
+      document.body.appendChild(host);
+      input.focus();
+      isEditable.mockImplementation((element) => element === input);
+      manager.lastMouseEvent = { clientX: 10, clientY: 10, target: document.body };
+
+      manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
+      manager.handleKeyUp(keyEvent('Control'));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(document.activeElement).toBe(host);
+      expect(root.activeElement).toBe(input);
+      expect(HoverTextDetector.detect).not.toHaveBeenCalled();
+      expect(contentScriptIntegration.sendTranslationRequest).not.toHaveBeenCalled();
     });
   });
 
