@@ -5,7 +5,14 @@ import { PAGE_TRANSLATION_ATTRIBUTES } from '@/features/page-translation/PageTra
 import { detectDirectionFromContent, applyNodeDirection, captureNodeDirectionState, restoreNodeDirectionState, BIDI_MARKS } from '@/utils/dom/DomDirectionManager.js';
 import { parseV3Intervals } from '@/features/translation/core/V3IntervalParser.js';
 import { runBestEffortRollback } from '@/utils/dom/DomRollback.js';
-import { iterateSelectElementAncestors } from '../utils/shadowDom.js';
+import {
+  SELECT_ELEMENT_SHADOW_DOM_ENABLED,
+  isSelectRenderedDescendant,
+  isSelectRenderedPathCurrent,
+  isSelectSlottedNode,
+  iterateSelectElementAncestors,
+} from '../utils/shadowDom.js';
+import { SelectElementExtractionMode, isSelectElementTraversable } from './SelectElementPolicy.js';
 import { getTranslationFontTarget, getSelectElementMixedFontTarget, isSelectElementFontTargetSafe } from '@/shared/fonts/TranslationFontPolicy.js';
 import { applySelectElementMixedFontStyle, restoreSelectElementMixedFontStyle } from './SelectElementFontStyles.js';
 
@@ -150,16 +157,35 @@ export class BlockGroupReconstructor {
     // Use Unicode-aware whitespace normalization for validation
     const normalizeForValidation = (s) => (s || '').replace(/\u00A0/g, ' ').replace(/[\s\u200B\u200C\u200D]+/gu, ' ').trim();
 
+    const rejectPrewrite = (message) => Object.assign(new Error(message), { prewriteValidationFailure: true });
     for (const unit of expectedUnits) {
       if (!unit.node || !unit.node.isConnected) {
-        throw new Error(`Stale or detached DOM node reference for segment ${unit.id}`);
+        throw rejectPrewrite(`Stale or detached DOM node reference for segment ${unit.id}`);
       }
       
       const currentVal = unit.node.nodeValue || '';
       const expectedOriginalVal = unit.leadingWS + unit.text + unit.trailingWS;
       
-      if (normalizeForValidation(currentVal) !== normalizeForValidation(expectedOriginalVal)) {
-        throw new Error(`DOM node content changed mid-flight for segment ${unit.id}`);
+      if (typeof unit.sourceText === 'string'
+        ? currentVal !== unit.sourceText
+        : normalizeForValidation(currentVal) !== normalizeForValidation(expectedOriginalVal)) {
+        throw rejectPrewrite(`DOM node content changed mid-flight for segment ${unit.id}`);
+      }
+      if (Array.isArray(unit.renderedPath)
+        && !isSelectRenderedPathCurrent(rootElement, unit.node, unit.renderedPath)) {
+        throw rejectPrewrite(`Rendered ownership changed for segment ${unit.id}`);
+      }
+      if (SELECT_ELEMENT_SHADOW_DOM_ENABLED) {
+        const ancestors = [...iterateSelectElementAncestors(unit.node)];
+        if (
+          !isSelectRenderedDescendant(rootElement, unit.node)
+          || ancestors.some(parent => !isSelectElementTraversable(parent, {
+            isRoot: parent === rootElement,
+            extractionMode: SelectElementExtractionMode.V3,
+          }).traversable)
+        ) {
+          throw rejectPrewrite(`Rendered ownership changed for segment ${unit.id}`);
+        }
       }
     }
 
@@ -219,7 +245,10 @@ export class BlockGroupReconstructor {
     }
 
     // --- Mutation Phase (Synchronous DOM writes) ---
-    const firstNodeParent = expectedUnits[0].node.parentElement;
+    const classTargetUnit = SELECT_ELEMENT_SHADOW_DOM_ENABLED
+      ? expectedUnits.find(unit => !isSelectSlottedNode(unit.node))
+      : expectedUnits[0];
+    const firstNodeParent = classTargetUnit?.node.parentElement || null;
     const attributeParents = new Map();
     const directionSnapshots = [];
     const fontParents = new Map();
@@ -228,7 +257,7 @@ export class BlockGroupReconstructor {
     const hoverSnapshots = commitPlan.map(({ unit }) => ({ node: unit.node, value: hoverPreviewLookup.get(unit.node) }));
     for (const { unit } of commitPlan) {
       const parentElement = unit.node.parentElement;
-      if (parentElement && !attributeParents.has(parentElement)) {
+      if (parentElement && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(unit.node)) && !attributeParents.has(parentElement)) {
         attributeParents.set(parentElement, {
           present: parentElement.hasAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL),
           value: parentElement.getAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL),
@@ -236,7 +265,7 @@ export class BlockGroupReconstructor {
       }
       for (const snapshot of captureNodeDirectionState(unit.node, rootElement, {
         shadowAware: Boolean(unit.node?.getRootNode?.()?.host),
-      })) {
+      }).filter(() => !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(unit.node)))) {
         if (!directionElements.has(snapshot.element)) {
           directionElements.add(snapshot.element);
           directionSnapshots.push(snapshot);
@@ -309,7 +338,7 @@ export class BlockGroupReconstructor {
 
       for (const task of commitPlan) {
         const parentElement = task.unit.node.parentElement;
-        if (parentElement && parentElement.getAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL) !== 'true') {
+        if (parentElement && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node)) && parentElement.getAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL) !== 'true') {
           parentElement.setAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL, 'true');
         }
 
@@ -317,7 +346,7 @@ export class BlockGroupReconstructor {
         // Register only after the DOM write so cache validation reflects the value actually applied.
         hoverPreviewLookup.add(task.unit.node, task.originalText, task.unit.node.nodeValue);
 
-        if (translationFontFamily) {
+        if (translationFontFamily && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node))) {
           const fontTarget = getTranslationFontTarget(task.unit.node);
           if (fontTarget && isSelectElementFontTargetSafe(fontTarget) && !fontParents.has(fontTarget)) {
             try {
@@ -337,7 +366,8 @@ export class BlockGroupReconstructor {
           }
         }
         applyNodeDirection(task.unit.node, targetLanguage, rootElement, {
-          shadowAware: Boolean(task.unit.node?.getRootNode?.()?.host),
+          shadowAware: Boolean(task.unit.node?.getRootNode?.()?.host)
+            || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node)),
         });
       }
       restoreTranslatingClass();

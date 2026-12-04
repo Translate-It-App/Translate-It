@@ -121,7 +121,7 @@ describe('DomTranslatorUtils', () => {
       expect(collectTextNodes(host, { includeOpenShadowRoots: true })[0].text).toBe('Shadow content here');
     });
 
-    it('discovers light and nested open-shadow text once without expanding slots', () => {
+    it('discovers only rendered light and nested open-shadow text', () => {
       const host = document.createElement('x-host');
       const lightText = document.createTextNode('Light content here');
       host.appendChild(lightText);
@@ -137,10 +137,10 @@ describe('DomTranslatorUtils', () => {
 
       const nodes = collectTextNodes(host, { includeOpenShadowRoots: true });
       expect(nodes.map(({ text }) => text)).toContain('Light content here');
-      expect(nodes.map(({ text }) => text)).toContain('Fallback slot text');
+      expect(nodes.map(({ text }) => text)).not.toContain('Fallback slot text');
       expect(nodes.map(({ text }) => text)).toContain('Nested content here');
       expect(nodes.filter(({ node }) => node === lightText)).toHaveLength(1);
-      expect(slot.assignedNodes).not.toHaveBeenCalled();
+      expect(slot.assignedNodes).toHaveBeenCalled();
     });
 
     it('traverses an element selected inside an open shadow root and its nested roots', () => {

@@ -36,6 +36,8 @@ import { SelectElementReason } from './core/SelectElementPolicy.js';
 import { emitBenchmarkAcceptedClick, emitBenchmarkTerminal, getBenchmarkTrialId } from './utils/liveBenchmarkProbe.js';
 import {
   resolveSelectInteractionElement,
+  isSelectRenderedDescendant,
+  hasSelectRenderedText,
   SELECT_ELEMENT_SHADOW_DOM_ENABLED,
 } from './utils/shadowDom.js';
 
@@ -56,6 +58,53 @@ const GENERIC_TRANSLATION_ERROR_TYPES = new Set([
   ErrorTypes.TRANSLATION_FAILED,
   ErrorTypes.UNKNOWN,
 ]);
+function selectElementFromPoint(
+  x,
+  y,
+  allowShadowDom = SELECT_ELEMENT_SHADOW_DOM_ENABLED,
+  eventPath = null
+) {
+  try {
+    let element = document.elementFromPoint?.(x, y);
+    if (!element) return null;
+    if (!allowShadowDom) return element;
+    const seen = new Set([element]);
+    const roots = [];
+    for (let depth = 0; depth < 32; depth++) {
+      const root = element.shadowRoot;
+      if (!root) return element;
+      roots.push(root);
+      let nested = typeof root.elementFromPoint === 'function'
+        ? root.elementFromPoint(x, y)
+        : null;
+      if (!nested) {
+        if (Array.isArray(eventPath)) {
+          const pathRoots = eventPath
+            .filter(entry => entry?.host && entry.host.shadowRoot === entry
+              && isSelectRenderedDescendant(element, entry.host))
+            .reverse();
+          for (const pathRoot of pathRoots) {
+            if (!roots.includes(pathRoot)) roots.push(pathRoot);
+          }
+        }
+        // The path contributes roots for Firefox's caret API, never a target:
+        // coordinate hit-testing must decide the current element.
+        const caret = document.caretPositionFromPoint?.(x, y, { shadowRoots: roots });
+        let candidate = caret?.offsetNode;
+        if (candidate?.nodeType !== Node.TEXT_NODE) return null;
+        candidate = candidate.parentElement;
+        if (!candidate || !isSelectRenderedDescendant(element, candidate)) return null;
+        nested = candidate;
+      }
+      if (!nested || seen.has(nested)) return null;
+      seen.add(nested);
+      element = nested;
+    }
+    return element.shadowRoot ? null : element;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Resolves the localized partial-completion message shared by non-terminal
@@ -104,6 +153,10 @@ class SelectElementManager extends ResourceTracker {
     this.mouseSelectionFrame = null;
     this.lastMouseX = undefined;
     this.lastMouseY = undefined;
+    this.lastMousePath = undefined;
+    this.touchIdentifier = undefined;
+    this.touchStartX = undefined;
+    this.touchStartY = undefined;
 
     // Logger
     this.logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'SelectElementManager');
@@ -141,6 +194,7 @@ class SelectElementManager extends ResourceTracker {
     this.handleTouchStart = this.handleTouchStart.bind(this);
     this.handleTouchMove = this.handleTouchMove.bind(this);
     this.handleTouchEnd = this.handleTouchEnd.bind(this);
+    this.handleTouchCancel = this.handleTouchCancel.bind(this);
     this.handleClick = this.handleClick.bind(this);
     this.handleInteraction = this.handleInteraction.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
@@ -462,6 +516,7 @@ class SelectElementManager extends ResourceTracker {
       window.addEventListener('touchstart', this.handleTouchStart, { capture: true, passive: false });
       window.addEventListener('touchmove', this.handleTouchMove, { capture: true, passive: false });
       window.addEventListener('touchend', this.handleTouchEnd, { capture: true, passive: false });
+      window.addEventListener('touchcancel', this.handleTouchCancel, { capture: true, passive: false });
 
       // Robust interaction blocking: Include auxclick for middle-click and ensure capture phase
       const interactionEvents = ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'contextmenu', 'dragstart', 'auxclick'];
@@ -481,12 +536,17 @@ class SelectElementManager extends ResourceTracker {
     this._cancelPendingMouseFrame();
     this.lastMouseX = undefined;
     this.lastMouseY = undefined;
+    this.lastMousePath = undefined;
+    this.touchIdentifier = undefined;
+    this.touchStartX = undefined;
+    this.touchStartY = undefined;
     window.removeEventListener('mouseover', this.handleMouseOver, true);
     window.removeEventListener('mousemove', this.handleMouseMove, true);
     window.removeEventListener('mouseout', this.handleMouseOut, true);
     window.removeEventListener('touchstart', this.handleTouchStart, { capture: true, passive: false });
     window.removeEventListener('touchmove', this.handleTouchMove, { capture: true, passive: false });
     window.removeEventListener('touchend', this.handleTouchEnd, { capture: true, passive: false });
+    window.removeEventListener('touchcancel', this.handleTouchCancel, { capture: true, passive: false });
     
     const interactionEvents = ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'contextmenu', 'dragstart', 'auxclick'];
     interactionEvents.forEach(eventType => {
@@ -521,6 +581,9 @@ class SelectElementManager extends ResourceTracker {
     }
     this.lastMouseX = currentX;
     this.lastMouseY = currentY;
+    this.lastMousePath = typeof event.composedPath === 'function'
+      ? event.composedPath()
+      : [event.target];
     if (this.elementSelector) {
       const highlighted = this.elementSelector.getHighlightedElement();
       if (highlighted && event.target && highlighted.contains(event.target)) {
@@ -534,14 +597,19 @@ class SelectElementManager extends ResourceTracker {
       if (!this.isActive || this.isProcessingClick || this.isCooldownActive()) return;
 
       // Hit-test at frame time so a delayed frame never selects an obsolete event target.
-      const target = document.elementFromPoint(this.lastMouseX, this.lastMouseY);
-      if (!target) return;
-      const resolvedTarget = resolveSelectInteractionElement(
+      const target = selectElementFromPoint(
+        this.lastMouseX,
+        this.lastMouseY,
+        SELECT_ELEMENT_SHADOW_DOM_ENABLED,
+        this.lastMousePath
+      );
+      const resolvedTarget = target && resolveSelectInteractionElement(
         { target, composedPath: () => [target] },
         element => this.elementSelector?.isOurElement(element),
         { allowShadowDom: SELECT_ELEMENT_SHADOW_DOM_ENABLED }
       );
       if (resolvedTarget) this.elementSelector.handleMouseOver(resolvedTarget);
+      else this.elementSelector?.clearHighlight();
     });
   }
 
@@ -554,7 +622,18 @@ class SelectElementManager extends ResourceTracker {
 
   handleTouchStart(event) {
     if (!this.isActive || this.isProcessingClick || this.isCooldownActive()) return;
-    if (this.elementSelector && this.elementSelector.isOurElement(event.touches[0].target)) return;
+    const touch = event.changedTouches?.[0] || event.touches?.[0];
+    if (!touch) return;
+    if (this.elementSelector && this.elementSelector.isOurElement(touch.target)) {
+      this.touchIdentifier = undefined;
+      this.touchStartX = undefined;
+      this.touchStartY = undefined;
+      this.elementSelector.clearHighlight();
+      return;
+    }
+    this.touchIdentifier = touch.identifier;
+    this.touchStartX = touch.clientX;
+    this.touchStartY = touch.clientY;
     event.preventDefault();
   }
 
@@ -562,16 +641,41 @@ class SelectElementManager extends ResourceTracker {
     if (!this.isActive || this.isProcessingClick || this.isCooldownActive()) return;
     if (!this.hasInitialMovementOccurred) this.hasInitialMovementOccurred = true;
     event.preventDefault();
-    const touch = event.touches[0];
-    const target = document.elementFromPoint(touch.clientX, touch.clientY);
-    if (!target || (this.elementSelector && this.elementSelector.isOurElement(target))) return;
+    const touch = [...(event.touches || [])].find(item => item.identifier === this.touchIdentifier);
+    if (!touch) return;
+    const target = selectElementFromPoint(
+      touch.clientX,
+      touch.clientY,
+      SELECT_ELEMENT_SHADOW_DOM_ENABLED
+    );
+    if (!target || (this.elementSelector && this.elementSelector.isOurElement(target))) {
+      this.elementSelector?.clearHighlight();
+      return;
+    }
     this.elementSelector.handleMouseOver(target);
   }
 
   handleTouchEnd(event) {
     if (!this.isActive || this.isProcessingClick) return;
-    const highlighted = this.elementSelector.getHighlightedElement();
-    if (highlighted) this.handleClick(event).catch(() => {});
+    const touch = [...(event.changedTouches || [])].find(item => item.identifier === this.touchIdentifier);
+    const touchPathMatches = Boolean(touch
+      && Number.isFinite(touch.clientX)
+      && Number.isFinite(touch.clientY)
+      && Number.isFinite(this.touchStartX)
+      && Number.isFinite(this.touchStartY)
+      && touch.clientX === this.touchStartX
+      && touch.clientY === this.touchStartY);
+    this.touchIdentifier = undefined;
+    this.touchStartX = undefined;
+    this.touchStartY = undefined;
+    if (touch) this.handleClick(event, touch, touchPathMatches).catch(() => {});
+  }
+
+  handleTouchCancel() {
+    this.touchIdentifier = undefined;
+    this.touchStartX = undefined;
+    this.touchStartY = undefined;
+    this.elementSelector?.clearHighlight();
   }
 
   handleMouseOut(event) {
@@ -629,28 +733,55 @@ class SelectElementManager extends ResourceTracker {
       .finally(() => { this.isCancellationInProgress = false; });
   }
 
-  async handleClick(event) {
+  async handleClick(event, touchPoint = null, touchPathMatches = false) {
     if (this.isProcessingClick) return;
     try {
       this.isProcessingClick = true;
-      const interactionElement = resolveSelectInteractionElement(
-        event,
+      const eventPath = typeof event?.composedPath === 'function' ? event.composedPath() : [event?.target];
+      const point = touchPoint || (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY) ? event : null);
+      const useEventPath = !touchPoint || touchPathMatches;
+      const hitPath = useEventPath ? eventPath : null;
+      if (
+        !point
+        && eventPath.some(element => element && this.elementSelector?.isOurElement(element))
+      ) {
+        this.elementSelector?.clearHighlight();
+        return;
+      }
+      const hit = point && selectElementFromPoint(
+        point.clientX,
+        point.clientY,
+        SELECT_ELEMENT_SHADOW_DOM_ENABLED,
+        SELECT_ELEMENT_SHADOW_DOM_ENABLED ? hitPath : null
+      );
+      const interactionElement = hit && resolveSelectInteractionElement(
+        { target: hit, composedPath: () => [hit] },
         element => this.elementSelector?.isOurElement(element),
         { allowShadowDom: SELECT_ELEMENT_SHADOW_DOM_ENABLED }
       );
-      const highlightedElement = this.elementSelector.getHighlightedElement();
-      const elementToTranslate = event?.type !== 'touchend' && interactionElement
+      if (!interactionElement) this.elementSelector?.clearHighlight();
+      const elementToTranslate = interactionElement
+        && (!SELECT_ELEMENT_SHADOW_DOM_ENABLED || !this.elementSelector?.isOurElement(interactionElement))
         ? this.elementSelector.findBestTextElement(interactionElement)
-        : highlightedElement;
+        : null;
       if (!elementToTranslate) return;
 
       // Authoritative click revalidation: re-run root eligibility at click time
       // even if the element was highlighted earlier. The DOM may change between
       // hover and click, so hover eligibility is never trusted blindly.
-      if (!isSelectableTextRoot(elementToTranslate)) return;
+      if (
+        !isSelectableTextRoot(elementToTranslate)
+        || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && !isSelectRenderedDescendant(elementToTranslate, interactionElement))
+      ) {
+        this.elementSelector?.clearHighlight();
+        return;
+      }
 
       const text = extractTextFromElement(elementToTranslate);
-      if (text && text.trim()) {
+      if (
+        (text && text.trim())
+        || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && hasSelectRenderedText(elementToTranslate))
+      ) {
         if (import.meta.env.DEV) emitBenchmarkAcceptedClick(event, elementToTranslate);
         // 1. Stop highlighting logic
         this.elementSelector.deactivate();
@@ -1056,4 +1187,4 @@ class SelectElementManager extends ResourceTracker {
   }
 }
 
-export { SelectElementManager };
+export { SelectElementManager, selectElementFromPoint };

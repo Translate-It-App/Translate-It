@@ -338,26 +338,27 @@ perform late direction or state finalization.
 `DomTranslatorState` stores immutable session-scoped original snapshots and
 translation history for explicit revert. It is not the provider result store.
 
-## Shadow DOM Readiness
+## Shadow DOM Support
 
-Production Select Element Shadow DOM translation is **gated off**
-(`SELECT_ELEMENT_SHADOW_DOM_ENABLED = false` in
-`src/features/element-selection/utils/shadowDom.js`). This must not be
-interpreted as production Shadow DOM translation support.
+Select Element Shadow DOM support is enabled in production
+(`SELECT_ELEMENT_SHADOW_DOM_ENABLED = true` in
+`src/features/element-selection/utils/shadowDom.js`). For open roots,
+interaction resolution uses the composed path and coordinate-based point hits,
+including bounded nested-root descent and a caret-position fallback when
+root-local point testing is unavailable. Closed roots expose only their
+retargeted host.
 
-Established preparation includes:
+Extraction follows the rendered tree: open shadow roots and assigned slot
+content are traversed, with slot fallback used only when there are no assigned
+nodes; inactive light-DOM branches are excluded. Before direct or grouped
+writes, captured rendered-identity paths and source checks reject stale text,
+reparenting, and slot reassignment. Assigned light-DOM nodes retain scoped
+direction/font/metadata handling, while rollback and Revert track source-node
+identity across wrapper replacement.
 
-- composed interaction-target resolution across available event paths
-  (`getSelectEventElements`, `resolveSelectInteractionElement`);
-- open-shadow traversal infrastructure for future extraction support;
-- composed ownership and ancestry checks (`isComposedDescendant`,
-  `isSelectShadowNode`, `iterateSelectElementAncestors`);
-- shadow-aware direction/BiDi preparation;
-- revert and mutation-safety preparation.
-
-Until the gate is enabled, Select Element does not extract or translate
-shadow-contained content. Shadow-DOM interactions may still resolve to their
-retargeted host through the normal Select Element interaction path.
+Support is limited to the available open-root/rendered-tree model; this
+implementation does not pierce closed roots. This documents the enabled
+implementation and does not assert browser validation.
 
 ## Provider and Recovery Integration
 

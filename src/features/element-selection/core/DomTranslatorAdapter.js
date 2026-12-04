@@ -67,6 +67,9 @@ import { runBestEffortRollback } from '@/utils/dom/DomRollback.js';
 import {
   isSelectShadowNode,
   isComposedDescendant,
+  isSelectRenderedDescendant,
+  isSelectRenderedPathCurrent,
+  isSelectSlottedNode,
   SELECT_ELEMENT_SHADOW_DOM_ENABLED,
   iterateSelectElementAncestors,
 } from '../utils/shadowDom.js';
@@ -268,7 +271,12 @@ export class DomTranslatorAdapter extends ResourceTracker {
 
       // Strategy X - Subtree Exclusion Check
       for (const root of activeTranslationRoots) {
-        if (root === element || isComposedDescendant(root, element) || isComposedDescendant(element, root)) {
+        if (
+          root === element
+          || (SELECT_ELEMENT_SHADOW_DOM_ENABLED
+            ? (isSelectRenderedDescendant(root, element) || isSelectRenderedDescendant(element, root))
+            : (isComposedDescendant(root, element) || isComposedDescendant(element, root)))
+        ) {
           const error = new Error('Translation already in progress for this element');
           error.isFatal = false;
           error.type = ErrorTypes.FEATURE_BLOCKED;
@@ -343,6 +351,8 @@ export class DomTranslatorAdapter extends ResourceTracker {
       const extractionMode = isBlockGroupingEnabled
         ? SelectElementExtractionMode.V3
         : SelectElementExtractionMode.V2;
+      this.currentElement = element;
+      this.currentExtractionMode = extractionMode;
       if (import.meta.env.DEV) emitBenchmarkRuntimeMetadata(element, {
         provider: registryIdToName(provider),
         extractionMode,
@@ -409,7 +419,8 @@ export class DomTranslatorAdapter extends ResourceTracker {
           text: unit.node.textContent, // Use literal nodeValue/textContent for absolute fidelity on revert
           uid: unit.id,
           blockId: unit.blockId,
-          role: unit.inlineParentTags[0] || 'span'
+          role: unit.inlineParentTags[0] || 'span',
+          renderedPath: unit.renderedPath,
         }));
       } else {
         this.groupMap = null;
@@ -425,7 +436,9 @@ export class DomTranslatorAdapter extends ResourceTracker {
         error.type = ErrorTypes.NO_TRANSLATABLE_CONTENT;
         throw error;
       }
-      const shadowSpanning = textNodesData.some(({ node }) => isSelectShadowNode(node));
+      const shadowSpanning = textNodesData.some(({ node }) => (
+        isSelectShadowNode(node) || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(node))
+      ));
 
       // Validate segment count to prevent timeout issues
       const MAX_SEGMENTS = 1000; // Prevent excessive API calls and timeouts
@@ -576,7 +589,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
         const directionElements = new Set();
         for (const { nodeData } of plan) {
           const parentElement = nodeData.node.parentElement;
-          if (parentElement && !mutationSnapshot.attributeParents.has(parentElement)) {
+          if (parentElement && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(nodeData.node)) && !mutationSnapshot.attributeParents.has(parentElement)) {
             mutationSnapshot.attributeParents.set(parentElement, {
               present: parentElement.hasAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL),
               value: parentElement.getAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL),
@@ -586,7 +599,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
             nodeData.node,
             element,
             SELECT_ELEMENT_SHADOW_DOM_ENABLED ? { shadowAware: true } : undefined
-          )) {
+          ).filter(() => !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(nodeData.node)))) {
             if (!directionElements.has(snapshot.element)) {
               directionElements.add(snapshot.element);
               mutationSnapshot.directionSnapshots.push(snapshot);
@@ -595,10 +608,18 @@ export class DomTranslatorAdapter extends ResourceTracker {
         }
 
         try {
+          if (plan.some(({ nodeData }) => !this._isDirectSourceCurrent(nodeData, translationToken))) {
+            parent.invalid = true;
+            return;
+          }
           for (const { nodeData, translatedText } of plan) {
             this._applyTranslationToNode(nodeData.node, translatedText, targetLanguage, element,
               getFontForTarget(targetLanguage),
               mutationSnapshot.fontParents, mutationSnapshot.cssFontTargets);
+          }
+          if (plan.some(({ nodeData }) => Array.isArray(nodeData.renderedPath)
+            && !isSelectRenderedPathCurrent(element, nodeData.node, nodeData.renderedPath))) {
+            throw new Error('Rendered ownership changed before direct commit');
           }
            this._publishCommittedOwnership(
              plan.map(({ nodeData }) => ({
@@ -759,7 +780,12 @@ export class DomTranslatorAdapter extends ResourceTracker {
       };
 
       // Context
-      const contextMetadata = extractContextMetadata(element);
+      const contextMetadata = extractContextMetadata(
+        element,
+        SELECT_ELEMENT_SHADOW_DOM_ENABLED
+          ? textNodesData.map(({ text }) => text).join('')
+          : null
+      );
       const contextSummary = contextMetadata.contextSummary; // Extract the summary
       const isAIContextEnabled = await Promise.race([getAIContextTranslationEnabledAsync(), translationToken.cancelSignal]);
       this._assertCurrentTranslationContext(translationToken);
@@ -895,7 +921,9 @@ export class DomTranslatorAdapter extends ResourceTracker {
                 const resultIdentities = data.data.map(item => this._getResultIdentity(item));
                  const duplicateIdentities = new Set(
                    resultIdentities
-                     .filter(result => result.status === 'valid')
+                    .filter((result, index) => result.status === 'valid'
+                      && data.data[index]?.isSplitFragment !== true
+                      && data.data[index]?.isV3Fragment !== true)
                      .map(result => result.identity)
                      .filter((identity, index, identities) => identities.indexOf(identity) !== index)
                  );
@@ -968,9 +996,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
                           this.logger.error(`[Reconstructor] Apply failed for block group ${group.blockId}:`, originalError);
                           if (error instanceof BlockGroupMutationFailure) {
                             error.rollbackFailures.forEach(failure => this.logger.error('[Reconstructor] Group rollback failed', failure));
-                          } else {
-                            this._rollbackBlockGroup(this.currentSessionId, group.blockId);
-                          }
+                           }
                           group.invalid = true;
                           this._settleParentAcceptance(group, false, null, translationToken);
                         }
@@ -1358,6 +1384,17 @@ export class DomTranslatorAdapter extends ResourceTracker {
       node?.isConnected
       && typeof nodeData?.text === 'string'
       && node.nodeValue === nodeData.text
+      && (!Array.isArray(nodeData.renderedPath)
+        || isSelectRenderedPathCurrent(this.currentElement, node, nodeData.renderedPath))
+      && (!SELECT_ELEMENT_SHADOW_DOM_ENABLED || (
+        isSelectRenderedDescendant(this.currentElement, node)
+        && [...iterateSelectElementAncestors(node)].every(parent => (
+          isSelectElementTraversable(parent, {
+            isRoot: parent === this.currentElement,
+            extractionMode: this.currentExtractionMode,
+          }).traversable
+        ))
+      ))
     );
   }
 
@@ -1388,7 +1425,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
 
     // 1. Mark the immediate parent element as having original text (Surgical marking)
     const parentElement = textNode.parentElement;
-    if (parentElement && parentElement.getAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL) !== 'true') {
+    if (parentElement && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode)) && parentElement.getAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL) !== 'true') {
       parentElement.setAttribute(PAGE_TRANSLATION_ATTRIBUTES.HAS_ORIGINAL, 'true');
     }
 
@@ -1407,9 +1444,11 @@ export class DomTranslatorAdapter extends ResourceTracker {
     // Register only after the DOM write so cache validation reflects the value actually applied.
     hoverPreviewLookup.add(textNode, originalText, textNode.nodeValue);
 
-    this._applyTranslationFont(textNode, translationFontFamily, fontParents, cssFontTargets);
+    if (!(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode))) {
+      this._applyTranslationFont(textNode, translationFontFamily, fontParents, cssFontTargets);
+    }
     DirectionManager.applyNodeDirection(textNode, targetLanguage, rootElement, {
-      shadowAware: isSelectShadowNode(textNode),
+      shadowAware: isSelectShadowNode(textNode) || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode)),
     });
   }
 
@@ -1458,6 +1497,13 @@ export class DomTranslatorAdapter extends ResourceTracker {
       }
       if (translationToken && !this._isCurrentTranslation(translationToken)) {
         throw new Error('Grouped translation became stale before acceptance');
+      }
+      if (group.units.some(unit => (
+        !unit.node?.isConnected
+        || (Array.isArray(unit.renderedPath)
+          && !isSelectRenderedPathCurrent(this.currentElement, unit.node, unit.renderedPath))
+      ))) {
+        throw new Error('Rendered ownership changed before grouped commit');
       }
       this._publishCommittedOwnership(
         group.units.map(unit => ({
@@ -1514,7 +1560,9 @@ export class DomTranslatorAdapter extends ResourceTracker {
       const resultIdentities = results.map(item => this._getResultIdentity(item));
       const duplicateIdentities = new Set(
         resultIdentities
-          .filter(result => result.status === 'valid')
+          .filter((result, index) => result.status === 'valid'
+            && results[index]?.isSplitFragment !== true
+            && results[index]?.isV3Fragment !== true)
           .map(result => result.identity)
           .filter((identity, index, identities) => identities.indexOf(identity) !== index)
       );
@@ -1541,8 +1589,8 @@ export class DomTranslatorAdapter extends ResourceTracker {
       results.forEach((item, i) => {
         if (rejectedIndexes.has(i)) return;
         if (translationToken && !this._isCurrentTranslation(translationToken)) return;
-        if (item?.isSplitFragment === true) {
-          this.logger.warn('[DomTranslatorAdapter] Suppressed incomplete V2 fragment result');
+        if (item?.isSplitFragment === true || item?.isV3Fragment === true) {
+          this.logger.warn('[DomTranslatorAdapter] Suppressed incomplete fragment result');
           return;
         }
         const identityResult = this._getResultIdentity(item);
@@ -1587,8 +1635,6 @@ export class DomTranslatorAdapter extends ResourceTracker {
             this.logger.error(`[Reconstructor] Apply failed for block group ${group.blockId}:`, originalError);
             if (error instanceof BlockGroupMutationFailure) {
               error.rollbackFailures.forEach(failure => this.logger.error('[Reconstructor] Group rollback failed', failure));
-            } else {
-              this._rollbackBlockGroup(this.currentSessionId, group.blockId);
             }
             group.invalid = true;
             this._settleParentAcceptance(group, false, null, translationToken);
@@ -1705,10 +1751,10 @@ export class DomTranslatorAdapter extends ResourceTracker {
     
     // Update the existing state entry with finalized metadata
     this._assertCurrentTranslationContext(translationToken);
-    if (globalSelectElementState.currentTranslation) {
-      if (finalTarget) globalSelectElementState.currentTranslation.targetLanguage = finalTarget;
-      globalSelectElementState.currentTranslation.partial = false;
-      globalSelectElementState.currentTranslation.sessionId = sessionId;
+    const sessionEntry = globalSelectElementState.translationHistory?.find(entry => entry.sessionId === sessionId);
+    if (sessionEntry) {
+      if (finalTarget) sessionEntry.targetLanguage = finalTarget;
+      sessionEntry.partial = false;
     }
 
     if (onComplete) {

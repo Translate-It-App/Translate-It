@@ -10,7 +10,11 @@ import { DOM_FILTERS } from '@/utils/dom/DomFilters.js';
 import { TranslationUnit } from '@/features/translation/ir/TranslationUnit.js';
 import { detectDirectionFromContent } from '@/utils/dom/DomDirectionManager.js';
 import { isSelectElementTraversable, SelectElementReason } from '@/features/element-selection/core/SelectElementPolicy.js';
-import { iterateSelectElementAncestors } from '../utils/shadowDom.js';
+import {
+  getSelectRenderedPath,
+  iterateSelectElementAncestors,
+  iterateSelectRenderedNodes,
+} from '../utils/shadowDom.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'DomTranslatorUtils');
 
@@ -34,8 +38,8 @@ function getBlockOwner(node) {
   return findClosestBlockParent(node) || node.getRootNode();
 }
 
-function getBlockId(owner, blockMap, blockCounter, prefix) {
-  if (owner?.nodeType === Node.ELEMENT_NODE && owner.dataset) {
+function getBlockId(owner, blockMap, blockCounter, prefix, avoidAuthorIds = false) {
+  if (!avoidAuthorIds && owner?.nodeType === Node.ELEMENT_NODE && owner.dataset) {
     if (!owner.dataset.blockId) owner.dataset.blockId = `b${Math.random().toString(36).substr(2, 4)}`;
     return owner.dataset.blockId;
   }
@@ -50,6 +54,15 @@ function getBlockId(owner, blockMap, blockCounter, prefix) {
 }
 
 function walkSelectTree(root, filter, onNode, options = {}) {
+  if (options.includeOpenShadowRoots) {
+    for (const node of iterateSelectRenderedNodes(root)) {
+      if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) continue;
+      const result = filter(node);
+      if (result === NodeFilter.FILTER_ACCEPT) onNode(node);
+      else if (result !== NodeFilter.FILTER_REJECT && node.nodeType === Node.ELEMENT_NODE) onNode(node);
+    }
+    return;
+  }
   const seenNodes = options.seenNodes || new WeakSet();
   const seenRoots = options.seenRoots || new WeakSet();
   const nestedRoots = [];
@@ -157,7 +170,7 @@ function getInlineParentTags(node, blockParent) {
  * @param {HTMLElement} element - The selected element
  * @returns {Object} - Metadata including page title, heading context and element role
  */
-export function extractContextMetadata(element) {
+export function extractContextMetadata(element, selectedText = null) {
   const metadata = {
     pageTitle: document.title,
     heading: '',
@@ -195,7 +208,7 @@ export function extractContextMetadata(element) {
     if (metadata.role) parts.push(`Role: ${metadata.role}`);
     
     // Add full text of the element for better phrase translation
-    const fullText = element.textContent.trim().substring(0, 300);
+    const fullText = (selectedText ?? element.textContent).trim().substring(0, 300);
     if (fullText) parts.push(`Full context: ${fullText}`);
     
     // Add parent context if available
@@ -279,20 +292,22 @@ function isExcludedAncestorWithOptions(node, isRoot = false, options = {}) {
   const { rootElement = null, ...checkOptions } = options;
 
   // Start from the node itself if it's an element, or its parent if it's text
-  let curr = node.nodeType === Node.ELEMENT_NODE ? node : node.parentNode;
-  let currentIsRoot = isRoot;
-
-  while (curr) {
-    const nodeIsRoot = currentIsRoot || (rootElement && curr === rootElement);
+  const ancestors = [...iterateSelectElementAncestors(node)];
+  for (const curr of ancestors) {
+    const nodeIsRoot = (isRoot && curr === node) || (rootElement && curr === rootElement);
     if (isExcludedElement(curr, nodeIsRoot, checkOptions)) return true;
+  }
+  return false;
+}
 
-    // Cross Shadow DOM boundary
-    if (curr.host) {
-      curr = curr.host;
-    } else {
-      curr = curr.parentNode;
+function hasHiddenAncestor(node) {
+  for (const parent of iterateSelectElementAncestors(node)) {
+    try {
+      const style = window.getComputedStyle(parent);
+      if (style.display === 'none' || style.visibility === 'hidden') return true;
+    } catch {
+      // Computed style is unavailable; retain existing permissive behavior.
     }
-    currentIsRoot = false;
   }
   return false;
 }
@@ -302,7 +317,7 @@ function isExcludedAncestorWithOptions(node, isRoot = false, options = {}) {
  * @param {HTMLElement} element - Root element to crawl
  * @param {Object} [options] - Collection options
  * @param {string} [options.extractionMode] - Resolved extraction mode ('v2'|'v3')
- * @param {boolean} [options.includeOpenShadowRoots=false] - Phase 1 traversal capability; disabled by production adapter
+ * @param {boolean} [options.includeOpenShadowRoots=false] - Include open roots when true; production adapter passes the enabled support gate
  * @returns {Object[]} Array of objects { node, text, uid, blockId, role }
  */
 export function collectTextNodes(element, options = {}) {
@@ -337,7 +352,7 @@ export function collectTextNodes(element, options = {}) {
 
     // Leaf Filtering (Text Nodes)
     if (node.nodeType === Node.TEXT_NODE) {
-      if (isExcludedAncestorWithOptions(node, false, { extractionMode: options.extractionMode, rootElement: element })) {
+      if (isExcludedAncestorWithOptions(node, false, { extractionMode: options.extractionMode, rootElement: element }) || hasHiddenAncestor(node)) {
         return NodeFilter.FILTER_REJECT;
       }
 
@@ -366,12 +381,13 @@ export function collectTextNodes(element, options = {}) {
     if (node.nodeType === Node.ELEMENT_NODE) return;
 
     const blockOwner = getBlockOwner(node);
-    const blockId = getBlockId(blockOwner, blockMap, blockCounter, 'sb');
+    const blockId = getBlockId(blockOwner, blockMap, blockCounter, 'sb', options.includeOpenShadowRoots);
 
     nodeCounter++;
-    textNodesData.push({
-      node,
-      text: node.textContent || '',
+      textNodesData.push({
+        node,
+        text: node.textContent || '',
+        renderedPath: getSelectRenderedPath(element, node),
       uid: `n${nodeCounter}`,
       blockId,
       role: blockOwner?.tagName?.toLowerCase() || 'shadow-root'
@@ -413,7 +429,7 @@ export function collectTextNodes(element, options = {}) {
  * @param {string} [options.extractionMode] - Resolved extraction mode ('v2'|'v3').
  *   Required for preformatted traversal (V3); absent mode conservatively rejects
  *   preformatted categories.
- * @param {boolean} [options.includeOpenShadowRoots=false] - Phase 1 traversal capability; disabled by production adapter
+ * @param {boolean} [options.includeOpenShadowRoots=false] - Include open roots when true; production adapter passes the enabled support gate
  * @returns {TranslationUnit[]} Array of enriched TranslationUnits
  */
 export function collectBlockGroups(element, sessionContext = {}, options = {}) {
@@ -453,7 +469,7 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
 
     // Leaf Filtering (Text Nodes)
     if (node.nodeType === Node.TEXT_NODE) {
-      if (isExcludedAncestorWithOptions(node, false, { extractionMode: options.extractionMode, rootElement: element })) {
+      if (isExcludedAncestorWithOptions(node, false, { extractionMode: options.extractionMode, rootElement: element }) || hasHiddenAncestor(node)) {
         return NodeFilter.FILTER_REJECT;
       }
 
@@ -520,6 +536,8 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
       mode: preWhitespace ? 'V2_PASSTHROUGH' : 'standard'
     });
     unit.node = node;
+    unit.sourceText = rawText;
+    unit.renderedPath = getSelectRenderedPath(element, node);
 
     units.push(unit);
   }, options);

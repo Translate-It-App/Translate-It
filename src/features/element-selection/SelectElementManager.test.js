@@ -726,6 +726,7 @@ describe('SelectElementManager', () => {
     manager.activationTime = 0; // Bypass cooldown
     
     const mockElement = document.createElement('div');
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => mockElement) });
     mockElement.textContent = 'test text';
     manager.elementSelector.getHighlightedElement.mockReturnValue(mockElement);
     
@@ -747,8 +748,16 @@ describe('SelectElementManager', () => {
       isSelectableTextRoot.mockReturnValue(true);
     });
 
+    function hitAt(el) {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: vi.fn(() => el),
+      });
+    }
+
     it('revalidates the target even after highlight', async () => {
       const el = document.createElement('div');
+      hitAt(el);
       manager.elementSelector.getHighlightedElement.mockReturnValue(el);
       isSelectableTextRoot.mockReturnValue(false);
       vi.stubEnv('DEV', true);
@@ -771,6 +780,7 @@ describe('SelectElementManager', () => {
 
     it('lets an eligible target reach translateElement', async () => {
       const el = document.createElement('div');
+      hitAt(el);
       manager.elementSelector.getHighlightedElement.mockReturnValue(el);
       vi.stubEnv('DEV', true);
       document.documentElement.setAttribute('data-translate-it-live-benchmark', 'true');
@@ -791,6 +801,7 @@ describe('SelectElementManager', () => {
 
     it('does not translate a target that became invalid between hover and click', async () => {
       const el = document.createElement('div');
+      hitAt(el);
       manager.elementSelector.getHighlightedElement.mockReturnValue(el);
       isSelectableTextRoot.mockReturnValue(false);
 
@@ -817,41 +828,211 @@ describe('SelectElementManager', () => {
       }
     });
 
-    it('applies the same eligibility rule to the event.target fallback', async () => {
+    it('uses the event point rather than the highlighted or retargeted target', async () => {
       const el = document.createElement('div');
+      const other = document.createElement('p');
+      hitAt(el);
       manager.elementSelector.getHighlightedElement.mockReturnValue(null);
       const event = new MouseEvent('click', { bubbles: true, cancelable: true });
-      Object.defineProperty(event, 'target', { value: el });
+      Object.defineProperty(event, 'target', { value: other });
 
       isSelectableTextRoot.mockReturnValue(true);
       await manager.handleClick(event);
       expect(manager.domTranslatorAdapter.translateElement).toHaveBeenCalledWith(el, expect.any(Object));
 
       manager.domTranslatorAdapter.translateElement.mockClear();
+      hitAt(other);
       isSelectableTextRoot.mockReturnValue(false);
       await manager.handleClick(event);
       expect(manager.domTranslatorAdapter.translateElement).not.toHaveBeenCalled();
     });
 
-    it('falls back to retargeted host while shadow translation is disabled', async () => {
+    it('keeps gate-off hit testing light-DOM and bounds enabled nested-root descent', async () => {
+      const host = document.createElement('x-host');
+      const outer = host.attachShadow({ mode: 'open' });
+      const nestedHost = document.createElement('x-nested');
+      const inner = nestedHost.attachShadow({ mode: 'open' });
+      const target = document.createElement('p');
+      inner.append(target);
+      outer.append(nestedHost);
+      document.body.append(host);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => host) });
+      outer.elementFromPoint = vi.fn(() => nestedHost);
+      inner.elementFromPoint = vi.fn(() => target);
+      const { selectElementFromPoint } = await import('./SelectElementManager.js');
+
+      expect(selectElementFromPoint(12, 34, false)).toBe(host);
+      expect(outer.elementFromPoint).not.toHaveBeenCalled();
+
+      expect(selectElementFromPoint(12, 34, true)).toBe(target);
+      expect(outer.elementFromPoint).toHaveBeenCalledWith(12, 34);
+      expect(inner.elementFromPoint).toHaveBeenCalledWith(12, 34);
+
+      let current = document.createElement('x-depth-root');
+      const depthRoot = current;
+      const roots = [];
+      for (let index = 0; index < 33; index++) {
+        const root = current.attachShadow({ mode: 'open' });
+        const next = document.createElement(`x-depth-${index}`);
+        root.append(next);
+        root.elementFromPoint = vi.fn(() => next);
+        roots.push(root);
+        current = next;
+      }
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => depthRoot) });
+      expect(selectElementFromPoint(1, 1, true)).toBeNull();
+      expect(roots.slice(0, 32).every(root => root.elementFromPoint.mock.calls.length === 1)).toBe(true);
+      expect(roots[32].elementFromPoint).not.toHaveBeenCalled();
+    });
+
+    it('uses caret fallback only for valid rendered nodes within the open-root chain', async () => {
+      const host = document.createElement('x-caret-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const target = document.createElement('p');
+      target.append('text at point');
+      root.append(target);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => host) });
+      root.elementFromPoint = vi.fn(() => null);
+      const originalCaret = Object.getOwnPropertyDescriptor(document, 'caretPositionFromPoint');
+      const { selectElementFromPoint } = await import('./SelectElementManager.js');
+      const restoreCaret = () => {
+        if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
+        else delete document.caretPositionFromPoint;
+      };
+
+      try {
+        const caretPositionFromPoint = vi.fn(() => ({ offsetNode: target.firstChild }));
+        Object.defineProperty(document, 'caretPositionFromPoint', {
+          configurable: true,
+          value: caretPositionFromPoint,
+        });
+        expect(selectElementFromPoint(8, 9, true)).toBe(target);
+        expect(caretPositionFromPoint).toHaveBeenCalledWith(8, 9, { shadowRoots: [root] });
+
+        const nestedHost = document.createElement('x-nested-caret-host');
+        const nestedRoot = nestedHost.attachShadow({ mode: 'open' });
+        const nestedTarget = document.createElement('span');
+        nestedTarget.append('nested text at point');
+        nestedRoot.append(nestedTarget);
+        root.append(nestedHost);
+        root.elementFromPoint.mockReturnValue(nestedHost);
+        nestedRoot.elementFromPoint = vi.fn(() => null);
+        const outerAncestor = document.createElement('div');
+        outerAncestor.append(nestedHost);
+        root.append(outerAncestor);
+        caretPositionFromPoint.mockReturnValue({ offsetNode: outerAncestor });
+        const nestedPath = [nestedTarget, nestedRoot, nestedHost, root, host, document, window];
+        caretPositionFromPoint.mockClear();
+        expect(selectElementFromPoint(8, 9, true, nestedPath)).toBeNull();
+        expect(caretPositionFromPoint).toHaveBeenCalledTimes(1);
+        expect(caretPositionFromPoint).toHaveBeenCalledWith(8, 9, { shadowRoots: [root, nestedRoot] });
+        caretPositionFromPoint.mockReturnValue({ offsetNode: nestedTarget.firstChild });
+        expect(selectElementFromPoint(8, 9, true, nestedPath)).toBe(nestedTarget);
+
+        const freshTarget = document.createElement('strong');
+        root.append(freshTarget);
+        root.elementFromPoint.mockReturnValue(freshTarget);
+        expect(selectElementFromPoint(8, 9, true, nestedPath)).toBe(freshTarget);
+
+        const outside = document.createElement('span');
+        outside.textContent = 'outside';
+        document.body.append(outside);
+        root.elementFromPoint.mockReturnValue(null);
+        caretPositionFromPoint.mockReturnValue({ offsetNode: outside.firstChild });
+        expect(selectElementFromPoint(8, 9, true)).toBeNull();
+        expect(selectElementFromPoint(8, 9, true, [outside])).toBeNull();
+
+        caretPositionFromPoint.mockReturnValue({ offsetNode: outside });
+        expect(selectElementFromPoint(8, 9, true)).toBeNull();
+
+        caretPositionFromPoint.mockReturnValue(null);
+        expect(selectElementFromPoint(8, 9, true)).toBeNull();
+      } finally {
+        restoreCaret();
+      }
+    });
+
+    it('fails closed for absent matching touchend coordinates despite a stale highlight', async () => {
+      manager.elementSelector.getHighlightedElement.mockReturnValue(document.createElement('div'));
+      manager.touchIdentifier = 5;
+
+      manager.handleTouchEnd({ changedTouches: [{ identifier: 9, clientX: 1, clientY: 2 }] });
+      manager.handleTouchEnd({ changedTouches: [] });
+      await Promise.resolve();
+
+      expect(manager.domTranslatorAdapter.translateElement).not.toHaveBeenCalled();
+    });
+
+    it('uses a touch release point rather than a stale start-path when coordinates differ', async () => {
+      const startTarget = document.createElement('div');
+      const releaseTarget = document.createElement('section');
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => releaseTarget) });
+      manager.handleTouchStart({
+        changedTouches: [{ identifier: 3, clientX: 1, clientY: 2, target: startTarget }],
+        preventDefault: vi.fn(),
+      });
+      const touchEnd = {
+        type: 'touchend',
+        changedTouches: [{ identifier: 3, clientX: 20, clientY: 30 }],
+        composedPath: () => [startTarget, document, window],
+      };
+
+      manager.handleTouchEnd(touchEnd);
+      await vi.waitFor(() => expect(manager.domTranslatorAdapter.translateElement)
+        .toHaveBeenCalledWith(releaseTarget, expect.any(Object)));
+      expect(manager.domTranslatorAdapter.translateElement)
+        .not.toHaveBeenCalledWith(startTarget, expect.any(Object));
+    });
+
+    it('does not translate when the latest hit is excluded', async () => {
+      const excluded = document.createElement('div');
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => excluded) });
+      manager.elementSelector.isOurElement.mockReturnValue(true);
+
+      await manager.handleClick(new MouseEvent('click', { clientX: 1, clientY: 1 }));
+
+      expect(manager.domTranslatorAdapter.translateElement).not.toHaveBeenCalled();
+    });
+
+    it('uses the point-resolved shadow descendant when enabled and the retargeted host when disabled', async () => {
       const host = document.createElement('x-host');
       const shadow = host.attachShadow({ mode: 'open' });
       const internal = document.createElement('button');
       internal.textContent = 'Translate this button';
       shadow.appendChild(internal);
-      manager.elementSelector.getHighlightedElement.mockReturnValue(null);
-      manager.elementSelector.isOurElement.mockReturnValue(false);
-      const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+      shadow.elementFromPoint = vi.fn(() => internal);
+      hitAt(host);
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
       Object.defineProperty(event, 'target', { value: host });
       event.composedPath = () => [internal, shadow, host, document, window];
 
-      await manager.handleClick(event);
+      for (const [enabled, expectedTarget] of [[true, internal], [false, host]]) {
+        vi.resetModules();
+        vi.doMock('./utils/shadowDom.js', async importOriginal => ({
+          ...await importOriginal(),
+          SELECT_ELEMENT_SHADOW_DOM_ENABLED: enabled,
+        }));
+        try {
+          const { SelectElementManager: IsolatedManager } = await import('./SelectElementManager.js');
+          const isolatedManager = new IsolatedManager();
+          isolatedManager.isActive = true;
+          isolatedManager.activationTime = 0;
 
-      expect(manager.domTranslatorAdapter.translateElement).toHaveBeenCalledWith(host, expect.any(Object));
+          await isolatedManager.handleClick(event);
+
+          expect(isolatedManager.domTranslatorAdapter.translateElement)
+            .toHaveBeenCalledWith(expectedTarget, expect.any(Object));
+          expect(isolatedManager.domTranslatorAdapter.translateElement).toHaveBeenCalledTimes(1);
+        } finally {
+          vi.doUnmock('./utils/shadowDom.js');
+          vi.resetModules();
+        }
+      }
     });
 
     it('still forwards BUTTON to the adapter', async () => {
       const btn = document.createElement('button');
+      hitAt(btn);
       manager.elementSelector.getHighlightedElement.mockReturnValue(btn);
 
       await manager.handleClick(new MouseEvent('click'));
@@ -861,6 +1042,7 @@ describe('SelectElementManager', () => {
 
     it('returns silently for an invalid root', async () => {
       const el = document.createElement('div');
+      hitAt(el);
       manager.elementSelector.getHighlightedElement.mockReturnValue(el);
       isSelectableTextRoot.mockReturnValue(false);
 
@@ -875,6 +1057,7 @@ describe('SelectElementManager', () => {
       const { getEffectiveProviderAsync } = await import('@/shared/config/config.js');
       getEffectiveProviderAsync.mockClear();
       const el = document.createElement('div');
+      hitAt(el);
       manager.elementSelector.getHighlightedElement.mockReturnValue(el);
       isSelectableTextRoot.mockReturnValue(false);
 
@@ -1958,7 +2141,7 @@ describe('SelectElementManager', () => {
         runFrame = callback;
         return 42;
       });
-      document.elementFromPoint = vi.fn(() => hitTestedTarget);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => hitTestedTarget) });
       const firstEvent = new MouseEvent('mouseover', { clientX: 100, clientY: 100 });
       Object.defineProperty(firstEvent, 'target', { value: staleEventTarget });
       const latestEvent = new MouseEvent('mousemove', { clientX: 120, clientY: 120 });
@@ -1980,7 +2163,7 @@ describe('SelectElementManager', () => {
         runFrame = callback;
         return 43;
       });
-      document.elementFromPoint = vi.fn(() => latestTarget);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => latestTarget) });
 
       manager.handleMouseMove(new MouseEvent('mousemove', { clientX: 20, clientY: 20 }));
       expect(runFrame).toBeTypeOf('function');
@@ -1998,7 +2181,8 @@ describe('SelectElementManager', () => {
       const cancelFrame = vi.spyOn(window, 'cancelAnimationFrame');
       manager.handleMouseMove(new MouseEvent('mousemove', { clientX: 30, clientY: 40 }));
 
-      const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => clickTarget) });
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 30, clientY: 40 });
       Object.defineProperty(click, 'target', { value: clickTarget });
       await manager.handleClick(click);
 
@@ -2015,7 +2199,7 @@ describe('SelectElementManager', () => {
         runFrame = callback;
         return 44;
       });
-      document.elementFromPoint = vi.fn(() => target);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => target) });
 
       manager.handleMouseOver(new MouseEvent('mouseover', { clientX: 10, clientY: 10 }));
       manager.handleMouseOver(new MouseEvent('mouseover', { clientX: 10, clientY: 10 }));
@@ -2060,7 +2244,7 @@ describe('SelectElementManager', () => {
 
       const moveEvent = new TouchEvent('touchmove', { touches: [touch] });
       // Mock document.elementFromPoint
-      document.elementFromPoint = vi.fn(() => mockElement);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => mockElement) });
       
       manager.handleTouchMove(moveEvent);
       expect(manager.elementSelector.handleMouseOver).toHaveBeenCalledWith(mockElement);
@@ -2074,7 +2258,7 @@ describe('SelectElementManager', () => {
         highlighted = element;
       });
       manager.elementSelector.getHighlightedElement.mockImplementation(() => highlighted);
-      document.elementFromPoint = vi.fn(() => touchMoveTarget);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => touchMoveTarget) });
 
       manager.handleTouchStart(new TouchEvent('touchstart', {
         touches: [{ clientX: 1, clientY: 1, target: touchStartTarget }],
@@ -2086,6 +2270,7 @@ describe('SelectElementManager', () => {
       }));
       const touchEnd = new TouchEvent('touchend', { cancelable: true });
       Object.defineProperty(touchEnd, 'target', { value: touchStartTarget });
+      Object.defineProperty(touchEnd, 'changedTouches', { value: [{ identifier: undefined, clientX: 20, clientY: 30 }] });
       manager.handleTouchEnd(touchEnd);
 
       await vi.waitFor(() => expect(manager.domTranslatorAdapter.translateElement)

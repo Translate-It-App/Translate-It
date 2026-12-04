@@ -2,6 +2,14 @@ import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { BlockGroupReconstructor, BlockGroupMutationFailure } from './BlockGroupReconstructor.js';
 import { TranslationUnit } from '@/features/translation/ir/TranslationUnit.js';
 
+const { shadowDomGate } = vi.hoisted(() => ({ shadowDomGate: { enabled: true } }));
+vi.mock('../utils/shadowDom.js', async importOriginal => ({
+  ...await importOriginal(),
+  get SELECT_ELEMENT_SHADOW_DOM_ENABLED() {
+    return shadowDomGate.enabled;
+  },
+}));
+
 const nativeGetComputedStyle = window.getComputedStyle.bind(window);
 let pseudoStyleSpy;
 
@@ -85,6 +93,7 @@ describe('BlockGroupReconstructor', () => {
   });
 
   afterEach(() => {
+    shadowDomGate.enabled = true;
     pseudoStyleSpy?.mockRestore();
     pseudoStyleSpy = null;
   });
@@ -176,6 +185,41 @@ describe('BlockGroupReconstructor', () => {
       expect(host.hasAttribute('data-translate-dir')).toBe(false);
       result.transaction.finalize();
       document.body.removeChild(host);
+    });
+
+    it('preserves gate-off legacy direction and metadata for bare slotted text', () => {
+      shadowDomGate.enabled = false;
+      const host = document.createElement('x-host');
+      host.style.direction = 'ltr';
+      const text = document.createTextNode('Hello');
+      host.appendChild(text);
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot></slot>';
+      document.body.appendChild(host);
+      expect(text.assignedSlot).toBe(shadow.querySelector('slot'));
+      const unit = new TranslationUnit({
+        id: 'bare-slot',
+        blockId: 'bare-slot-group',
+        text: 'Hello',
+        leadingWS: '',
+        trailingWS: '',
+        preWhitespace: false,
+        directionHint: 'ltr',
+        inlineParentTags: [],
+        mode: 'standard',
+      });
+      unit.node = text;
+      unit.sourceText = 'Hello';
+
+      const result = BlockGroupReconstructor.apply([unit], 'سلام', 'fa', host, '', '', 'system-ui');
+
+      expect(text.nodeValue).toContain('سلام');
+      expect(host.hasAttribute('data-has-original')).toBe(true);
+      expect(host.getAttribute('data-translate-dir')).toBe('rtl');
+      expect(host.style.direction).toBe('rtl');
+      expect(host.style.fontFamily).toBe('');
+      result.transaction.finalize();
+      host.remove();
     });
   });
 
@@ -306,6 +350,21 @@ describe('BlockGroupReconstructor', () => {
   });
 
   describe('Validation Resilience & Unescaping', () => {
+    it('rejects stale exact source before any writes and preserves the concurrent edit', () => {
+      units[0].sourceText = 'old source';
+      const before = textNodes.map(node => node.nodeValue);
+
+      let failure;
+      try {
+        BlockGroupReconstructor.apply(units, 'Uno @@SEG_n2@@Dos@@SEG_n3@@Tres', 'fa', document.body);
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toMatchObject({ prewriteValidationFailure: true });
+      expect(failure.message).toMatch(/content changed mid-flight/);
+      expect(textNodes.map(node => node.nodeValue)).toEqual(before);
+    });
+
     it('rolls back earlier segments when a later text mutation throws', () => {
       const originalSecond = textNodes[1].nodeValue;
       Object.defineProperty(textNodes[1], 'nodeValue', {
@@ -510,5 +569,42 @@ describe('BlockGroupReconstructor', () => {
       BlockGroupReconstructor.apply(zwjUnits, translated, 'fa', div);
       expect(textNode.nodeValue).toContain('می‌روم');
     });
+  });
+
+  it('gate-on bare slotted V3 mutation and rollback never touch the physical host class', async () => {
+    const { getSelectRenderedPath } = await import('../utils/shadowDom.js');
+    vi.resetModules();
+    vi.doMock('../utils/shadowDom.js', async importOriginal => ({
+      ...(await importOriginal()),
+      SELECT_ELEMENT_SHADOW_DOM_ENABLED: true,
+    }));
+    try {
+      const { BlockGroupReconstructor: GateReconstructor } = await import('./BlockGroupReconstructor.js');
+      const host = document.createElement('div');
+      const source = document.createTextNode('source');
+      host.append(source);
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot></slot>';
+      document.body.append(host);
+      const unit = new TranslationUnit({
+        id: 'bare-slot', blockId: 'bare-slot', text: 'source', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: [], mode: 'standard',
+      });
+      unit.node = source;
+      unit.sourceText = 'source';
+      unit.renderedPath = getSelectRenderedPath(host, source);
+
+      const result = GateReconstructor.apply([unit], 'translated', 'fa', host);
+      expect(source.nodeValue).toContain('translated');
+      expect(host.classList.contains('ti-translating')).toBe(false);
+      expect(host.hasAttribute('data-has-original')).toBe(false);
+      result.transaction.rollback();
+      expect(source.nodeValue).toBe('source');
+      expect(host.classList.contains('ti-translating')).toBe(false);
+      expect(host.hasAttribute('data-has-original')).toBe(false);
+      host.remove();
+    } finally {
+      vi.doUnmock('../utils/shadowDom.js');
+    }
   });
 });

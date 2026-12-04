@@ -200,6 +200,9 @@ function saveOriginalStyles(element) {
  * Surgical Application: Applies isolated direction to text containers.
  */
 export function applyNodeDirection(textNode, targetLanguage, rootElement = null, options = {}) {
+  // A light-DOM node assigned through a slot belongs to the rendered component,
+  // but must not rewrite its author-owned light-DOM container or host.
+  if (options.shadowAware === true && (textNode?.assignedSlot || textNode?.parentElement?.assignedSlot)) return;
   const isTargetRTL = isRTL(targetLanguage);
   const detectedDir = detectDirectionFromContent(textNode.textContent, targetLanguage);
   const targetDir = detectedDir || (isTargetRTL ? 'rtl' : 'ltr');

@@ -41,6 +41,28 @@ describe('DomDirectionManager', () => {
   });
 
   describe('Alignment Preservation', () => {
+    it('preserves default slotted direction behavior but isolates shadow-aware Select writes', () => {
+      LanguageDetectionService.isRTL.mockReturnValue(true);
+      LanguageDetectionService.getDirection.mockReturnValue('rtl');
+      const makeHost = () => {
+        const host = document.createElement('x-slotted');
+        const text = document.createTextNode('source');
+        host.append(text);
+        host.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+        document.body.append(host);
+        return { host, text };
+      };
+
+      const ordinary = makeHost();
+      applyNodeDirection(ordinary.text, 'fa');
+      expect(ordinary.host.style.direction).toBe('rtl');
+
+      const select = makeHost();
+      applyNodeDirection(select.text, 'fa', select.host, { shadowAware: true });
+      expect(select.host.style.direction).toBe('');
+      expect(select.host.hasAttribute('data-translate-dir')).toBe(false);
+    });
+
     it('should NOT change text-align: center when applying RTL', () => {
       const div = document.createElement('div');
       div.style.textAlign = 'center';

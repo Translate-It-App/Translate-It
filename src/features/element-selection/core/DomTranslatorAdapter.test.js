@@ -1,6 +1,14 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 
+const { shadowDomGate } = vi.hoisted(() => ({ shadowDomGate: { enabled: true } }));
+vi.mock('../utils/shadowDom.js', async importOriginal => ({
+  ...await importOriginal(),
+  get SELECT_ELEMENT_SHADOW_DOM_ENABLED() {
+    return shadowDomGate.enabled;
+  },
+}));
+
 const nativeGetComputedStyle = window.getComputedStyle.bind(window);
 let fontPolicyComputedStyleSpy;
 
@@ -182,6 +190,7 @@ describe('DomTranslatorAdapter', () => {
   });
 
   afterEach(() => {
+    shadowDomGate.enabled = true;
     fontPolicyComputedStyleSpy?.mockRestore();
     fontPolicyComputedStyleSpy = null;
   });
@@ -204,7 +213,133 @@ describe('DomTranslatorAdapter', () => {
     expect(extraArguments).toHaveLength(0);
   });
 
+  it('preserves gate-off legacy marker handling for a bare slotted V2 text node', () => {
+    shadowDomGate.enabled = false;
+    const host = document.createElement('x-host');
+    host.style.direction = 'ltr';
+    const text = document.createTextNode('Hello');
+    host.appendChild(text);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<slot></slot>';
+    document.body.append(host);
+    expect(text.assignedSlot).toBe(shadow.querySelector('slot'));
+
+    adapter._applyTranslationToNode(text, 'سلام', 'fa', host, 'system-ui', new Map(), new Map());
+
+    expect(text.nodeValue).toContain('سلام');
+    expect(host.getAttribute('data-has-original')).toBe('true');
+    expect(host.getAttribute('data-translate-dir')).toBeNull();
+    expect(host.style.direction).toBe('ltr');
+    expect(host.style.fontFamily).toBe('');
+    host.remove();
+  });
+
+  it('keeps gate-off slotted marker/font writes transactional on V2 ownership failure', async () => {
+    shadowDomGate.enabled = false;
+    const { getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
+    const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+    getSelectElementUseTranslationFontAsync.mockResolvedValueOnce(true);
+    getTranslationFontFamilyAsync.mockResolvedValueOnce('auto');
+    resolveTranslationFontFamily.mockReturnValueOnce('system-ui');
+    const shadow = testElement.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<slot></slot>';
+    const parent = document.createElement('span');
+    parent.style.fontFamily = 'serif';
+    const source = document.createTextNode('Hello');
+    parent.append(source);
+    testElement.append(parent);
+    const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+    collectTextNodes.mockReturnValueOnce([{
+      node: source, text: 'Hello', uid: 'n1', blockId: 'b1', role: 'span',
+    }]);
+    const publish = vi.spyOn(adapter, '_publishCommittedOwnership')
+      .mockImplementationOnce(() => { throw new Error('ownership publication failed'); });
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+      success: true, streaming: false, translatedText: [{ t: 'سلام', i: 'n1' }],
+    });
+
+    await expect(adapter.translateElement(testElement)).rejects.toThrow('ownership publication failed');
+
+    expect(source.nodeValue).toBe('Hello');
+    expect(parent.hasAttribute('data-has-original')).toBe(false);
+    expect(parent.style.fontFamily).toBe('serif');
+    expect(applyNodeDirection).toHaveBeenCalledWith(source, 'fa', testElement, { shadowAware: false });
+    publish.mockRestore();
+    testElement.remove();
+  });
+
   describe('translateElement', () => {
+    it.each([
+      ['direct', false],
+      ['streaming', true],
+    ])('does not let an incomplete V3 fragment duplicate a complete UID in %s results', async (_label, streaming) => {
+      const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+      const { collectBlockGroups } = await import('./DomTranslatorUtils.js');
+      getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+      const source = document.createTextNode('Hello');
+      testElement.replaceChildren(source);
+      collectBlockGroups.mockReturnValueOnce([{
+        id: 'n1', blockId: 'g1', text: 'Hello', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['div'],
+        mode: 'standard', node: source,
+      }]);
+      const fragment = { t: 'incomplete', i: 'n1', isV3Fragment: true };
+      const complete = { t: 'سلام', i: 'n1' };
+      let callbacks;
+      if (streaming) {
+        registerTranslation.mockImplementationOnce((_id, registered) => { callbacks = registered; });
+        contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({ success: true, streaming: true });
+      } else {
+        contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+          success: true, streaming: false, translatedText: [fragment, complete],
+        });
+      }
+
+      const translation = adapter.translateElement(testElement);
+      if (streaming) {
+        await vi.waitFor(() => expect(callbacks).toBeDefined());
+        callbacks.onStreamUpdate({ success: true, data: [fragment, complete] });
+        callbacks.onStreamEnd({ success: true });
+      }
+      const result = await translation;
+      expect(result).toMatchObject({ success: true, committedParentCount: 1 });
+      expect(source.nodeValue).toContain('سلام');
+      expect(source.nodeValue).not.toContain('incomplete');
+    });
+
+    it('preserves a committed parent on cancellation and ignores late results and ACKs', async () => {
+      const first = document.createTextNode('A');
+      const second = document.createTextNode('B');
+      testElement.replaceChildren(first, second);
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      collectTextNodes.mockReturnValueOnce([
+        { node: first, text: 'A', uid: 'n1', blockId: 'b1', role: 'div' },
+        { node: second, text: 'B', uid: 'n2', blockId: 'b2', role: 'div' },
+      ]);
+      let callbacks;
+      registerTranslation.mockImplementationOnce((_id, registered) => { callbacks = registered; });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true, streaming: true, conversationAcceptance: true,
+      });
+
+      const translation = adapter.translateElement(testElement);
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+      callbacks.onStreamUpdate({ success: true, data: [{ t: 'Uno', i: 'n1' }] });
+      expect(first.nodeValue).toContain('Uno');
+      await adapter.cancelTranslation({ silent: true });
+      callbacks.onStreamUpdate({ success: true, data: [{ t: 'Dos', i: 'n2' }] });
+      callbacks.onStreamEnd({ cancelled: true });
+      const result = await translation;
+
+      expect(result).toMatchObject({ success: false, cancelled: true, committedParentCount: 1 });
+      expect(first.nodeValue).toContain('Uno');
+      expect(second.nodeValue).toBe('B');
+      expect(sendRegularMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ parentId: 'b2', accepted: true }) }),
+        expect.anything()
+      );
+    });
+
     it('should initiate a translation request', async () => {
       const onProgress = vi.fn();
       
@@ -406,19 +541,20 @@ describe('DomTranslatorAdapter', () => {
     });
 
     it.each([
-      ['V2', false, 'code', null, 'monospace'],
-      ['V2', false, 'pre', null, 'monospace'],
-      ['V2', false, 'i', 'fa', 'icons'],
-      ['V3', true, 'code', null, 'monospace'],
-      ['V3', true, 'pre', null, 'monospace'],
-      ['V3', true, 'i', 'fa', 'icons'],
-    ])('continues %s translation without changing a font-sensitive <%s> target', async (_mode, grouped, tag, className, originalFont) => {
+      ['V2', false, 'code', null, 'monospace', false],
+      ['V2', false, 'pre', null, 'monospace', false],
+      ['V2', false, 'i', 'fa', 'icons', true],
+      ['V3', true, 'code', null, 'monospace', true],
+      ['V3', true, 'pre', null, 'monospace', true],
+      ['V3', true, 'i', 'fa', 'icons', true],
+    ])('respects font-sensitive target policy for V2/V3 extraction', async (_mode, grouped, tag, className, originalFont, supported) => {
       const { getFeatureSemanticBlockGroupingAsync, getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
       const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');
       getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(grouped);
       getSelectElementUseTranslationFontAsync.mockResolvedValueOnce(true);
       getTranslationFontFamilyAsync.mockResolvedValueOnce('auto');
       resolveTranslationFontFamily.mockReturnValueOnce('system-ui');
+      enableFontPolicyStyles();
 
       const target = document.createElement(tag);
       if (className) target.className = className;
@@ -439,6 +575,16 @@ describe('DomTranslatorAdapter', () => {
       });
 
       const result = await adapter.translateElement(testElement);
+
+      if (!supported) {
+        // V2 excludes nested PRE/CODE content during fresh source validation.
+        expect(result).toMatchObject({ success: false, committedParentCount: 0 });
+        expect(text.nodeValue).toBe('Source text');
+        expect(target.style.fontFamily).toBe(originalFont);
+        expect(target.hasAttribute('data-ti-select-font-target')).toBe(false);
+        expect(target.style.getPropertyValue('--ti-select-element-font-family')).toBe('');
+        return;
+      }
 
       expect(result).toMatchObject({ success: true, committedParentCount: 1 });
       expect(text.nodeValue).toContain('Translated text');
@@ -565,6 +711,7 @@ describe('DomTranslatorAdapter', () => {
     });
 
     it('rejects direct internal shadow roots before extraction while shadow support is disabled', async () => {
+      shadowDomGate.enabled = false;
       const host = document.createElement('x-host');
       const shadow = host.attachShadow({ mode: 'open' });
       const internal = document.createElement('div');
@@ -716,7 +863,7 @@ describe('DomTranslatorAdapter', () => {
       expect(collectTextNodes).toHaveBeenCalledTimes(1);
       expect(collectTextNodes).toHaveBeenCalledWith(testElement, {
         extractionMode: 'v2',
-        includeOpenShadowRoots: false,
+        includeOpenShadowRoots: true,
       });
     });
 
@@ -738,7 +885,7 @@ describe('DomTranslatorAdapter', () => {
       expect(collectBlockGroups).toHaveBeenCalledTimes(1);
       expect(collectBlockGroups).toHaveBeenCalledWith(testElement, expect.any(Object), {
         extractionMode: 'v3',
-        includeOpenShadowRoots: false,
+        includeOpenShadowRoots: true,
       });
     });
 
@@ -2344,7 +2491,7 @@ describe('DomTranslatorAdapter', () => {
         expect(collectBlockGroups).toHaveBeenCalledTimes(1);
         expect(collectBlockGroups).toHaveBeenCalledWith(pre, expect.any(Object), {
           extractionMode: 'v3',
-          includeOpenShadowRoots: false,
+          includeOpenShadowRoots: true,
         });
         expect(pre.textContent).toContain('x');
         document.body.removeChild(pre);
@@ -2382,7 +2529,7 @@ describe('DomTranslatorAdapter', () => {
         expect(collectBlockGroups).toHaveBeenCalledTimes(1);
         expect(collectBlockGroups).toHaveBeenCalledWith(code, expect.any(Object), {
           extractionMode: 'v3',
-          includeOpenShadowRoots: false,
+          includeOpenShadowRoots: true,
         });
         expect(code.textContent).toContain('y');
         document.body.removeChild(code);
@@ -2414,7 +2561,7 @@ describe('DomTranslatorAdapter', () => {
         expect(result.success).toBe(true);
         expect(collectTextNodes).toHaveBeenCalledWith(div, {
           extractionMode: 'v2',
-          includeOpenShadowRoots: false,
+          includeOpenShadowRoots: true,
         });
         expect(div.textContent).toContain('پاراگراف');
         document.body.removeChild(div);
@@ -2920,6 +3067,63 @@ describe('DomTranslatorAdapter', () => {
       expect(sendRegularMessage).not.toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({ accepted: true })
       }), expect.anything());
+    });
+
+    it('rejects a same-text V2 direct result after re-slot before any DOM writes', async () => {
+      const { getSelectRenderedPath } = await import('../utils/shadowDom.js');
+      const shadow = testElement.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot name="first"></slot><slot name="second"></slot>';
+      const wrapper = document.createElement('span');
+      wrapper.slot = 'first';
+      const source = document.createTextNode('Hello');
+      wrapper.append(source);
+      testElement.append(wrapper);
+      const renderedPath = getSelectRenderedPath(testElement, source);
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      collectTextNodes.mockReturnValueOnce([{
+        node: source, text: 'Hello', uid: 'n1', blockId: 'b1', role: 'span', renderedPath,
+      }]);
+      contentScriptIntegration.sendTranslationRequest.mockImplementationOnce(async () => {
+        wrapper.slot = 'second';
+        return { success: true, streaming: false, translatedText: [{ t: 'سلام', i: 'n1' }] };
+      });
+
+      await adapter.translateElement(testElement);
+
+      expect(source.nodeValue).toBe('Hello');
+      expect(wrapper.hasAttribute('data-has-original')).toBe(false);
+      expect(testElement.style.direction).toBe('');
+    });
+
+    it('rejects a same-text V3 grouped result after re-slot before any DOM writes', async () => {
+      const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+      const { getSelectRenderedPath } = await import('../utils/shadowDom.js');
+      const { collectBlockGroups } = await import('./DomTranslatorUtils.js');
+      getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+      const shadow = testElement.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot name="first"></slot><slot name="second"></slot>';
+      const wrapper = document.createElement('span');
+      wrapper.slot = 'first';
+      const source = document.createTextNode('Hello');
+      wrapper.append(source);
+      testElement.append(wrapper);
+      const renderedPath = getSelectRenderedPath(testElement, source);
+      collectBlockGroups.mockReturnValueOnce([{
+        id: 'n1', blockId: 'g1', text: 'Hello', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['span'],
+        mode: 'standard', node: source, sourceText: 'Hello', renderedPath,
+      }]);
+      contentScriptIntegration.sendTranslationRequest.mockImplementationOnce(async () => {
+        wrapper.slot = 'second';
+        return { success: true, streaming: false, translatedText: [{ t: 'سلام', i: 'n1' }] };
+      });
+
+      await adapter.translateElement(testElement);
+
+      expect(source.nodeValue).toBe('Hello');
+      expect(wrapper.hasAttribute('data-has-original')).toBe(false);
+      expect(testElement.style.direction).toBe('');
+      expect(adapter.groupMap.get('g1').applied).toBe(false);
     });
 
     it('rejects stale token with unchanged source through existing guard', async () => {
@@ -6228,7 +6432,7 @@ describe('DomTranslatorAdapter', () => {
       expect(adapter.groupMap.get('g2').applied).toBe(true);
     });
 
-    it('commit failure keeps group.applied false', async () => {
+    it('does not replay snapshot rollback for an ordinary commit exception', async () => {
       const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
       const { collectBlockGroups } = await import('./DomTranslatorUtils.js');
       getFeatureSemanticBlockGroupingAsync.mockReset();
@@ -6253,8 +6457,8 @@ describe('DomTranslatorAdapter', () => {
       expect(result).toMatchObject({ success: false, committedParentCount: 0, totalParentCount: 1 });
       expect(adapter.groupMap.get('g1').applied).toBe(false);
       expect(adapter.groupMap.get('g1').invalid).toBe(true);
-      expect(n1.nodeValue).toBe('Hello ');
-      expect(n2.nodeValue).toBe('world');
+      expect(n1.nodeValue).toContain('سلام');
+      expect(n2.nodeValue).toContain('دنیا');
       commitSpy.mockRestore();
     });
 
@@ -6642,5 +6846,99 @@ describe('DomTranslatorAdapter', () => {
       await expect(p.catch(e=>e)).resolves.toMatchObject({ type: expect.not.stringContaining(ErrorTypes.USER_CANCELLED) });
       spy.mockRestore();
     });
+  });
+
+  describe('isolated gate-on rendered-placement validation', () => {
+    it.each(['V2 direct', 'V3 grouped'])('%s rejects same-text sibling-slot placement before writes', async mode => {
+      const { getSelectRenderedPath } = await import('../utils/shadowDom.js');
+      vi.resetModules();
+      vi.doMock('../utils/shadowDom.js', async importOriginal => ({
+        ...(await importOriginal()),
+        SELECT_ELEMENT_SHADOW_DOM_ENABLED: true,
+      }));
+      try {
+        const { DomTranslatorAdapter: GateAdapter } = await import('./DomTranslatorAdapter.js');
+        const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');
+        const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+        const host = document.createElement('div');
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<slot name="first"></slot><slot name="second"></slot>';
+        const wrapper = document.createElement('span');
+        wrapper.slot = 'first';
+        const source = document.createTextNode('same source');
+        wrapper.append(source);
+        host.append(wrapper);
+        document.body.append(host);
+        const renderedPath = getSelectRenderedPath(host, source);
+        getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(mode === 'V3 grouped');
+        if (mode === 'V2 direct') {
+          collectTextNodes.mockReturnValueOnce([{
+            node: source, text: source.nodeValue, uid: 'n1', blockId: 'b1',
+            role: 'span', renderedPath,
+          }]);
+        } else {
+          collectBlockGroups.mockReturnValueOnce([{
+            id: 'n1', blockId: 'g1', text: 'same source', leadingWS: '', trailingWS: '',
+            preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['span'],
+            mode: 'standard', node: source, sourceText: source.nodeValue, renderedPath,
+          }]);
+        }
+        contentScriptIntegration.sendTranslationRequest.mockImplementationOnce(async () => {
+          wrapper.slot = 'second';
+          return { success: true, streaming: false, translatedText: [{ t: 'translated', i: 'n1' }] };
+        });
+
+        await new GateAdapter().translateElement(host);
+        expect(source.nodeValue).toBe('same source');
+        expect(wrapper.hasAttribute('data-has-original')).toBe(false);
+        expect(host.hasAttribute('data-translate-dir')).toBe(false);
+        expect(host.classList.contains('ti-translating')).toBe(false);
+        host.remove();
+      } finally {
+        vi.doUnmock('../utils/shadowDom.js');
+      }
+    });
+
+    it('rejects a captured fallback source when assigned content arrives while translation is pending', async () => {
+      const { getSelectRenderedPath } = await import('../utils/shadowDom.js');
+      vi.resetModules();
+      vi.doMock('../utils/shadowDom.js', async importOriginal => ({
+        ...(await importOriginal()),
+        SELECT_ELEMENT_SHADOW_DOM_ENABLED: true,
+      }));
+      try {
+        const { DomTranslatorAdapter: GateAdapter } = await import('./DomTranslatorAdapter.js');
+        const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+        const host = document.createElement('div');
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<slot><span id="fallback">Fallback source text</span></slot>';
+        const fallback = shadow.querySelector('#fallback');
+        const source = fallback.firstChild;
+        document.body.append(host);
+        const renderedPath = getSelectRenderedPath(fallback, source);
+        collectTextNodes.mockReturnValueOnce([{
+          node: source, text: source.nodeValue, uid: 'n1', blockId: 'b1',
+          role: 'span', renderedPath,
+        }]);
+        contentScriptIntegration.sendTranslationRequest.mockImplementationOnce(async () => {
+          const assigned = document.createElement('span');
+          assigned.textContent = 'Newly assigned text';
+          host.append(assigned);
+          return { success: true, streaming: false, translatedText: [{ t: 'Translated fallback', i: 'n1' }] };
+        });
+
+        await new GateAdapter().translateElement(fallback);
+
+        expect(source.nodeValue).toBe('Fallback source text');
+        expect(fallback.hasAttribute('data-has-original')).toBe(false);
+        expect(host.querySelector('span')?.textContent).toBe('Newly assigned text');
+        expect(host.hasAttribute('data-translate-dir')).toBe(false);
+        expect(host.classList.contains('ti-translating')).toBe(false);
+        host.remove();
+      } finally {
+        vi.doUnmock('../utils/shadowDom.js');
+      }
+    });
+
   });
 });
