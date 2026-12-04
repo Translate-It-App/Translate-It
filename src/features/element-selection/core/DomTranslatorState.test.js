@@ -79,6 +79,42 @@ describe('DomTranslatorState', () => {
   });
 
   describe('revertSelectElementTranslation', () => {
+    it('restores connected node identity after wrapper replacement while preserving concurrent edits', async () => {
+      const wrapper = document.createElement('div');
+      const liveParent = document.createElement('span');
+      const owned = document.createTextNode('translated');
+      const edited = document.createTextNode('concurrent edit');
+      const replacement = document.createTextNode('replacement');
+      liveParent.append(owned, edited, replacement);
+      document.body.append(liveParent);
+      wrapper.append(document.createTextNode('detached wrapper'));
+      globalSelectElementState.translationHistory = [{
+        element: wrapper,
+        sessionId: 'detached-session',
+        originalTextNodesData: [
+          { node: owned, originalText: 'original', appliedText: 'translated' },
+          { node: edited, originalText: 'before edit', appliedText: 'expected applied' },
+        ],
+        auxiliaryOwnershipRecords: [{
+          element: liveParent,
+          property: 'attribute:data-ti-has-original',
+          original: { present: false, value: null },
+          applied: { present: true, value: 'true' },
+        }],
+      }];
+      liveParent.setAttribute('data-ti-has-original', 'true');
+
+      expect(pruneDisconnectedSelectElementTranslations()).toBe(0);
+      const count = await revertSelectElementTranslation('detached-session');
+
+      expect(count).toBe(1);
+      expect(owned.nodeValue).toBe('original');
+      expect(edited.nodeValue).toBe('concurrent edit');
+      expect(replacement.nodeValue).toBe('replacement');
+      expect(liveParent.hasAttribute('data-ti-has-original')).toBe(false);
+      liveParent.remove();
+    });
+
     it('should return 0 if history is empty', async () => {
       const count = await revertSelectElementTranslation();
       expect(count).toBe(0);
@@ -391,6 +427,55 @@ describe('DomTranslatorState', () => {
       expect(restoreElementDirection).toHaveBeenCalledWith(container);
       expect(globalSelectElementState.translationHistory).toHaveLength(0);
       document.body.removeChild(container);
+    });
+
+    it('treats empty auxiliary ownership as modern state and never performs broad legacy restoration', async () => {
+      const { container, nodes } = appendTextNodes(['Original']);
+      nodes[0].nodeValue = 'Translated';
+      globalSelectElementState.translationHistory = [{
+        ...createTranslationEntry(container, [
+          { node: nodes[0], originalText: 'Original', appliedText: 'Translated' },
+        ]),
+        auxiliaryOwnershipRecords: [],
+      }];
+
+      await revertSelectElementTranslation();
+
+      expect(nodes[0].nodeValue).toBe('Original');
+      expect(restoreElementDirection).not.toHaveBeenCalled();
+      document.body.removeChild(container);
+    });
+
+    it.each([
+      ['empty', []],
+      ['nonempty', [{
+      property: 'style:color',
+      original: { present: true, value: 'blue', priority: '' },
+      applied: { present: true, value: 'red', priority: '' },
+      }]],
+    ])('does not replay legacy metadata snapshots for modern %s ownership records', async (_label, records) => {
+      const { container, nodes } = appendTextNodes(['Original']);
+      const owner = document.createElement('span');
+      container.append(owner);
+      owner.style.color = records.length ? 'red' : '';
+      owner.setAttribute('data-ti-has-original', 'site edit');
+      nodes[0].nodeValue = 'Translated';
+      globalSelectElementState.translationHistory = [{
+        ...createTranslationEntry(container, [
+          { node: nodes[0], originalText: 'Original', appliedText: 'Translated' },
+        ]),
+        sessionId: 'modern-metadata',
+        auxiliaryOwnershipRecords: records.map(record => ({ element: owner, ...record })),
+        originalMetadataSnapshots: [{ element: owner, present: true, value: 'before site edit' }],
+      }];
+
+      await revertSelectElementTranslation('modern-metadata');
+
+      expect(nodes[0].nodeValue).toBe('Original');
+      expect(owner.getAttribute('data-ti-has-original')).toBe('site edit');
+      expect(owner.style.color).toBe(records.length ? 'blue' : '');
+      owner.remove();
+      container.remove();
     });
 
     it('reports returned direction restoration failures', async () => {
@@ -1060,6 +1145,64 @@ describe('DomTranslatorState', () => {
       expect(globalSelectElementState.snapshots.has('detached:g1')).toBe(false);
 
       document.body.removeChild(connected);
+    });
+
+    it('retains detached wrappers with surviving owned nodes or metadata while cleaning stale sessions', () => {
+      const connectedWrapper = document.createElement('div');
+      const detachedWrapper = document.createElement('div');
+      const survivingNodeParent = document.createElement('span');
+      const survivingNode = document.createTextNode('translated');
+      const metadataElement = document.createElement('span');
+      const staleMetadataElement = document.createElement('span');
+      survivingNodeParent.appendChild(survivingNode);
+      document.body.append(connectedWrapper, survivingNodeParent, metadataElement);
+
+      const staleRecord = {
+        element: staleMetadataElement,
+        property: 'attribute:data-ti-has-original',
+        original: { present: false, value: null },
+        applied: { present: true, value: 'true' },
+      };
+      globalSelectElementState.translationHistory = [
+        { element: connectedWrapper, sessionId: 'connected' },
+        {
+          element: detachedWrapper,
+          sessionId: 'owned-node',
+          originalTextNodesData: [{ node: survivingNode, originalText: 'original', appliedText: 'translated' }],
+        },
+        {
+          element: detachedWrapper,
+          sessionId: 'metadata',
+          originalMetadataSnapshots: [{ element: metadataElement, present: false, value: null }],
+        },
+        {
+          element: detachedWrapper,
+          sessionId: 'stale',
+          auxiliaryOwnershipRecords: [staleRecord],
+        },
+      ];
+      globalSelectElementState.auxiliaryOwnership.set(staleMetadataElement, new Map([
+        [staleRecord.property, [{ sessionId: 'stale', ...staleRecord }]],
+      ]));
+      globalSelectElementState.auxiliaryInvalidations.set(staleMetadataElement, new Set([staleRecord.property]));
+      for (const sessionId of ['connected', 'owned-node', 'metadata', 'stale']) {
+        globalSelectElementState.snapshots.set(`${sessionId}:g1`, []);
+      }
+
+      expect(pruneDisconnectedSelectElementTranslations()).toBe(1);
+      expect(globalSelectElementState.translationHistory.map(entry => entry.sessionId)).toEqual([
+        'connected', 'owned-node', 'metadata',
+      ]);
+      expect(globalSelectElementState.snapshots.has('owned-node:g1')).toBe(true);
+      expect(globalSelectElementState.snapshots.has('metadata:g1')).toBe(true);
+      expect(globalSelectElementState.snapshots.has('stale:g1')).toBe(false);
+      expect(globalSelectElementState.auxiliaryOwnership.has(staleMetadataElement)).toBe(false);
+      expect(globalSelectElementState.auxiliaryInvalidations.has(staleMetadataElement)).toBe(false);
+
+      connectedWrapper.remove();
+      survivingNodeParent.remove();
+      metadataElement.remove();
+      staleMetadataElement.remove();
     });
   });
 });

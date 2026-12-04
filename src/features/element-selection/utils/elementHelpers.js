@@ -4,7 +4,11 @@
 import { DOM_FILTERS } from '@/utils/dom/DomFilters.js';
 import { TRANSLATION_HTML } from '@/shared/constants/translation.js';
 import { getSelectElementRootEligibility } from '@/features/element-selection/core/SelectElementPolicy.js';
-import { iterateSelectElementAncestors } from './shadowDom.js';
+import {
+  hasSelectRenderedText,
+  iterateSelectExclusionAncestors,
+  SELECT_ELEMENT_SHADOW_DOM_ENABLED,
+} from './shadowDom.js';
 
 /**
  * Extract meaningful text from an element
@@ -75,12 +79,27 @@ export function hasValidTextContent(element, options = {}) {
  * @param {HTMLElement} element - Element to validate
  * @returns {boolean} Whether element is valid
  */
-export function isSelectableTextRoot(element) {
+export function isSelectableTextRoot(element, { hasRenderedText } = {}) {
+  if (!isSelectableTextRootEligible(element)) return false;
+
+  // 3. Check for text content
+  return SELECT_ELEMENT_SHADOW_DOM_ENABLED
+    ? (typeof hasRenderedText === 'boolean' ? hasRenderedText : hasSelectRenderedText(element))
+    : hasValidTextContent(element);
+}
+
+/**
+ * Check the exclusion and policy portions of the selectable-root contract.
+ * This lets hover selection reject roots before traversing rendered text.
+ * @param {HTMLElement} element - Element to validate
+ * @returns {boolean} Whether element is eligible to contain selectable text
+ */
+export function isSelectableTextRootEligible(element) {
   if (!element) return false;
 
   // 1. Respect standard 'notranslate' class and 'translate=no' attribute
   // on the element AND its ancestors (ancestor walk stays local to the helper)
-  const isExcluded = [...iterateSelectElementAncestors(element)].find((ancestor) => (
+  const isExcluded = [...iterateSelectExclusionAncestors(element)].find((ancestor) => (
     ancestor.classList?.contains(TRANSLATION_HTML.NO_TRANSLATE_CLASS)
     || ancestor.getAttribute?.('translate') === TRANSLATION_HTML.NO_TRANSLATE_VALUE
   ));
@@ -94,8 +113,7 @@ export function isSelectableTextRoot(element) {
     return false;
   }
 
-  // 3. Check for text content
-  return hasValidTextContent(element);
+  return true;
 }
 
 /**
@@ -292,6 +310,7 @@ export default {
   extractTextFromElement,
   hasValidTextContent,
   isSelectableTextRoot,
+  isSelectableTextRootEligible,
   isValidTextElement,
   findBestContainer,
   getImmediateTextContent,

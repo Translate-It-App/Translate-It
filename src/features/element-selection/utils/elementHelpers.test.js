@@ -91,6 +91,14 @@ describe('elementHelpers', () => {
       expect(hasValidTextContent(el)).toBe(false);
     });
 
+    it('keeps gate-off candidate text filters for fallback selection', () => {
+      const el = document.createElement('div');
+      for (const text of ['https://example.com', '123 !!!', '\u200E']) {
+        el.textContent = text;
+        expect(hasValidTextContent(el)).toBe(false);
+      }
+    });
+
     it('should return true for UI words (now allowed)', () => {
       const el = document.createElement('div');
       el.textContent = 'OK';
@@ -215,6 +223,18 @@ describe('elementHelpers', () => {
       shadow.appendChild(child);
 
       expect(isSelectableTextRoot(child)).toBe(false);
+    });
+
+    it('rejects selectable roots excluded only by their rendered slot ancestry', () => {
+      const { isSelectableTextRoot } = helpers;
+      const host = document.createElement('x-root-slot');
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot translate="no"></slot>';
+      const assigned = document.createElement('span');
+      assigned.textContent = 'Valid assigned root text';
+      host.append(assigned);
+
+      expect(isSelectableTextRoot(assigned)).toBe(false);
     });
   });
 

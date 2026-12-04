@@ -5,9 +5,25 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { UI_HOST_IDS } from '@/shared/constants/ui.js';
-import { isSelectableTextRoot } from '../utils/elementHelpers.js';
+import {
+  hasValidTextContent,
+  isSelectableTextRootEligible,
+} from '../utils/elementHelpers.js';
 import { ToastElementDetector } from '@/shared/toast/ToastElementDetector.js';
-import { iterateSelectElementAncestors } from '../utils/shadowDom.js';
+import {
+  getSelectRenderedTextStats,
+  hasSelectRenderedText,
+  iterateSelectRenderedElementAncestors,
+  SELECT_ELEMENT_SHADOW_DOM_ENABLED,
+} from '../utils/shadowDom.js';
+
+const SELECT_ELEMENT_HIGHLIGHT_STYLE = `
+.translate-it-element-highlighted,
+[data-translate-highlighted="true"] {
+  outline: 3px solid #ff8800 !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 10px rgba(255, 136, 0, 0.5) !important;
+}`;
 
 /**
  * Element selection and highlighting functionality
@@ -20,6 +36,7 @@ export class ElementSelector extends ResourceTracker {
 
     // State
     this.currentHighlighted = null;
+    this.localHighlightStyle = null;
     this.highlightTimeout = null;
     this.isActive = false;
 
@@ -95,6 +112,7 @@ export class ElementSelector extends ResourceTracker {
 
     // Guard against invalid elements
     if (!element || typeof element.hasAttribute !== 'function' || this.isOurElement(element)) {
+      this.clearHighlight();
       return;
     }
 
@@ -102,6 +120,7 @@ export class ElementSelector extends ResourceTracker {
     const bestElement = this.findBestTextElement(element);
 
     if (!bestElement || typeof bestElement.hasAttribute !== 'function' || this.isOurElement(bestElement)) {
+      this.clearHighlight();
       return;
     }
 
@@ -124,6 +143,18 @@ export class ElementSelector extends ResourceTracker {
     bestElement.classList.add(this.HIGHLIGHT_CLASS);
     bestElement.setAttribute('data-translate-highlighted', 'true');
     this.currentHighlighted = bestElement;
+    const root = bestElement.getRootNode?.();
+    if (SELECT_ELEMENT_SHADOW_DOM_ENABLED && root?.host) {
+      try {
+        const style = bestElement.ownerDocument.createElement('style');
+        style.textContent = SELECT_ELEMENT_HIGHLIGHT_STYLE;
+        root.appendChild(style);
+        this.localHighlightStyle = style;
+      } catch {
+        this.clearHighlight();
+        return;
+      }
+    }
 
     this.logger.debug('Element highlighted', {
       tag: bestElement.tagName,
@@ -169,6 +200,8 @@ export class ElementSelector extends ResourceTracker {
       this.currentHighlighted.removeAttribute('data-translate-highlighted');
       this.currentHighlighted = null;
     }
+    this.localHighlightStyle?.remove();
+    this.localHighlightStyle = null;
 
     if (this.highlightTimeout) {
       clearTimeout(this.highlightTimeout);
@@ -184,44 +217,65 @@ export class ElementSelector extends ResourceTracker {
   findBestTextElement(startElement) {
     let maxAncestors = this.config.maxAncestors || 10;
     let blockFallback = null;
+    let nearestRenderedBlock = null;
     let eligibleFallback = null;
 
     // Prefer the deepest meaningful block, rather than a tiny inline descendant.
-    for (const element of iterateSelectElementAncestors(startElement)) {
+    for (const element of iterateSelectRenderedElementAncestors(startElement)) {
       if (element === document.body || element === document.documentElement || maxAncestors-- <= 0) break;
-      if (this.isSelectionCandidate(element)) {
-        const area = element.offsetWidth * element.offsetHeight;
-        const text = element.textContent?.trim() || '';
-        const wordCount = text.split(/\s+/).filter(Boolean).length;
-        const display = window.getComputedStyle(element).display;
-        const isInline = display === 'inline' || display === 'contents';
-        if (text.length > 0 && !eligibleFallback) {
-          eligibleFallback = element;
-        }
-        if (!isInline && area > 0 && area <= this.config.maxArea && text.length > 0 && !blockFallback) {
-          blockFallback = element;
-        }
+      if (!this.isSelectionCandidate(element)) continue;
 
-        if (
-          !isInline &&
-          area >= this.config.minArea &&
-          area <= this.config.maxArea &&
-          text.length >= this.config.minTextLength &&
-          wordCount >= this.config.minWordCount
-        ) {
-          return element;
-        }
+      const area = element.offsetWidth * element.offsetHeight;
+      const display = window.getComputedStyle(element).display;
+      const isInline = display === 'inline' || display === 'contents';
+
+      const canBeStrongCandidate = !isInline
+        && area >= this.config.minArea
+        && area <= this.config.maxArea;
+      const stats = SELECT_ELEMENT_SHADOW_DOM_ENABLED && canBeStrongCandidate
+        ? getSelectRenderedTextStats(element)
+        : null;
+      const hasText = stats?.hasText
+        ?? (SELECT_ELEMENT_SHADOW_DOM_ENABLED
+          ? hasSelectRenderedText(element)
+          : hasValidTextContent(element));
+      if (!hasText) continue;
+
+      const text = SELECT_ELEMENT_SHADOW_DOM_ENABLED
+        ? stats?.text || ''
+        : element.textContent?.trim() || '';
+      if (!eligibleFallback) eligibleFallback = element;
+      if (
+        SELECT_ELEMENT_SHADOW_DOM_ENABLED
+        && !isInline
+        && area <= this.config.maxArea
+        && !nearestRenderedBlock
+      ) {
+        nearestRenderedBlock = element;
+      }
+      if (!isInline && area > 0 && area <= this.config.maxArea && !blockFallback) {
+        blockFallback = element;
       }
 
+      if (
+        canBeStrongCandidate
+        && text.length >= this.config.minTextLength
+        && (SELECT_ELEMENT_SHADOW_DOM_ENABLED
+          ? stats.wordCount
+          : text.split(/\s+/).filter(Boolean).length) >= this.config.minWordCount
+      ) {
+        return nearestRenderedBlock || element;
+      }
+      if (nearestRenderedBlock && nearestRenderedBlock === element) break;
     }
 
-    return blockFallback || eligibleFallback;
+    return nearestRenderedBlock || blockFallback || eligibleFallback;
   }
 
   /**
    * Check if element is a valid candidate for text translation
-   * Root eligibility comes from the shared isSelectableTextRoot contract
-   * (policy root eligibility + ancestor notranslate + text content).
+   * Root eligibility comes from the shared selectable-root policy, before
+   * rendered-text traversal in findBestTextElement.
    * Selector-only heuristics (area, text length, word count) live in
    * findBestTextElement, NOT here and NOT in SelectElementPolicy.
    * @param {HTMLElement} element - Element to check
@@ -229,14 +283,16 @@ export class ElementSelector extends ResourceTracker {
    */
   isSelectionCandidate(element) {
     if (!element) return false;
-    
+
+    // Shared root exclusions avoid rendered-text and UI-subtree checks.
+    if (!isSelectableTextRootEligible(element)) return false;
+
     // 1. Skip our own elements (extension UI)
     if (this.isOurElement(element)) {
       return false;
     }
 
-    // 2. Use shared root-eligibility contract for text elements
-    return isSelectableTextRoot(element);
+    return true;
   }
 
   /**

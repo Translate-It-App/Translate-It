@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ElementSelector } from './ElementSelector.js';
-import { isSelectableTextRoot } from '../utils/elementHelpers.js';
+import { isSelectableTextRootEligible } from '../utils/elementHelpers.js';
+import { getSelectRenderedTextStats } from '../utils/shadowDom.js';
 
 // Mock dependencies
 vi.mock('@/shared/logging/logger.js', () => ({
@@ -19,8 +20,9 @@ vi.mock('@/shared/constants/ui.js', () => ({
   }
 }));
 
-vi.mock('../utils/elementHelpers.js', () => ({
-  isSelectableTextRoot: vi.fn(() => true)
+vi.mock('../utils/shadowDom.js', async importOriginal => ({
+  ...(await importOriginal()),
+  SELECT_ELEMENT_SHADOW_DOM_ENABLED: true,
 }));
 
 describe('ElementSelector', () => {
@@ -28,7 +30,6 @@ describe('ElementSelector', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    isSelectableTextRoot.mockReturnValue(true);
     selector = new ElementSelector();
     document.body.innerHTML = '';
   });
@@ -85,6 +86,61 @@ describe('ElementSelector', () => {
   });
 
   describe('findBestTextElement', () => {
+    it('rejects excluded shadow roots before traversing their rendered descendants', () => {
+      const host = document.createElement('x-excluded-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const excluded = document.createElement('div');
+      excluded.setAttribute('translate', 'no');
+      const branch = document.createElement('div');
+      const deep = document.createElement('div');
+      deep.textContent = 'Excluded rendered text should not be traversed.';
+      branch.appendChild(deep);
+      excluded.appendChild(branch);
+      root.appendChild(excluded);
+      expect(isSelectableTextRootEligible(excluded)).toBe(false);
+      const children = deep.childNodes;
+      let descendantReads = 0;
+      Object.defineProperty(deep, 'childNodes', {
+        configurable: true,
+        get() {
+          descendantReads++;
+          return children;
+        },
+      });
+      selector.updateConfig({ maxAncestors: 1 });
+
+      expect(selector.findBestTextElement(excluded)).toBeNull();
+      expect(descendantReads).toBe(0);
+    });
+
+    it('uses short-circuit rendered-text presence for oversized fallback candidates', () => {
+      const host = document.createElement('x-oversized-fallback-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const oversized = document.createElement('div');
+      const acceptedText = document.createTextNode('Accepted text.');
+      const laterSubtree = document.createElement('div');
+      laterSubtree.textContent = 'This later subtree must not be traversed.';
+      oversized.append(acceptedText, laterSubtree);
+      root.appendChild(oversized);
+      Object.defineProperties(oversized, {
+        offsetWidth: { value: 500 },
+        offsetHeight: { value: 400 },
+      });
+      const children = laterSubtree.childNodes;
+      let laterReads = 0;
+      Object.defineProperty(laterSubtree, 'childNodes', {
+        configurable: true,
+        get() {
+          laterReads++;
+          return children;
+        },
+      });
+      selector.updateConfig({ maxAncestors: 1 });
+
+      expect(selector.findBestTextElement(oversized)).toBe(oversized);
+      expect(laterReads).toBe(0);
+    });
+
     it('should find element that satisfies area and text requirements', () => {
       const container = document.createElement('div');
       container.style.width = '200px';
@@ -156,9 +212,137 @@ describe('ElementSelector', () => {
       selector.handleMouseOver(secondInline);
       expect(selector.getHighlightedElement()).toBe(secondParagraph);
     });
+
+    it('uses rendered shadow text when choosing the paragraph around a short inline target', () => {
+      const host = document.createElement('x-rendered-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const paragraph = document.createElement('p');
+      const inline = document.createElement('span');
+      inline.textContent = 'Short link';
+      paragraph.append('This rendered paragraph has enough meaningful words for selection. ', inline);
+      root.append(paragraph);
+      Object.defineProperties(paragraph, {
+        offsetWidth: { value: 220 },
+        offsetHeight: { value: 80 },
+      });
+
+      expect(host.textContent).toBe('');
+      expect(selector.findBestTextElement(inline)).toBe(paragraph);
+    });
+
+    it('does not widen a short rendered block to a larger shadow ancestor', () => {
+      const host = document.createElement('x-short-rendered-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const container = document.createElement('div');
+      const paragraph = document.createElement('p');
+      paragraph.style.display = 'block';
+      paragraph.textContent = 'Created in December';
+      container.append(paragraph, document.createTextNode(' Additional neighboring text for a wide ancestor.'));
+      root.append(container);
+      Object.defineProperties(container, {
+        offsetWidth: { value: 400 },
+        offsetHeight: { value: 100 },
+      });
+
+      expect(getSelectRenderedTextStats(paragraph)).toMatchObject({
+        text: 'Created in December',
+        hasText: true,
+      });
+      expect(selector.findBestTextElement(paragraph)).toBe(paragraph);
+    });
+
+    it('does not scan a larger rendered ancestor after the nearest block qualifies', () => {
+      const host = document.createElement('x-lazy-rendered-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const container = document.createElement('div');
+      const paragraph = document.createElement('p');
+      paragraph.style.display = 'block';
+      paragraph.textContent = 'This selected paragraph has enough rendered words and characters to qualify immediately.';
+      container.append(paragraph, document.createElement('div'));
+      root.append(container);
+      Object.defineProperties(paragraph, {
+        offsetWidth: { value: 220 },
+        offsetHeight: { value: 80 },
+      });
+      const children = container.childNodes;
+      let parentSubtreeReads = 0;
+      Object.defineProperty(container, 'childNodes', {
+        configurable: true,
+        get() {
+          parentSubtreeReads++;
+          return children;
+        },
+      });
+
+      expect(selector.findBestTextElement(paragraph)).toBe(paragraph);
+      expect(parentSubtreeReads).toBe(0);
+    });
+
+    it('stops candidate traversal once the final rendered block is selected', () => {
+      const parent = document.createElement('div');
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'This selected paragraph has enough rendered words and characters to qualify immediately.';
+      parent.append(paragraph);
+      Object.defineProperties(paragraph, {
+        offsetWidth: { value: 220 },
+        offsetHeight: { value: 80 },
+      });
+      const candidateCheck = vi.spyOn(selector, 'isSelectionCandidate');
+
+      expect(selector.findBestTextElement(paragraph)).toBe(paragraph);
+      expect(candidateCheck).not.toHaveBeenCalledWith(parent);
+    });
+
+    it('does not use an oversized rendered block as a fallback selection', () => {
+      const host = document.createElement('x-max-area-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const oversized = document.createElement('div');
+      const inlineTarget = document.createElement('span');
+      inlineTarget.textContent = 'A short rendered phrase.';
+      oversized.append(inlineTarget);
+      root.append(oversized);
+      Object.defineProperties(oversized, {
+        offsetWidth: { value: 500 },
+        offsetHeight: { value: 400 },
+      });
+
+      expect(selector.findBestTextElement(inlineTarget)).toBe(inlineTarget);
+    });
   });
 
   describe('highlighting', () => {
+    it('adds paint-only local shadow-root styles and removes them when replaced or cleared', () => {
+      selector.activate();
+      const host = document.createElement('x-host');
+      const root = host.attachShadow({ mode: 'open' });
+      const first = document.createElement('div');
+      first.textContent = 'Shadow text available for a local highlight.';
+      root.append(first);
+      Object.defineProperties(first, {
+        offsetWidth: { value: 200 },
+        offsetHeight: { value: 100 },
+      });
+
+      selector.handleMouseOver(first);
+      const style = root.querySelector('style');
+      expect(style?.textContent).toContain('outline: 3px solid #ff8800');
+      expect(style?.textContent).not.toMatch(/position\s*:|z-index\s*:/);
+
+      const second = document.createElement('div');
+      second.textContent = 'Another shadow text block available for selection.';
+      Object.defineProperties(second, {
+        offsetWidth: { value: 200 },
+        offsetHeight: { value: 100 },
+      });
+      root.append(second);
+      selector.handleMouseOver(second);
+      expect(style.isConnected).toBe(false);
+      expect(root.querySelectorAll('style')).toHaveLength(1);
+
+      selector.clearHighlight();
+      expect(root.querySelectorAll('style')).toHaveLength(0);
+    });
+
     it('should highlight valid element on mouseover', () => {
       selector.activate();
       const el = document.createElement('div');
@@ -216,8 +400,8 @@ describe('ElementSelector', () => {
   describe('root eligibility via isSelectableTextRoot', () => {
     it('does not highlight an element rejected by root eligibility', () => {
       selector.activate();
-      isSelectableTextRoot.mockReturnValue(false);
       const el = document.createElement('div');
+      el.classList.add('notranslate');
       el.textContent = 'Valid text for highlighting purposes that meets the length.';
       Object.defineProperty(el, 'offsetWidth', { value: 200 });
       Object.defineProperty(el, 'offsetHeight', { value: 100 });
@@ -230,7 +414,6 @@ describe('ElementSelector', () => {
 
     it('falls back to a small standalone selectable block below the strong text threshold', () => {
       selector.activate();
-      isSelectableTextRoot.mockReturnValue(true); // Root says eligible
       const el = document.createElement('div');
       el.textContent = 'Too short'; // Below minTextLength (20)
       Object.defineProperty(el, 'offsetWidth', { value: 200 });

@@ -472,15 +472,21 @@ export function pruneDisconnectedSelectElementTranslations() {
 
   const staleSessions = new Set(
     history
-      .filter(({ element }) => !element || !element.isConnected)
+      .filter(entry => {
+        if (entry?.element?.isConnected) return false;
+        const hasConnectedText = entry?.originalTextNodesData?.some(snapshot => snapshot?.node?.isConnected);
+        const hasConnectedMetadata = [
+          ...(entry?.auxiliaryOwnershipRecords || []),
+          ...(entry?.originalMetadataSnapshots || []),
+        ].some(record => (record?.element || record?.node)?.isConnected);
+        return !hasConnectedText && !hasConnectedMetadata;
+      })
       .map(({ sessionId }) => sessionId)
       .filter(Boolean)
   );
   if (staleSessions.size === 0) return 0;
 
-  globalSelectElementState.translationHistory = history.filter(({ sessionId, element }) => (
-    element?.isConnected !== false && !staleSessions.has(sessionId)
-  ));
+  globalSelectElementState.translationHistory = history.filter(({ sessionId }) => !staleSessions.has(sessionId));
   staleSessions.forEach(removeAuxiliaryOwnership);
   compactAuxiliaryInvalidations();
   for (const key of globalSelectElementState.snapshots?.keys() || []) {
@@ -539,8 +545,8 @@ export async function revertSelectElementTranslation(targetSessionId = null, { o
         continue;
       }
 
-      // Skip if element no longer exists in DOM
-      if (!element?.isConnected) {
+      // Detached wrappers do not invalidate identity-owned live source nodes.
+      if (!element && !originalTextNodesData?.some(snapshot => snapshot?.node?.isConnected)) {
         logger.debug('Element no longer in DOM, skipping', { tagName: element?.tagName });
         continue;
       }
@@ -606,8 +612,7 @@ export async function revertSelectElementTranslation(targetSessionId = null, { o
       // 2. Restore auxiliary state independently from text ownership.
       if (!element) continue;
 
-      const hasAuxiliaryOwnership = Array.isArray(translation.auxiliaryOwnershipRecords)
-        && translation.auxiliaryOwnershipRecords.length > 0;
+      const hasAuxiliaryOwnership = Array.isArray(translation.auxiliaryOwnershipRecords);
       if (hasAuxiliaryOwnership) {
         restoreOwnedAuxiliaryRecords(sessionId, translation.auxiliaryOwnershipRecords, logger, logRestoreFailure);
       } else if (originalTextNodesData?.length > 0 && !hasOwnedCurrentNode) {
