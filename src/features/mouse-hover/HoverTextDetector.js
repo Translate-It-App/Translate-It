@@ -5,6 +5,60 @@ const logger = getScopedLogger(LOG_COMPONENTS.ON_HOVER, 'HoverTextDetector');
 
 // Hit-test tolerance in pixels - small buffer for better UX when mouse is near text edges
 const HIT_TEST_TOLERANCE = 5;
+const MAX_FALLBACK_NODES = 8;
+const MAX_FALLBACK_ANCESTORS = 20;
+const MAX_FALLBACK_GRAPHEMES = 64;
+
+const hasExcludedAncestor = (element) => {
+  for (let current = element, depth = 0; current && depth < MAX_FALLBACK_ANCESTORS;
+    current = current.parentElement, depth++) {
+    if (current.isContentEditable ||
+      current.matches('[contenteditable],[role="textbox"],input,textarea,select,button')) return true;
+  }
+  return false;
+};
+
+const hasSafeFallbackStyle = (style, allowOuterContain = false) =>
+  style.opacity === '1' && style.visibility === 'visible' &&
+  style.contentVisibility === 'visible' && style.mixBlendMode === 'normal' &&
+  style.clip === 'auto' && style.willChange === 'auto' &&
+  style.isolation === 'auto' &&
+  (style.contain === 'none' ||
+    (allowOuterContain && style.contain.split(' ').every((value) => ['layout', 'style'].includes(value)))) &&
+  ['filter', 'backdropFilter', 'clipPath', 'maskImage', 'perspective', 'transform', 'translate', 'rotate', 'scale']
+    .every((key) => style[key] === 'none');
+
+const isPaintless = (style) => style.backgroundColor === 'rgba(0, 0, 0, 0)' &&
+  style.outlineStyle === 'none' && style.appearance === 'none' &&
+  ['backgroundImage', 'borderImageSource', 'boxShadow', 'textShadow'].every((key) => style[key] === 'none') &&
+  ['Top', 'Right', 'Bottom', 'Left'].every((side) => style[`border${side}Width`] === '0px');
+
+const containsPoint = (x, y, rect) => Number.isFinite(rect?.left) &&
+  x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+
+const hasSafeAncestorChain = (element, x, y, stopAt = null) => {
+  let current = element.parentElement;
+  let depth = 0;
+  while (current && current !== stopAt &&
+    (depth < MAX_FALLBACK_ANCESTORS || current === document.documentElement)) {
+    const style = getComputedStyle(current);
+    if (!hasSafeFallbackStyle(style) ||
+      style.zIndex !== 'auto' ||
+      (style.position !== 'static' && style.position !== 'relative') ||
+      !['visible', 'hidden'].includes(style.overflowX) ||
+      !['visible', 'hidden'].includes(style.overflowY)) return false;
+    if (style.overflowX === 'hidden' || style.overflowY === 'hidden') {
+      const rect = current.getBoundingClientRect();
+      const left = rect.left + current.clientLeft;
+      const top = rect.top + current.clientTop;
+      if ((style.overflowX === 'hidden' && (x < left || x >= left + current.clientWidth)) ||
+        (style.overflowY === 'hidden' && (y < top || y >= top + current.clientHeight))) return false;
+    }
+    current = current.parentElement;
+    depth++;
+  }
+  return current === stopAt || !current;
+};
 
 /**
  * HoverTextDetector - Utility for extracting text under the mouse cursor
@@ -98,50 +152,39 @@ export class HoverTextDetector {
     const sameOriginalBranch = caretNode?.nodeType === Node.TEXT_NODE && this._isInHitBranch(caretNode, hit);
     if ((!exactOwnerCaret && !(geometryFailed && sameOriginalBranch)) ||
       hit.shadowHit || hit.unsupported || owner?.getRootNode() !== document ||
-      owner.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
-      !owner.matches?.('a[href]')) return null;
+      owner.namespaceURI !== 'http://www.w3.org/1999/xhtml') return null;
+    if (!owner.matches?.('a[href]')) {
+      return exactOwnerCaret ? this._detectHitElementText(x, y, scope, hit) : null;
+    }
 
-    const containsPoint = (rect, positive = false) => Number.isFinite(rect?.left) &&
+    const pointWithin = (rect, positive = false) => Number.isFinite(rect?.left) &&
       (!positive || (rect.width > 0 && rect.height > 0)) &&
       x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
     const ownerRects = owner.getClientRects();
     if (ownerRects.length > 32) return null;
-    const insideOwner = [...ownerRects].some((rect) => containsPoint(rect));
+    const insideOwner = [...ownerRects].some((rect) => pointWithin(rect));
     if (insideOwner && !exactOwnerCaret) return null;
 
     const stack = document.elementsFromPoint?.(x, y);
     const candidate = stack?.[1];
-    const hasExcludedAncestor = (element) => {
-      for (let current = element, depth = 0; current && depth < 20; current = current.parentElement, depth++) {
-        if (current.isContentEditable ||
-          current.matches('[contenteditable],[role="textbox"],input,textarea,select,button')) return true;
-      }
-      return false;
-    };
+    const nestedUnderlay = candidate && candidate !== owner &&
+      !owner.contains(candidate) && !candidate.contains(owner) &&
+      candidate.parentElement !== owner.parentElement;
     if (stack?.[0] !== owner || !candidate ||
       (insideOwner
-        ? candidate !== owner && !owner.contains(candidate) &&
-          !candidate.contains(owner)
-        : !candidate.matches?.('span,p,div') || candidate.parentElement !== owner.parentElement) ||
+        ? !nestedUnderlay && candidate !== owner &&
+          !owner.contains(candidate) && !candidate.contains(owner)
+        : !nestedUnderlay &&
+          (!candidate.matches?.('span,p,div') || candidate.parentElement !== owner.parentElement)) ||
       candidate.getRootNode() !== document ||
       candidate.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
       hasExcludedAncestor(owner) || hasExcludedAncestor(candidate)) return null;
     if (!insideOwner && candidate.childNodes.length > 8) return null;
 
-    const safeStyle = (style, outer = false) => style.opacity === '1' &&
-      style.visibility === 'visible' && style.contentVisibility === 'visible' &&
-      style.mixBlendMode === 'normal' && style.clip === 'auto' && style.willChange === 'auto' &&
-      (style.contain === 'none' || (outer && style.contain.split(' ').every((v) => ['layout', 'style'].includes(v)))) &&
-      ['filter', 'backdropFilter', 'clipPath', 'maskImage', 'perspective', 'transform', 'translate', 'rotate', 'scale']
-        .every((key) => style[key] === 'none');
-    const paintless = (style) => style.backgroundColor === 'rgba(0, 0, 0, 0)' &&
-      style.outlineStyle === 'none' && style.appearance === 'none' &&
-      ['backgroundImage', 'borderImageSource', 'boxShadow', 'textShadow'].every((key) => style[key] === 'none') &&
-      ['Top', 'Right', 'Bottom', 'Left'].every((side) => style[`border${side}Width`] === '0px');
     const unclipped = (style) => style.overflowX === 'visible' && style.overflowY === 'visible';
     const ownerStyle = getComputedStyle(owner);
-    if (ownerStyle.position !== 'static' || !safeStyle(ownerStyle) ||
-      !paintless(ownerStyle) || !unclipped(ownerStyle)) return null;
+    if (ownerStyle.position !== 'static' || !hasSafeFallbackStyle(ownerStyle) ||
+      !isPaintless(ownerStyle) || !unclipped(ownerStyle)) return null;
 
     let containingBlock = null;
     let ancestor = owner.parentElement;
@@ -150,7 +193,8 @@ export class HoverTextDetector {
     for (; ancestor && (steps < 20 || ancestor === document.documentElement);
       ancestor = ancestor.parentElement, steps++) {
       const style = getComputedStyle(ancestor);
-      if (!safeStyle(style, Boolean(containingBlock))) return null;
+      if (!hasSafeFallbackStyle(style, Boolean(containingBlock)) ||
+        style.zIndex !== 'auto' || style.isolation !== 'auto') return null;
       if (!unclipped(style)) {
         if (!containingBlock ||
           !['visible', 'hidden', 'auto', 'scroll'].includes(style.overflowX) ||
@@ -162,19 +206,22 @@ export class HoverTextDetector {
           (style.overflowY !== 'visible' && (y < top || y >= top + ancestor.clientHeight))) return null;
       }
       if (!containingBlock && style.position !== 'static') {
-        if (style.position !== 'relative' || steps > 2 || !containsPoint(ancestor.getBoundingClientRect())) return null;
+        if (style.position !== 'relative' || steps > 2 ||
+          !pointWithin(ancestor.getBoundingClientRect())) return null;
         containingBlock = ancestor;
       }
     }
-    if (!containingBlock || ancestor) return null;
+    if (!containingBlock || ancestor ||
+      (nestedUnderlay && (!containingBlock.contains(candidate) ||
+        !hasSafeAncestorChain(candidate, x, y, containingBlock)))) return null;
 
     let activeProxies = 0;
     for (const pseudo of ['::before', '::after']) {
       const style = getComputedStyle(owner, pseudo);
       if (['none', 'normal'].includes(style.content) || style.display === 'none') continue;
       if (style.content !== '""' || style.display !== 'block' ||
-        style.position !== 'absolute' || !safeStyle(style) ||
-        !paintless(style) || !unclipped(style) ||
+        style.position !== 'absolute' || !hasSafeFallbackStyle(style) ||
+        !isPaintless(style) || !unclipped(style) ||
         !['top', 'right', 'bottom', 'left', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft']
           .every((key) => style[key] === '0px')) return null;
       if (style.pointerEvents === 'auto') {
@@ -185,12 +232,12 @@ export class HoverTextDetector {
     if (activeProxies !== 1) return null;
 
     if (insideOwner) {
-      if (!containsPoint(owner.getBoundingClientRect())) return null;
+      if (!pointWithin(owner.getBoundingClientRect())) return null;
     } else {
       const candidateStyle = getComputedStyle(candidate);
-      if (!safeStyle(candidateStyle) || !unclipped(candidateStyle) ||
+      if (!hasSafeFallbackStyle(candidateStyle) || !unclipped(candidateStyle) ||
         candidateStyle.position !== 'static' || candidateStyle.zIndex !== 'auto' ||
-        !containsPoint(candidate.getBoundingClientRect())) return null;
+        !pointWithin(candidate.getBoundingClientRect())) return null;
     }
     const blockSelectors = 'p, div, li, h1, h2, h3, h4, h5, h6, article, section, blockquote, td, th';
     let hasBoundedBlock = false;
@@ -201,7 +248,7 @@ export class HoverTextDetector {
       }
     }
     if (!hasBoundedBlock) return null;
-    if (!insideOwner) {
+    if (!insideOwner || nestedUnderlay) {
       for (const pseudo of ['::before', '::after']) {
         if (!['none', 'normal'].includes(getComputedStyle(candidate, pseudo).content)) return null;
       }
@@ -209,7 +256,7 @@ export class HoverTextDetector {
     const isSafeAnchorTextElement = (element) => {
       const style = getComputedStyle(element);
       const hasHiddenClip = style.overflowX === 'hidden' || style.overflowY === 'hidden';
-      if (!safeStyle(style) ||
+      if (!hasSafeFallbackStyle(style) ||
         (!unclipped(style) && (!['visible', 'hidden'].includes(style.overflowX) ||
           !['visible', 'hidden'].includes(style.overflowY)))) return false;
       if (hasHiddenClip) {
@@ -226,9 +273,18 @@ export class HoverTextDetector {
         ['::before', '::after'].every((pseudo) =>
           ['none', 'normal'].includes(getComputedStyle(element, pseudo).content));
     };
-    const found = insideOwner
-      ? this._findUniqueTextPosition(owner, x, y, true, isSafeAnchorTextElement, candidate)
-      : this._findUniqueTextPosition(candidate, x, y);
+    const budget = { visitedNodes: 0, remainingProbes: MAX_FALLBACK_GRAPHEMES };
+    const ownerScan = insideOwner
+      ? this._findUniqueTextPosition(owner, x, y, true, isSafeAnchorTextElement, candidate, budget)
+      : null;
+    let found = ownerScan?.found;
+    if (!found && (!insideOwner || (nestedUnderlay && ownerScan?.complete && !ownerScan.hasText))) {
+      if (nestedUnderlay &&
+        (!isSafeAnchorTextElement(candidate) || !pointWithin(candidate.getBoundingClientRect()))) return null;
+      found = this._findUniqueTextPosition(
+        candidate, x, y, nestedUnderlay, isSafeAnchorTextElement, candidate, budget
+      )?.found;
+    }
     if (found && candidate !== owner && candidate.contains(owner) &&
       found.node.parentElement !== owner) return null;
     if (!found) return null;
@@ -238,7 +294,72 @@ export class HoverTextDetector {
       : scope === 'sentence'
         ? this._detectSentence({ startContainer: found.node, startOffset: found.index })
         : this._detectContainer(found.node);
-    if (!detected?.rect || !containsPoint(detected.rect, true)) return null;
+    if (!detected?.rect || !pointWithin(detected.rect, true)) return null;
+    detected.element = this._getClosestBlockContainer(detected.element);
+    detected.sourceNode = found.node;
+    detected.proxyOwner = owner;
+    return detected;
+  }
+
+  static _detectHitElementText(x, y, scope, hit) {
+    const owner = hit.element;
+    const hasSafeClip = (element, style) => {
+      if (!['visible', 'hidden'].includes(style.overflowX) ||
+        !['visible', 'hidden'].includes(style.overflowY)) return false;
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') return true;
+      const rect = element.getBoundingClientRect();
+      const left = rect.left + element.clientLeft;
+      const top = rect.top + element.clientTop;
+      return !(style.overflowX === 'hidden' && (x < left || x >= left + element.clientWidth)) &&
+        !(style.overflowY === 'hidden' && (y < top || y >= top + element.clientHeight)) &&
+        !(style.overflowY === 'hidden' && element.scrollHeight > element.clientHeight + 1) &&
+        !(style.overflowX === 'hidden' && element.scrollWidth > element.clientWidth &&
+          style.textOverflow !== 'clip');
+    };
+    const stack = document.elementsFromPoint?.(x, y);
+    const ownerStyle = getComputedStyle(owner);
+    if ((stack && stack[0] !== owner) || hasExcludedAncestor(owner) ||
+      owner.getClientRects().length > 32 || !containsPoint(x, y, owner.getBoundingClientRect()) ||
+      !hasSafeFallbackStyle(ownerStyle) || ownerStyle.display === 'none' ||
+      ownerStyle.zIndex !== 'auto' || ownerStyle.isolation !== 'auto' ||
+      !['static', 'relative'].includes(ownerStyle.position) ||
+      !hasSafeClip(owner, ownerStyle) || !hasSafeAncestorChain(owner, x, y)) return null;
+
+    for (const pseudo of ['::before', '::after']) {
+      const style = getComputedStyle(owner, pseudo);
+      if (['none', 'normal'].includes(style.content) || style.display === 'none') continue;
+      if (style.content !== '""' || style.display !== 'block' ||
+        style.position !== 'absolute' || !hasSafeFallbackStyle(style) || !isPaintless(style) ||
+        style.pointerEvents !== 'auto' || !(Number(style.zIndex) > 0) ||
+        !['top', 'right', 'bottom', 'left', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft']
+          .every((key) => style[key] === '0px')) return null;
+    }
+
+    const isSafeTextElement = (element, blockers) => {
+      const style = getComputedStyle(element);
+      if (hasExcludedAncestor(element) || !hasSafeFallbackStyle(style) || !hasSafeClip(element, style) ||
+        !hasSafeAncestorChain(element, x, y, owner) ||
+        style.position !== 'static' || style.zIndex !== 'auto' ||
+        !['::before', '::after'].every((pseudo) =>
+          ['none', 'normal'].includes(getComputedStyle(element, pseudo).content))) return false;
+      const tag = element.localName;
+      const replaced = ['img', 'canvas', 'video', 'iframe', 'object', 'embed', 'svg'].includes(tag);
+      if (containsPoint(x, y, element.getBoundingClientRect()) &&
+        (replaced || !isPaintless(style))) blockers.push(element);
+      return true;
+    };
+    const blockers = [];
+    const ownerScan = this._findUniqueTextPosition(owner, x, y, true,
+      (element) => isSafeTextElement(element, blockers), owner);
+    const found = ownerScan?.found;
+    if (!found) return null;
+    if (blockers.some((blocker) => !blocker.contains(found.node))) return null;
+    let detected = scope === 'word'
+      ? this._detectWord({ startContainer: found.node, startOffset: found.index })
+      : scope === 'sentence'
+        ? this._detectSentence({ startContainer: found.node, startOffset: found.index })
+        : this._detectContainer(found.node);
+    if (!detected?.rect || !containsPoint(x, y, detected.rect)) return null;
     detected.element = this._getClosestBlockContainer(detected.element);
     detected.sourceNode = found.node;
     detected.proxyOwner = owner;
@@ -246,22 +367,25 @@ export class HoverTextDetector {
   }
 
   static _findUniqueTextPosition(candidate, x, y, includeNested = false,
-    isSafeElement = () => true, hitBranch = candidate) {
+    isSafeElement = () => true, hitBranch = candidate,
+    budget = { visitedNodes: 0, remainingProbes: MAX_FALLBACK_GRAPHEMES }) {
     if (typeof Intl.Segmenter !== 'function') return null;
     const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
     const range = document.createRange();
     const isAtPoint = (rect) => Number.isFinite(rect?.left) && rect.width > 0 && rect.height > 0 &&
       x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
-    let remainingProbes = 64;
-    let visitedNodes = 0;
     let found = null;
+    let hasText = false;
+    let text = '';
     const visit = (node) => {
-      if (++visitedNodes > 8) return false;
+      if (++budget.visitedNodes > MAX_FALLBACK_NODES) return false;
       if (node.nodeType === Node.TEXT_NODE) {
         if (node.length > 256) return false;
+        hasText ||= Boolean(node.data.trim());
+        text += node.data;
         for (const { segment, index } of segmenter.segment(node.data)) {
           if (!segment.trim()) continue;
-          if (--remainingProbes < 0) return false;
+          if (--budget.remainingProbes < 0) return false;
           range.setStart(node, index);
           range.setEnd(node, index + segment.length);
           const rects = range.getClientRects();
@@ -279,10 +403,16 @@ export class HoverTextDetector {
       }
       return true;
     };
+    let complete = true;
     for (const child of candidate.childNodes) {
-      if (!visit(child)) return null;
+      if (!visit(child)) {
+        complete = false;
+        break;
+      }
     }
-    return found && this._isInHitBranch(found.node, { element: hitBranch }) ? found : null;
+    if (found && !this._isInHitBranch(found.node, { element: hitBranch })) found = null;
+    if (!complete) found = null;
+    return { found, hasText, text, complete };
   }
 
   /**
