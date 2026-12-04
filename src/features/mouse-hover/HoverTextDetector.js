@@ -113,6 +113,10 @@ export class HoverTextDetector {
         break;
     }
 
+    if (!result && scope !== 'container') {
+      return this._detectTransparentOverlay(x, y, scope, hit, range, true);
+    }
+
     // Ensure we always return the most stable block container for the element property,
     // while keeping the rect specific to the detection scope (word/sentence/container).
     if (result && result.element) {
@@ -289,7 +293,7 @@ export class HoverTextDetector {
       )?.found;
     }
     if (found && candidate !== owner && candidate.contains(owner) &&
-      found.node.parentElement !== owner) return null;
+      !owner.contains(found.node)) return null;
     if (!found) return null;
 
     const detected = scope === 'word'

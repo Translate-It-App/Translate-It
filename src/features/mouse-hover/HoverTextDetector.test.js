@@ -119,7 +119,9 @@ describe('HoverTextDetector', () => {
       return { parent, owner, candidate, text, pointRect };
     }
 
-    function mockProxyStyles({ after = 'inert', before = 'active', isolatedElements = [] } = {}) {
+    function mockProxyStyles({
+      after = 'inert', before = 'active', isolatedElements = [], pointerNoneElements = []
+    } = {}) {
       const pseudoStyles = {
         '::before': before === 'active'
           ? style({ content: '""', position: 'absolute', pointerEvents: 'auto', zIndex: '1' })
@@ -133,6 +135,7 @@ describe('HoverTextDetector', () => {
           ? pseudoStyles[pseudoElement] : style({ content: 'none' });
         const overrides = element.localName === 'li' ? { position: 'relative' } : {};
         if (isolatedElements.includes(element)) overrides.isolation = 'isolate';
+        if (pointerNoneElements.includes(element)) overrides.pointerEvents = 'none';
         return style(overrides);
       });
     }
@@ -278,6 +281,140 @@ describe('HoverTextDetector', () => {
       expect(result?.text).toBe(scope === 'word' ? 'bravo' :
         scope === 'sentence' ? 'Alpha bravo' : 'Alpha bravo.');
     });
+
+    it('keeps recovered nested anchor text inside the anchor when the hit ancestor is returned', () => {
+      const parent = document.createElement('li');
+      const candidate = document.createElement('div');
+      const owner = document.createElement('a');
+      const span = document.createElement('span');
+      const text = document.createTextNode('Alpha bravo.');
+      owner.href = '#';
+      span.append(text);
+      owner.append(span);
+      candidate.append(owner);
+      parent.append(candidate);
+      document.body.append(parent);
+      const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+      for (const element of [owner, candidate, parent]) {
+        vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(pointRect);
+      }
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([pointRect]);
+      document.elementsFromPoint = vi.fn(() => [owner, candidate]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      mockProxyStyles({ pointerNoneElements: [span] });
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 6 ? [pointRect] : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+
+      const result = HoverTextDetector.detect(10, 10, 'word', {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      });
+
+      expect(result?.text).toBe('bravo');
+      expect(result?.sourceNode).toBe(text);
+      expect(owner.contains(result?.sourceNode)).toBe(true);
+    });
+
+    it('does not recover unrelated text for an anchor nested inside the hit ancestor', () => {
+      const parent = document.createElement('li');
+      const candidate = document.createElement('div');
+      const owner = document.createElement('a');
+      const anchorText = document.createTextNode('Anchor text.');
+      const unrelated = document.createTextNode('Unrelated text.');
+      owner.href = '#';
+      owner.append(anchorText);
+      candidate.append(owner, unrelated);
+      parent.append(candidate);
+      document.body.append(parent);
+      const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+      for (const element of [owner, candidate, parent]) {
+        vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(pointRect);
+      }
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([pointRect]);
+      document.elementsFromPoint = vi.fn(() => [owner, candidate]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      mockProxyStyles();
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === unrelated && this.startOffset === 0 ? [pointRect] : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+
+      expect(HoverTextDetector.detect(10, 10, 'word', {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      })).toBeNull();
+    });
+
+    it.each(['word', 'sentence'])(
+      'uses the restricted stretched-link fallback after %s extraction fails at terminal punctuation', (scope) => {
+        const parent = document.createElement('li');
+        const owner = document.createElement('a');
+        const caretText = document.createTextNode('End.');
+        const candidate = document.createElement('div');
+        const text = document.createTextNode('Alpha bravo.');
+        owner.href = '#';
+        owner.append(caretText);
+        candidate.append(text);
+        parent.append(owner, candidate);
+        document.body.append(parent);
+        const ownerRect = { top: 5, left: 30, right: 40, bottom: 15, width: 10, height: 10 };
+        const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+        vi.spyOn(owner, 'getClientRects').mockReturnValue([ownerRect]);
+        vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(ownerRect);
+        vi.spyOn(candidate, 'getBoundingClientRect').mockReturnValue(pointRect);
+        vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(pointRect);
+        document.elementsFromPoint = vi.fn(() => [owner, candidate]);
+        document.caretRangeFromPoint.mockReturnValue({ startContainer: caretText, startOffset: 4 });
+        mockProxyStyles();
+        vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+          return this.startContainer === text && this.startOffset === 6 ? [pointRect] : [];
+        });
+        vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+
+        const result = HoverTextDetector.detect(10, 10, scope, {
+          element: owner, elements: [owner], roots: [], shadowHit: false
+        });
+
+        expect(result?.sourceNode).toBe(text);
+        expect(result?.text).toBe(scope === 'word' ? 'bravo' : 'Alpha bravo');
+      }
+    );
+
+    it.each(['word', 'sentence'])(
+      'does not extend %s extraction past terminal punctuation when fallback geometry is outside its range', (scope) => {
+        const parent = document.createElement('li');
+        const owner = document.createElement('a');
+        const caretText = document.createTextNode('End.');
+        const candidate = document.createElement('div');
+        const text = document.createTextNode('Alpha bravo.');
+        owner.href = '#';
+        owner.append(caretText);
+        candidate.append(text);
+        parent.append(owner, candidate);
+        document.body.append(parent);
+        const ownerRect = { top: 5, left: 30, right: 40, bottom: 15, width: 10, height: 10 };
+        const wordRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+        const punctuationRect = { top: 5, left: 20, right: 25, bottom: 15, width: 5, height: 10 };
+        vi.spyOn(owner, 'getClientRects').mockReturnValue([ownerRect]);
+        vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(ownerRect);
+        vi.spyOn(candidate, 'getBoundingClientRect').mockReturnValue(punctuationRect);
+        vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(punctuationRect);
+        document.elementsFromPoint = vi.fn(() => [owner, candidate]);
+        document.caretRangeFromPoint.mockReturnValue({ startContainer: caretText, startOffset: 4 });
+        mockProxyStyles();
+        vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+          return this.startContainer === text && this.startOffset === 11 ? [punctuationRect] : [];
+        });
+        vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function() {
+          return scope === 'sentence' && this.startContainer === text &&
+            this.startOffset === 0 && this.endOffset === 11 ? wordRect : punctuationRect;
+        });
+
+        expect(HoverTextDetector.detect(20, 10, scope, {
+          element: owner, elements: [owner], roots: [], shadowHit: false
+        })).toBeNull();
+      }
+    );
 
     it.each(['word', 'sentence', 'container'])('recovers %s when the caret is the ordinary hit element', (scope) => {
       const { owner, text, hit } = prepareElementCaret({ nested: true });
