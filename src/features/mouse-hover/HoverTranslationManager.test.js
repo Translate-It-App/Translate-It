@@ -1136,6 +1136,36 @@ describe('HoverTranslationManager', () => {
       expect(emitSpy).not.toHaveBeenCalledWith('MOUSE_HOVER_HIDE_TOOLTIP', expect.anything());
     });
 
+    it.each(['hover', 'primary'].flatMap(trigger =>
+      ['word', 'sentence', 'container'].map(scope => [trigger, scope])
+    ))('uses %s to translate a recovered link title in %s scope', async (trigger, scope) => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => ({
+        MOUSE_HOVER_TRIGGER: trigger,
+        MOUSE_HOVER_SCOPE: scope,
+        MOUSE_HOVER_DELAY: 300,
+        MOUSE_HOVER_SHOW_CONTAINER_BORDER: false
+      })[key] ?? def);
+      const anchor = document.createElement('a');
+      const hit = currentHit(anchor);
+      const text = { word: 'title', sentence: 'A link title', container: 'A link title. Metadata' }[scope];
+      HoverTextDetector.getHitTestInfo.mockReturnValue(hit);
+      HoverTextDetector.detect.mockReturnValue({ text, element: anchor, rect: {}, proxyOwner: anchor });
+
+      manager.handleMouseMove({ clientX: 10, clientY: 10, target: anchor });
+      expect(HoverTextDetector.detect).not.toHaveBeenCalled();
+      if (trigger === 'primary') {
+        manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
+        manager.handleKeyUp(keyEvent('Control'));
+      }
+      vi.advanceTimersByTime(trigger === 'hover' ? 300 : 50);
+
+      expect(HoverTextDetector.detect).toHaveBeenCalledExactlyOnceWith(10, 10, scope, hit);
+      expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ data: expect.objectContaining({ text }) })
+      );
+    });
+
     it('cancels tooltip grace on source reentry after tooltip pointer exit', async () => {
       await manager.activate();
       manager.currentText = 'active';

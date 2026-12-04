@@ -106,9 +106,8 @@ export class HoverTextDetector {
       x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
     const ownerRects = owner.getClientRects();
     if (ownerRects.length > 32) return null;
-    for (const rect of ownerRects) {
-      if (containsPoint(rect)) return null;
-    }
+    const insideOwner = [...ownerRects].some((rect) => containsPoint(rect));
+    if (insideOwner && !exactOwnerCaret) return null;
 
     const stack = document.elementsFromPoint?.(x, y);
     const candidate = stack?.[1];
@@ -119,10 +118,15 @@ export class HoverTextDetector {
       }
       return false;
     };
-    if (stack?.[0] !== owner || !candidate?.matches?.('span,p,div') ||
-      candidate.parentElement !== owner.parentElement || candidate.getRootNode() !== document ||
+    if (stack?.[0] !== owner || !candidate ||
+      (insideOwner
+        ? candidate !== owner && !owner.contains(candidate) &&
+          !candidate.contains(owner)
+        : !candidate.matches?.('span,p,div') || candidate.parentElement !== owner.parentElement) ||
+      candidate.getRootNode() !== document ||
       candidate.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
       hasExcludedAncestor(owner) || hasExcludedAncestor(candidate)) return null;
+    if (!insideOwner && candidate.childNodes.length > 8) return null;
 
     const safeStyle = (style, outer = false) => style.opacity === '1' &&
       style.visibility === 'visible' && style.contentVisibility === 'visible' &&
@@ -180,10 +184,14 @@ export class HoverTextDetector {
     }
     if (activeProxies !== 1) return null;
 
-    const candidateStyle = getComputedStyle(candidate);
-    if (!safeStyle(candidateStyle) || !unclipped(candidateStyle) ||
-      candidateStyle.position !== 'static' || candidateStyle.zIndex !== 'auto' ||
-      !containsPoint(candidate.getBoundingClientRect())) return null;
+    if (insideOwner) {
+      if (!containsPoint(owner.getBoundingClientRect())) return null;
+    } else {
+      const candidateStyle = getComputedStyle(candidate);
+      if (!safeStyle(candidateStyle) || !unclipped(candidateStyle) ||
+        candidateStyle.position !== 'static' || candidateStyle.zIndex !== 'auto' ||
+        !containsPoint(candidate.getBoundingClientRect())) return null;
+    }
     const blockSelectors = 'p, div, li, h1, h2, h3, h4, h5, h6, article, section, blockquote, td, th';
     let hasBoundedBlock = false;
     for (let current = candidate, depth = 0; current && depth < 20; current = current.parentElement, depth++) {
@@ -193,10 +201,36 @@ export class HoverTextDetector {
       }
     }
     if (!hasBoundedBlock) return null;
-    for (const pseudo of ['::before', '::after']) {
-      if (!['none', 'normal'].includes(getComputedStyle(candidate, pseudo).content)) return null;
+    if (!insideOwner) {
+      for (const pseudo of ['::before', '::after']) {
+        if (!['none', 'normal'].includes(getComputedStyle(candidate, pseudo).content)) return null;
+      }
     }
-    const found = this._findUniqueTextPosition(candidate, x, y);
+    const isSafeAnchorTextElement = (element) => {
+      const style = getComputedStyle(element);
+      const hasHiddenClip = style.overflowX === 'hidden' || style.overflowY === 'hidden';
+      if (!safeStyle(style) ||
+        (!unclipped(style) && (!['visible', 'hidden'].includes(style.overflowX) ||
+          !['visible', 'hidden'].includes(style.overflowY)))) return false;
+      if (hasHiddenClip) {
+        const rect = element.getBoundingClientRect();
+        const left = rect.left + element.clientLeft;
+        const top = rect.top + element.clientTop;
+        if ((style.overflowX === 'hidden' && (x < left || x >= left + element.clientWidth)) ||
+          (style.overflowY === 'hidden' && (y < top || y >= top + element.clientHeight)) ||
+          (style.overflowY === 'hidden' && element.scrollHeight > element.clientHeight + 1) ||
+          (style.overflowX === 'hidden' && element.scrollWidth > element.clientWidth &&
+            style.textOverflow !== 'clip')) return false;
+      }
+      return !hasExcludedAncestor(element) && style.position === 'static' && style.zIndex === 'auto' &&
+        ['::before', '::after'].every((pseudo) =>
+          ['none', 'normal'].includes(getComputedStyle(element, pseudo).content));
+    };
+    const found = insideOwner
+      ? this._findUniqueTextPosition(owner, x, y, true, isSafeAnchorTextElement, candidate)
+      : this._findUniqueTextPosition(candidate, x, y);
+    if (found && candidate !== owner && candidate.contains(owner) &&
+      found.node.parentElement !== owner) return null;
     if (!found) return null;
 
     const detected = scope === 'word'
@@ -211,31 +245,44 @@ export class HoverTextDetector {
     return detected;
   }
 
-  static _findUniqueTextPosition(candidate, x, y) {
-    if (candidate.childNodes.length > 8 || typeof Intl.Segmenter !== 'function') return null;
+  static _findUniqueTextPosition(candidate, x, y, includeNested = false,
+    isSafeElement = () => true, hitBranch = candidate) {
+    if (typeof Intl.Segmenter !== 'function') return null;
     const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
     const range = document.createRange();
     const isAtPoint = (rect) => Number.isFinite(rect?.left) && rect.width > 0 && rect.height > 0 &&
       x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
     let remainingProbes = 64;
+    let visitedNodes = 0;
     let found = null;
-    for (const node of candidate.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE) continue;
-      if (node.length > 256) return null;
-      for (const { segment, index } of segmenter.segment(node.data)) {
-        if (!segment.trim()) continue;
-        if (--remainingProbes < 0) return null;
-        range.setStart(node, index);
-        range.setEnd(node, index + segment.length);
-        const rects = range.getClientRects();
-        if (rects.length > 4) return null;
-        if ([...rects].some(isAtPoint)) {
-          if (found) return null;
-          found = { node, index };
+    const visit = (node) => {
+      if (++visitedNodes > 8) return false;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (node.length > 256) return false;
+        for (const { segment, index } of segmenter.segment(node.data)) {
+          if (!segment.trim()) continue;
+          if (--remainingProbes < 0) return false;
+          range.setStart(node, index);
+          range.setEnd(node, index + segment.length);
+          const rects = range.getClientRects();
+          if (rects.length > 4) return false;
+          if ([...rects].some(isAtPoint)) {
+            if (found) return false;
+            found = { node, index };
+          }
+        }
+      } else if (includeNested && node.nodeType === Node.ELEMENT_NODE) {
+        if (!isSafeElement(node)) return false;
+        for (const child of node.childNodes) {
+          if (!visit(child)) return false;
         }
       }
+      return true;
+    };
+    for (const child of candidate.childNodes) {
+      if (!visit(child)) return null;
     }
-    return found && this._isInHitBranch(found.node, { element: candidate }) ? found : null;
+    return found && this._isInHitBranch(found.node, { element: hitBranch }) ? found : null;
   }
 
   /**

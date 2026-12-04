@@ -147,6 +147,185 @@ describe('HoverTextDetector', () => {
       expect(result?.proxyOwner).toBe(owner);
     });
 
+    it.each(['word', 'sentence', 'container'])('recovers %s from direct anchor text', (scope) => {
+      const parent = document.createElement('li');
+      const owner = document.createElement('a');
+      owner.href = '#';
+      const text = document.createTextNode('Alpha bravo.');
+      owner.append(text);
+      parent.append(owner);
+      document.body.append(parent);
+      const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([pointRect]);
+      vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(pointRect);
+      vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(pointRect);
+      document.elementsFromPoint = vi.fn(() => [owner, parent]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      mockProxyStyles();
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 6 ? [pointRect] : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+
+      const result = HoverTextDetector.detect(10, 10, scope, {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      });
+
+      expect(result?.sourceNode).toBe(text);
+      expect(result?.text).toBe(scope === 'word' ? 'bravo' :
+        scope === 'sentence' ? 'Alpha bravo' : 'Alpha bravo.');
+    });
+
+    it.each(['word', 'sentence', 'container'])('recovers %s from nested anchor text', (scope) => {
+      const parent = document.createElement('li');
+      const owner = document.createElement('a');
+      const span = document.createElement('span');
+      owner.href = '#';
+      const text = document.createTextNode('Alpha bravo.');
+      span.append(text);
+      owner.append(span);
+      parent.append(owner);
+      document.body.append(parent);
+      const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([pointRect]);
+      vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(pointRect);
+      vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(pointRect);
+      document.elementsFromPoint = vi.fn(() => [owner, span]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      mockProxyStyles();
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 6 ? [pointRect] : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+
+      const result = HoverTextDetector.detect(10, 10, scope, {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      });
+
+      expect(result?.sourceNode).toBe(text);
+      expect(result?.text).toBe(scope === 'word' ? 'bravo' :
+        scope === 'sentence' ? 'Alpha bravo' : 'Alpha bravo.');
+    });
+
+    it('rejects whitespace, ambiguous positions, and anchor traversals beyond the node limit', () => {
+      const parent = document.createElement('li');
+      const owner = document.createElement('a');
+      const span = document.createElement('span');
+      const text = document.createTextNode('Alpha bravo');
+      owner.href = '#';
+      span.append(text);
+      owner.append(span);
+      parent.append(owner);
+      document.body.append(parent);
+      const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([pointRect]);
+      vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(pointRect);
+      vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(pointRect);
+      document.elementsFromPoint = vi.fn(() => [owner, span]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      mockProxyStyles();
+      const hit = { element: owner, elements: [owner], roots: [], shadowHit: false };
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 6 ? [pointRect] : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).not.toBeNull();
+
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 5 ? [pointRect] : [];
+      });
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+      vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([]);
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+      vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([pointRect]);
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+
+      const extra = document.createElement('span');
+      extra.append(document.createTextNode('extra'));
+      owner.append(extra, document.createElement('i'), document.createElement('b'),
+        document.createElement('em'), document.createElement('strong'), document.createElement('u'));
+      document.elementsFromPoint.mockReturnValue([owner, span]);
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 6 ? [pointRect] : [];
+      });
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+    });
+
+    it('accepts hidden clipped nested text only within its client box and rejects truncation', () => {
+      const parent = document.createElement('li');
+      const owner = document.createElement('a');
+      const span = document.createElement('span');
+      const text = document.createTextNode('Alpha bravo');
+      owner.href = '#';
+      span.append(text);
+      owner.append(span);
+      parent.append(owner);
+      document.body.append(parent);
+      const ownerRect = { top: 0, left: 0, right: 30, bottom: 20, width: 30, height: 20 };
+      const glyphRect = { top: 5, left: 15, right: 25, bottom: 15, width: 10, height: 10 };
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([ownerRect]);
+      vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(ownerRect);
+      vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(ownerRect);
+      vi.spyOn(span, 'getBoundingClientRect').mockReturnValue({
+        top: 0, left: 0, right: 20, bottom: 20, width: 20, height: 20
+      });
+      Object.defineProperties(span, {
+        clientWidth: { value: 20 },
+        clientHeight: { value: 20 },
+        clientLeft: { value: 0 },
+        clientTop: { value: 0 },
+        scrollWidth: { value: 20, configurable: true },
+        scrollHeight: { value: 21 }
+      });
+      document.elementsFromPoint = vi.fn(() => [owner, span]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+        if (pseudo) return element === owner && pseudo === '::before'
+          ? style({ content: '""', position: 'absolute', pointerEvents: 'auto', zIndex: '1' })
+          : style({ content: 'none' });
+        return style({
+          ...(element === parent ? { position: 'relative' } : {}),
+          ...(element === span ? { overflowX: 'hidden', overflowY: 'hidden', textOverflow: 'ellipsis' } : {})
+        });
+      });
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 6 ? [glyphRect] : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(glyphRect);
+      const hit = { element: owner, elements: [owner], roots: [], shadowHit: false };
+
+      expect(HoverTextDetector.detect(17, 10, 'word', hit)?.text).toBe('bravo');
+      expect(HoverTextDetector.detect(20, 10, 'word', hit)).toBeNull();
+      Object.defineProperty(span, 'scrollWidth', { value: 21, configurable: true });
+      expect(HoverTextDetector.detect(17, 10, 'word', hit)).toBeNull();
+    });
+
+    it('enforces the 64-grapheme probe budget on anchor text', () => {
+      const parent = document.createElement('li');
+      const owner = document.createElement('a');
+      const text = document.createTextNode('a'.repeat(64));
+      owner.href = '#';
+      owner.append(text);
+      parent.append(owner);
+      document.body.append(parent);
+      const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([pointRect]);
+      vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(pointRect);
+      vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(pointRect);
+      document.elementsFromPoint = vi.fn(() => [owner, parent]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      mockProxyStyles();
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 63 ? [pointRect] : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+      const hit = { element: owner, elements: [owner], roots: [], shadowHit: false };
+
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).not.toBeNull();
+      text.appendData('a');
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+    });
+
     it('does not enumerate the hit stack on a successful normal caret', () => {
       const { owner } = prepareFallback();
       const text = document.createTextNode('Normal success');
