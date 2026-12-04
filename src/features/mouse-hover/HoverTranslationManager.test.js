@@ -10,12 +10,12 @@ import { getErrorMessage } from '@/shared/error-management/ErrorMessages.js';
 import { mapCanonicalTranslationError } from '@/shared/error-management/PublicTranslationErrorPolicy.js';
 import { createLegacyDisplayError } from '@/shared/error-management/PublicTranslationErrorAdapter.js';
 import browser from 'webextension-polyfill';
+import { ElementDetectionService } from '@/shared/services/ElementDetectionService.js';
 
-const { mockErrorHandler, mockIsUIElement } = vi.hoisted(() => ({
+const { mockErrorHandler } = vi.hoisted(() => ({
   mockErrorHandler: {
     handle: vi.fn().mockResolvedValue(undefined)
-  },
-  mockIsUIElement: vi.fn(() => false)
+  }
 }));
 
 // Mock dependencies
@@ -55,14 +55,6 @@ vi.mock('@/shared/error-management/ErrorHandler.js', () => ({
   }
 }));
 
-vi.mock('@/shared/services/ElementDetectionService.js', () => ({
-  ElementDetectionService: {
-    getInstance: vi.fn(() => ({
-      isUIElement: mockIsUIElement
-    }))
-  }
-}));
-
 vi.mock('@/core/helpers.js', () => ({
   isEditable: vi.fn(() => false)
 }));
@@ -79,13 +71,23 @@ const keyEvent = (key, options = {}) => ({
   ...options
 });
 
+const currentHit = (element) => ({
+    element,
+    elements: [element],
+    roots: [],
+    shadowHit: false
+  });
+
+const mockCurrentHit = (element = document.body) => {
+  HoverTextDetector.getHitTestInfo.mockReturnValue(currentHit(element));
+};
+
 describe('HoverTranslationManager', () => {
   let manager;
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockErrorHandler.handle.mockClear();
-    mockIsUIElement.mockReset().mockReturnValue(false);
     HoverTextDetector.getHitTestInfo.mockReset().mockReturnValue(null);
     isEditable.mockReset();
     isEditable.mockReturnValue(false);
@@ -263,16 +265,49 @@ describe('HoverTranslationManager', () => {
     expect(secondRoot.querySelector('style')).toBeNull();
   });
 
+  it('does not inherit a cached toolbar SVG classification for an identical page SVG', async () => {
+    await manager.activate();
+    settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'hover' : def);
+    const originalDetection = ElementDetectionService._instance;
+    const detection = new ElementDetectionService();
+    ElementDetectionService._instance = detection;
+    const toolbar = document.createElement('div');
+    toolbar.className = 'translation-window';
+    const toolbarSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    toolbarSvg.setAttribute('class', 'icon');
+    toolbarSvg.id = 'same-icon';
+    toolbar.appendChild(toolbarSvg);
+    const pageSvg = toolbarSvg.cloneNode();
+    document.body.append(toolbar, pageSvg);
+
+    try {
+      expect(detection.isUIElement(toolbarSvg)).toBe(true);
+      expect(detection.isUIElement(pageSvg)).toBe(true);
+
+      manager.handleMouseMove({ clientX: 30, clientY: 30, target: pageSvg });
+
+      expect(manager.hoverTimer).not.toBeNull();
+    } finally {
+      ElementDetectionService._instance = originalDetection;
+    }
+  });
+
   it.each(['editable', 'extension UI'])('blocks delayed detection when current hit is %s', async (kind) => {
     const inner = document.createElement(kind === 'editable' ? 'input' : 'div');
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'open' });
-    root.append(inner);
+    if (kind === 'extension UI') {
+      const uiContainer = document.createElement('div');
+      uiContainer.classList.add('translation-window');
+      uiContainer.append(inner);
+      root.append(uiContainer);
+    } else {
+      root.append(inner);
+    }
     HoverTextDetector.getHitTestInfo.mockReturnValue({
       element: inner, elements: [host, inner], roots: [root], shadowHit: true
     });
     if (kind === 'editable') isEditable.mockImplementation((element) => element === inner);
-    else mockIsUIElement.mockImplementation((element) => element === inner);
     HoverTextDetector.detect.mockReturnValue({ text: 'blocked', element: inner, rect: {} });
 
     await manager._processHover({ clientX: 10, clientY: 10 });
@@ -307,7 +342,7 @@ describe('HoverTranslationManager', () => {
       rect: { top: 10, left: 10, right: 80, bottom: 30 }
     });
     isEditable.mockImplementation((element) => editable && element === owner);
-    mockIsUIElement.mockImplementation((element) => ui && element === owner);
+    if (ui) owner.classList.add('translation-window');
     contentScriptIntegration.sendTranslationRequest.mockResolvedValue({ translatedText: 'translation' });
 
     await manager._processHover({ clientX: 20, clientY: 20, target: host });
@@ -479,6 +514,7 @@ describe('HoverTranslationManager', () => {
       manager.activeHoverId = 'old-hover';
       manager.currentRect = { top: 0, left: 0, bottom: 20, right: 20 };
       manager.lastMouseEvent = { clientX: 100, clientY: 100, target: document.body };
+      mockCurrentHit();
       HoverTextDetector.detect.mockReturnValue({
         text: 'new text', rect: { top: 100, left: 100, bottom: 120, right: 120 },
         element: document.createElement('p')
@@ -501,6 +537,7 @@ describe('HoverTranslationManager', () => {
 
     it('keeps latest mouse event for modifier release', async () => {
       await manager.activate();
+      mockCurrentHit();
       manager.handleMouseMove({ clientX: 10, clientY: 10, target: document.body });
       manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
       manager.handleMouseMove({ clientX: 50, clientY: 50, target: document.body, ctrlKey: true });
@@ -508,11 +545,12 @@ describe('HoverTranslationManager', () => {
 
       vi.advanceTimersByTime(50);
 
-      expect(HoverTextDetector.detect).toHaveBeenCalledWith(50, 50, 'sentence', null);
+      expect(HoverTextDetector.detect).toHaveBeenCalledWith(50, 50, 'sentence', expect.any(Object));
     });
 
     it('does not invalidate pending modifier gesture on mouse movement', async () => {
       await manager.activate();
+      mockCurrentHit();
       manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
       manager.handleMouseMove({ clientX: 20, clientY: 20, target: document.body, ctrlKey: true });
       manager.handleKeyUp(keyEvent('Control'));
@@ -584,6 +622,7 @@ describe('HoverTranslationManager', () => {
         if (key === 'MOUSE_HOVER_TRIGGER') return trigger;
         return def;
       });
+      mockCurrentHit();
       manager.lastMouseEvent = { clientX: 10, clientY: 10, target: document.body };
 
       manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
@@ -592,6 +631,76 @@ describe('HoverTranslationManager', () => {
 
       vi.advanceTimersByTime(50);
       expect(HoverTextDetector.detect).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the current hit instead of an obsolete editable mouse target', async () => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'primary' : def);
+      const obsoleteInput = document.createElement('input');
+      isEditable.mockImplementation((element) => element === obsoleteInput);
+      manager.lastMouseEvent = { clientX: 25, clientY: 35, target: obsoleteInput };
+      mockCurrentHit(document.createElement('p'));
+
+      manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
+      manager.handleKeyUp(keyEvent('Control'));
+
+      expect(manager.hoverTimer).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(HoverTextDetector.detect).toHaveBeenCalledWith(25, 35, 'sentence', expect.any(Object));
+    });
+
+    it.each(['editable', 'extension UI'])('rejects modifier release when current hit is %s despite an eligible saved target', async (kind) => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'primary' : def);
+      const currentTarget = kind === 'editable'
+        ? document.createElement('input')
+        : document.createElement('div');
+      if (kind === 'extension UI') {
+        const uiHost = document.createElement('div');
+        uiHost.classList.add('translation-window');
+        uiHost.append(currentTarget);
+      }
+      manager.lastMouseEvent = {
+        clientX: 25,
+        clientY: 35,
+        target: document.createElement('p')
+      };
+      isEditable.mockImplementation((element) => element === currentTarget);
+      mockCurrentHit(currentTarget);
+
+      manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
+      manager.handleKeyUp(keyEvent('Control'));
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(manager.hoverTimer).toBeNull();
+      expect(HoverTextDetector.detect).not.toHaveBeenCalled();
+    });
+
+    it.each(['editable', 'extension UI'])('revalidates the modifier target at delayed detection time when now %s', async (kind) => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'primary' : def);
+      const eligible = document.createElement('p');
+      const blocked = kind === 'editable'
+        ? document.createElement('input')
+        : document.createElement('span');
+      if (kind === 'extension UI') {
+        const uiHost = document.createElement('div');
+        uiHost.classList.add('translation-window');
+        uiHost.append(blocked);
+      } else {
+        isEditable.mockImplementation((element) => element === blocked);
+      }
+      manager.lastMouseEvent = { clientX: 25, clientY: 35, target: eligible };
+      HoverTextDetector.getHitTestInfo
+        .mockReturnValueOnce(currentHit(eligible))
+        .mockReturnValue(currentHit(blocked));
+
+      manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
+      manager.handleKeyUp(keyEvent('Control'));
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(HoverTextDetector.getHitTestInfo).toHaveBeenCalledTimes(2);
+      expect(HoverTextDetector.detect).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -640,6 +749,7 @@ describe('HoverTranslationManager', () => {
         if (key === 'MOUSE_HOVER_TRIGGER') return 'alt';
         return def;
       });
+      mockCurrentHit();
       manager.lastMouseEvent = { clientX: 10, clientY: 10, target: document.body };
 
       manager.handleKeyDown(keyEvent('Alt', { altKey: true }));
@@ -651,6 +761,7 @@ describe('HoverTranslationManager', () => {
 
     it('should ignore modifier auto-repeat', async () => {
       await manager.activate();
+      mockCurrentHit();
       manager.lastMouseEvent = { clientX: 10, clientY: 10, target: document.body };
 
       manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
@@ -857,10 +968,7 @@ describe('HoverTranslationManager', () => {
       const shadowHost = document.createElement('div');
       const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
       shadowRoot.append(blockedTarget);
-      mockIsUIElement.mockImplementation((target) => {
-        if (target?.nodeType !== Node.ELEMENT_NODE) throw new TypeError('Expected an Element');
-        return targetKind === 'extension UI' && target === blockedTarget;
-      });
+      if (targetKind === 'extension UI') blockedTarget.classList.add('translation-window');
       if (targetKind === 'editable') {
         isEditable.mockImplementation((target) => target === blockedTarget);
       }
@@ -897,10 +1005,7 @@ describe('HoverTranslationManager', () => {
       const uiHost = document.createElement('div');
       const input = document.createElement('input');
       uiHost.appendChild(input);
-      mockIsUIElement.mockImplementation((target) => {
-        if (target?.nodeType !== Node.ELEMENT_NODE) throw new TypeError('Expected an Element');
-        return target === uiHost;
-      });
+      uiHost.classList.add('translation-window');
       isEditable.mockImplementation((target) => target === input);
       manager.currentText = 'existing source';
       manager.currentElement = input;

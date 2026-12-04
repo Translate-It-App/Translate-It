@@ -9,7 +9,7 @@ import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { CONFIG, TranslationMode } from '@/shared/config/config.js';
 import { settingsManager } from '@/shared/managers/SettingsManager.js';
 import { MessageContexts, MessageFormat } from '@/shared/messaging/core/MessagingCore.js';
-import { ElementDetectionService } from '@/shared/services/ElementDetectionService.js';
+import { COMBINED_SELECTORS } from '@/shared/services/ElementDetectionConfig.js';
 import { ExtensionContextManager } from '@/core/extensionContext.js';
 import { isEditable } from '@/core/helpers.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
@@ -274,7 +274,9 @@ export class HoverTranslationManager extends ResourceTracker {
     if (!this.modifierTriggerController.handleKeyUp(event, trigger)) return;
 
     const mouseEvent = this.lastMouseEvent;
-    if (!mouseEvent?.target || this._isBlockedAt(mouseEvent) || this._isEditableFocus()) return;
+    if (!mouseEvent || this._isEditableFocus()) return;
+    const hit = HoverTextDetector.getHitTestInfo(mouseEvent.clientX, mouseEvent.clientY);
+    if (!hit?.element || hit.unsupported || this._isBlockedTargets(hit.elements || []) || this._isEditableFocus()) return;
 
     logger.debug(`Modifier key ${trigger} released while mouse over element, scheduling hover check`);
     this._cancelPendingHover();
@@ -403,26 +405,48 @@ export class HoverTranslationManager extends ResourceTracker {
   }
 
   _isBlockedTargets(targets) {
-    const detection = ElementDetectionService.getInstance();
-    return targets.some((target) => detection.isUIElement(target) || isEditable(target));
+    return this._hasUIElementInAncestry(targets) || targets.some(isEditable);
   }
 
   _getBlockedTargetType(targets) {
-    const detection = ElementDetectionService.getInstance();
-    if (targets.some((target) => detection.isUIElement(target))) return 'ui';
+    if (this._hasUIElementInAncestry(targets)) return 'ui';
     return targets.some(isEditable) ? 'editable' : null;
+  }
+
+  _hasUIElementInAncestry(nodes) {
+    const pending = [...nodes];
+    const visited = new Set();
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node || visited.has(node)) continue;
+      visited.add(node);
+      if (this._isUIElement(node)) return true;
+      if (node.assignedSlot) pending.push(node.assignedSlot);
+      if (node.parentNode) pending.push(node.parentNode);
+      if (node.host) pending.push(node.host);
+    }
+    return false;
+  }
+
+  _isUIElement(node) {
+    try {
+      return node?.nodeType === Node.ELEMENT_NODE
+        && typeof node.matches === 'function'
+        && node.matches(COMBINED_SELECTORS.UI_ELEMENTS);
+    } catch {
+      return false;
+    }
   }
 
   _isBlockedDetection(detection) {
     const pending = [detection.sourceNode];
     const visited = new Set();
-    const elementDetection = ElementDetectionService.getInstance();
     while (pending.length) {
       const node = pending.pop();
       if (!node || visited.has(node)) continue;
       visited.add(node);
       if (node.nodeType === Node.ELEMENT_NODE
-        && (elementDetection.isUIElement(node) || isEditable(node))) return true;
+        && (this._isUIElement(node) || isEditable(node))) return true;
       if (node.assignedSlot) pending.push(node.assignedSlot);
       if (node.parentNode) pending.push(node.parentNode);
       if (node.host) pending.push(node.host);
