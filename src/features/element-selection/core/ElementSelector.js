@@ -13,7 +13,7 @@ import { ToastElementDetector } from '@/shared/toast/ToastElementDetector.js';
 import {
   getSelectRenderedTextStats,
   hasSelectRenderedText,
-  iterateSelectElementAncestors,
+  iterateSelectRenderedElementAncestors,
   SELECT_ELEMENT_SHADOW_DOM_ENABLED,
 } from '../utils/shadowDom.js';
 
@@ -221,7 +221,7 @@ export class ElementSelector extends ResourceTracker {
     let eligibleFallback = null;
 
     // Prefer the deepest meaningful block, rather than a tiny inline descendant.
-    for (const element of iterateSelectElementAncestors(startElement)) {
+    for (const element of iterateSelectRenderedElementAncestors(startElement)) {
       if (element === document.body || element === document.documentElement || maxAncestors-- <= 0) break;
       if (!this.isSelectionCandidate(element)) continue;
 
@@ -266,6 +266,7 @@ export class ElementSelector extends ResourceTracker {
       ) {
         return nearestRenderedBlock || element;
       }
+      if (nearestRenderedBlock && nearestRenderedBlock === element) break;
     }
 
     return nearestRenderedBlock || blockFallback || eligibleFallback;

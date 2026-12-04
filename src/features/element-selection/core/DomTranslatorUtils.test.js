@@ -143,6 +143,54 @@ describe('DomTranslatorUtils', () => {
       expect(slot.assignedNodes).toHaveBeenCalled();
     });
 
+    it('prunes excluded shadow branches and preserves selected-root exceptions in both modes', () => {
+      for (const extractionMode of ['v2', 'v3']) {
+        const host = document.createElement('x-prune-host');
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<section translate="no"><span>hidden branch</span></section><p>visible branch</p>';
+        expect(collectTextNodes(host, { includeOpenShadowRoots: true, extractionMode }).map(({ text }) => text))
+          .toEqual(['visible branch']);
+        if (extractionMode === 'v3') {
+          expect(collectBlockGroups(host, {}, { includeOpenShadowRoots: true, extractionMode }).map(({ text }) => text))
+            .toEqual(['visible branch']);
+        }
+
+        const selectedCode = document.createElement('div');
+        selectedCode.className = 'blob-code';
+        selectedCode.textContent = 'Selected code remains eligible';
+        expect(collectTextNodes(selectedCode, { includeOpenShadowRoots: true, extractionMode }).map(({ text }) => text))
+          .toEqual(['Selected code remains eligible']);
+        if (extractionMode === 'v3') {
+          expect(collectBlockGroups(selectedCode, {}, { includeOpenShadowRoots: true, extractionMode }).map(({ text }) => text))
+            .toEqual(['Selected code remains eligible']);
+        }
+      }
+    });
+
+    it('allows visible descendants under visibility:hidden while excluding display:none', () => {
+      const root = document.createElement('div');
+      const visibleAncestor = document.createElement('section');
+      visibleAncestor.style.visibility = 'visible';
+      const hiddenDescendant = document.createElement('span');
+      hiddenDescendant.style.visibility = 'hidden';
+      hiddenDescendant.textContent = 'hidden descendant';
+      visibleAncestor.append(hiddenDescendant);
+      const hidden = document.createElement('section');
+      hidden.style.visibility = 'hidden';
+      const visible = document.createElement('span');
+      visible.style.visibility = 'visible';
+      visible.textContent = 'visible override';
+      hidden.append(visible);
+      const displayNone = document.createElement('div');
+      displayNone.style.display = 'none';
+      displayNone.textContent = 'not rendered';
+      root.append(visibleAncestor, hidden, displayNone);
+
+      expect(collectTextNodes(root).map(({ text }) => text)).toEqual(['visible override']);
+      expect(collectBlockGroups(root).map(unit => unit.text))
+        .toEqual(['visible override']);
+    });
+
     it('traverses an element selected inside an open shadow root and its nested roots', () => {
       const host = document.createElement('x-host');
       const shadow = host.attachShadow({ mode: 'open' });
@@ -912,6 +960,33 @@ describe('DomTranslatorUtils', () => {
       shadow.appendChild(span);
 
       expect(isExcludedAncestor(span.firstChild)).toBe(true);
+    });
+
+    it('rejects assigned text through both physical and rendered-only exclusion ancestors', () => {
+      const host = document.createElement('x-assigned-text');
+      const paragraph = document.createElement('p');
+      const shadow = host.attachShadow({ mode: 'open' });
+      const slot = document.createElement('slot');
+      paragraph.append(slot);
+      shadow.append(paragraph);
+      const wrapper = document.createElement('span');
+      const deep = document.createElement('em');
+      const directText = document.createTextNode('assigned words');
+      deep.append(directText);
+      wrapper.append(deep);
+      const directlyAssignedText = document.createTextNode('direct assigned words');
+      host.append(wrapper, directlyAssignedText);
+      document.body.append(host);
+
+      host.setAttribute('translate', 'no');
+      expect(collectTextNodes(paragraph, { includeOpenShadowRoots: true })).toEqual([]);
+      host.removeAttribute('translate');
+
+      slot.setAttribute('translate', 'no');
+      expect(collectTextNodes(paragraph, { includeOpenShadowRoots: true })).toEqual([]);
+      expect(isExcludedAncestor(directText)).toBe(true);
+      expect(isExcludedAncestor(directlyAssignedText)).toBe(true);
+      host.remove();
     });
   });
 });

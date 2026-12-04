@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   getSelectEventElements,
   iterateSelectElementAncestors,
+  iterateSelectRenderedElementAncestors,
+  iterateSelectExclusionAncestors,
+  isSelectSlottedNode,
   isComposedDescendant,
   hasSelectRenderedText,
   getSelectRenderedTextStats,
@@ -77,6 +80,17 @@ describe('Select Element Shadow DOM helpers', () => {
     expect([...iterateSelectElementAncestors(internal)]).toEqual([internal, host, document.body, document.documentElement]);
   });
 
+  it('keeps rendered selection ancestry separate from physical exclusion ancestry', () => {
+    const host = document.createElement('x-host');
+    const assigned = document.createElement('span');
+    host.append(assigned);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<section><slot></slot></section>';
+    expect([...iterateSelectRenderedElementAncestors(assigned)].slice(0, 3))
+      .toEqual([assigned, shadow.querySelector('slot'), shadow.querySelector('section')]);
+    expect([...iterateSelectElementAncestors(assigned)].slice(0, 2)).toEqual([assigned, host]);
+  });
+
   it('checks composed ownership without crossing into sibling trees or upward', () => {
     const outerHost = document.createElement('x-outer');
     const outerShadow = outerHost.attachShadow({ mode: 'open' });
@@ -93,6 +107,39 @@ describe('Select Element Shadow DOM helpers', () => {
     expect(isComposedDescendant(internal, outerHost)).toBe(false);
     expect(isComposedDescendant(siblingHost, internal)).toBe(false);
     expect(isComposedDescendant(outerHost, outerHost)).toBe(true);
+  });
+
+  it('keeps both slot and physical host ancestry in composed ownership checks', () => {
+    const host = document.createElement('x-slot-host');
+    const assigned = document.createElement('span');
+    host.append(assigned);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<section><slot></slot></section>';
+    document.body.append(host);
+    const slot = shadow.querySelector('slot');
+    const renderedParent = shadow.querySelector('section');
+
+    expect(isComposedDescendant(slot, assigned)).toBe(true);
+    expect(isComposedDescendant(renderedParent, assigned)).toBe(true);
+    expect(isComposedDescendant(host, assigned)).toBe(true);
+    expect(isComposedDescendant(document.body, assigned)).toBe(true);
+    host.remove();
+  });
+
+  it('includes a directly assigned text node in rendered and exclusion ancestry', () => {
+    const host = document.createElement('x-text-slot');
+    const directText = document.createTextNode('assigned text');
+    host.append(directText);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<section><slot></slot></section>';
+    document.body.append(host);
+    const slot = shadow.querySelector('slot');
+
+    expect(directText.assignedSlot).toBe(slot);
+    expect([...iterateSelectRenderedElementAncestors(directText)]).toContain(slot);
+    expect([...iterateSelectExclusionAncestors(directText)]).toContain(slot);
+    expect(isSelectSlottedNode(directText)).toBe(true);
+    host.remove();
   });
 
   it('uses only active assigned slot content and applies rendered exclusions', () => {
@@ -112,6 +159,28 @@ describe('Select Element Shadow DOM helpers', () => {
     assigned.removeAttribute('translate');
     shadow.querySelector('slot').setAttribute('translate', 'no');
     expect(hasSelectRenderedText(host)).toBe(false);
+    host.remove();
+  });
+
+  it('respects hidden open-shadow hosts for direct shadow text and visible overrides', () => {
+    const host = document.createElement('x-hidden-host');
+    host.style.visibility = 'hidden';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const directText = document.createTextNode('hidden direct shadow text');
+    shadow.append(directText);
+    document.body.append(host);
+
+    expect(directText.parentNode).toBe(shadow);
+    expect(window.getComputedStyle(host).visibility).toBe('hidden');
+    expect(hasSelectRenderedText(host)).toBe(false);
+    expect(getSelectRenderedTextStats(host).hasText).toBe(false);
+
+    const visible = document.createElement('span');
+    visible.style.visibility = 'visible';
+    visible.textContent = 'visible override text';
+    shadow.append(visible);
+    expect(hasSelectRenderedText(host)).toBe(true);
+    expect(getSelectRenderedTextStats(host).text).toContain('visible override text');
     host.remove();
   });
 

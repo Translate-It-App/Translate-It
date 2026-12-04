@@ -92,8 +92,10 @@ function selectElementFromPoint(
         const caret = document.caretPositionFromPoint?.(x, y, { shadowRoots: roots });
         let candidate = caret?.offsetNode;
         if (candidate?.nodeType !== Node.TEXT_NODE) return null;
-        candidate = candidate.parentElement;
+        if (!isSelectRenderedDescendant(element, candidate)) return null;
+        candidate = candidate.assignedSlot || candidate.parentElement || candidate.getRootNode?.()?.host;
         if (!candidate || !isSelectRenderedDescendant(element, candidate)) return null;
+        if (candidate === element) return element;
         nested = candidate;
       }
       if (!nested || seen.has(nested)) return null;

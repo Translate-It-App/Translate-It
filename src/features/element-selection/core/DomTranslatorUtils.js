@@ -12,7 +12,8 @@ import { detectDirectionFromContent } from '@/utils/dom/DomDirectionManager.js';
 import { isSelectElementTraversable, SelectElementReason } from '@/features/element-selection/core/SelectElementPolicy.js';
 import {
   getSelectRenderedPath,
-  iterateSelectElementAncestors,
+  iterateSelectExclusionAncestors,
+  iterateSelectRenderedElementAncestors,
   iterateSelectRenderedNodes,
 } from '../utils/shadowDom.js';
 
@@ -55,9 +56,12 @@ function getBlockId(owner, blockMap, blockCounter, prefix, avoidAuthorIds = fals
 
 function walkSelectTree(root, filter, onNode, options = {}) {
   if (options.includeOpenShadowRoots) {
-    for (const node of iterateSelectRenderedNodes(root)) {
+    const isRoot = options.selectedRoot || root;
+    const shouldPrune = node => node.nodeType === Node.ELEMENT_NODE
+      && filter(node, node === isRoot) === NodeFilter.FILTER_REJECT;
+    for (const node of iterateSelectRenderedNodes(root, shouldPrune)) {
       if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.TEXT_NODE) continue;
-      const result = filter(node);
+      const result = filter(node, node === isRoot);
       if (result === NodeFilter.FILTER_ACCEPT) onNode(node);
       else if (result !== NodeFilter.FILTER_REJECT && node.nodeType === Node.ELEMENT_NODE) onNode(node);
     }
@@ -109,7 +113,7 @@ function walkSelectTree(root, filter, onNode, options = {}) {
  * @returns {boolean}
  */
 function isPreformatted(node) {
-  for (const parent of iterateSelectElementAncestors(node)) {
+  for (const parent of iterateSelectRenderedElementAncestors(node)) {
     const tagName = parent.tagName.toUpperCase();
     if (['PRE', 'CODE', 'TEXTAREA', 'SAMP', 'KBD'].includes(tagName)) {
       return true;
@@ -133,7 +137,7 @@ function isPreformatted(node) {
  * @returns {'rtl'|'ltr'|null}
  */
 function getDirectionHint(node) {
-  for (const parent of iterateSelectElementAncestors(node)) {
+  for (const parent of iterateSelectRenderedElementAncestors(node)) {
     const dir = parent.getAttribute('dir');
     if (dir === 'rtl' || dir === 'ltr') {
       return dir;
@@ -292,7 +296,7 @@ function isExcludedAncestorWithOptions(node, isRoot = false, options = {}) {
   const { rootElement = null, ...checkOptions } = options;
 
   // Start from the node itself if it's an element, or its parent if it's text
-  const ancestors = [...iterateSelectElementAncestors(node)];
+  const ancestors = [...iterateSelectExclusionAncestors(node)];
   for (const curr of ancestors) {
     const nodeIsRoot = (isRoot && curr === node) || (rootElement && curr === rootElement);
     if (isExcludedElement(curr, nodeIsRoot, checkOptions)) return true;
@@ -301,15 +305,18 @@ function isExcludedAncestorWithOptions(node, isRoot = false, options = {}) {
 }
 
 function hasHiddenAncestor(node) {
-  for (const parent of iterateSelectElementAncestors(node)) {
+  let visibility = null;
+  let displayNone = false;
+  for (const parent of iterateSelectRenderedElementAncestors(node)) {
     try {
       const style = window.getComputedStyle(parent);
-      if (style.display === 'none' || style.visibility === 'hidden') return true;
+      if (style.display === 'none') displayNone = true;
+      if (visibility === null) visibility = style.visibility;
     } catch {
       // Computed style is unavailable; retain existing permissive behavior.
     }
   }
-  return false;
+  return displayNone || visibility === 'hidden';
 }
 
 /**
@@ -335,12 +342,12 @@ export function collectTextNodes(element, options = {}) {
     // Branch Filtering (Elements)
     if (node.nodeType === Node.ELEMENT_NODE) {
       // Business logic exclusions (Tags, Class, Attributes, Editable, Roles)
-      if (isExcludedElement(node, false, { extractionMode: options.extractionMode })) return NodeFilter.FILTER_REJECT;
+      if (isExcludedElement(node, node === element, { extractionMode: options.extractionMode })) return NodeFilter.FILTER_REJECT;
       
       // Visibility check
       try {
         const style = window.getComputedStyle(node);
-        if (style.display === 'none' || style.visibility === 'hidden') {
+        if (style.display === 'none') {
           return NodeFilter.FILTER_REJECT;
         }
       } catch {
@@ -392,7 +399,7 @@ export function collectTextNodes(element, options = {}) {
       blockId,
       role: blockOwner?.tagName?.toLowerCase() || 'shadow-root'
     });
-  }, options);
+  }, { ...options, selectedRoot: element });
 
   logger.debug(`Collected ${textNodesData.length} text nodes with structural data.`);
   
@@ -452,12 +459,12 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
     // Branch Filtering (Elements)
     if (node.nodeType === Node.ELEMENT_NODE) {
       // Business logic exclusions (Tags, Class, Attributes, Editable, Roles)
-      if (isExcludedElement(node, false, { extractionMode: options.extractionMode })) return NodeFilter.FILTER_REJECT;
+      if (isExcludedElement(node, node === element, { extractionMode: options.extractionMode })) return NodeFilter.FILTER_REJECT;
       
       // Visibility check
       try {
         const style = window.getComputedStyle(node);
-        if (style.display === 'none' || style.visibility === 'hidden') {
+        if (style.display === 'none') {
           return NodeFilter.FILTER_REJECT;
         }
       } catch {
@@ -540,7 +547,7 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
     unit.renderedPath = getSelectRenderedPath(element, node);
 
     units.push(unit);
-  }, options);
+  }, { ...options, selectedRoot: element });
 
   logger.debug(`[collectBlockGroups] Collected ${units.length} units cleanly in session.`);
   

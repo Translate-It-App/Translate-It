@@ -612,8 +612,7 @@ export async function revertSelectElementTranslation(targetSessionId = null, { o
       // 2. Restore auxiliary state independently from text ownership.
       if (!element) continue;
 
-      const hasAuxiliaryOwnership = Array.isArray(translation.auxiliaryOwnershipRecords)
-        && translation.auxiliaryOwnershipRecords.length > 0;
+      const hasAuxiliaryOwnership = Array.isArray(translation.auxiliaryOwnershipRecords);
       if (hasAuxiliaryOwnership) {
         restoreOwnedAuxiliaryRecords(sessionId, translation.auxiliaryOwnershipRecords, logger, logRestoreFailure);
       } else if (originalTextNodesData?.length > 0 && !hasOwnedCurrentNode) {

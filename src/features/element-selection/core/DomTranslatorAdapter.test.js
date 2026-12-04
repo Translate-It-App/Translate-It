@@ -268,6 +268,148 @@ describe('DomTranslatorAdapter', () => {
     testElement.remove();
   });
 
+  it.each([
+    ['V2 direct', false],
+    ['V3 grouped', true],
+  ])('keeps author light-DOM direction ownership untouched through %s capture, apply, and Revert', async (_mode, grouped) => {
+    const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+    const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');
+    const { revertSelectElementTranslation } = await import('./DomTranslatorState.js');
+    if (grouped) getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+
+    const shadow = testElement.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<slot></slot>';
+    const outer = document.createElement('section');
+    const inner = document.createElement('span');
+    const leaf = document.createElement('em');
+    const source = document.createTextNode('Hello');
+    leaf.append(source);
+    inner.append(leaf);
+    outer.append(inner);
+    testElement.append(outer);
+    const originalStyles = [testElement, outer, inner, leaf].map(element => element.getAttribute('style'));
+
+    const unit = {
+      id: 'n1', blockId: 'g1', text: 'Hello', leadingWS: '', trailingWS: '',
+      preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['em', 'span', 'section'],
+      mode: 'standard', node: source, sourceText: 'Hello',
+    };
+    if (grouped) collectBlockGroups.mockReturnValueOnce([unit]);
+    else collectTextNodes.mockReturnValueOnce([{ ...unit, uid: 'n1', role: 'em' }]);
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+      success: true, streaming: false, translatedText: [{ t: 'سلام', i: 'n1' }],
+    });
+
+    await adapter.translateElement(testElement);
+    expect(source.nodeValue).toContain('سلام');
+    expect([testElement, outer, inner, leaf].map(element => element.getAttribute('style'))).toEqual(originalStyles);
+    expect([testElement, outer, inner, leaf].some(element => element.hasAttribute('data-translate-dir'))).toBe(false);
+
+    await revertSelectElementTranslation(adapter.currentSessionId);
+    expect(source.nodeValue).toBe('Hello');
+    expect([testElement, outer, inner, leaf].map(element => element.getAttribute('style'))).toEqual(originalStyles);
+    expect([testElement, outer, inner, leaf].some(element => element.hasAttribute('data-translate-dir'))).toBe(false);
+    testElement.remove();
+  });
+
+  it.each([
+    ['V2 direct', false],
+    ['V3 grouped', true],
+  ])('keeps deeply nested assigned light content outside direction/auxiliary ownership in %s', async (_mode, grouped) => {
+    const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+    const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');
+    const { revertSelectElementTranslation, globalSelectElementState } = await import('./DomTranslatorState.js');
+    if (grouped) getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+
+    const host = document.createElement('x-selected-host');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const paragraph = document.createElement('p');
+    paragraph.innerHTML = '<slot></slot>';
+    shadow.append(paragraph);
+    const wrapper = document.createElement('section');
+    const inner = document.createElement('span');
+    const leaf = document.createElement('em');
+    const source = document.createTextNode('Hello');
+    leaf.append(source);
+    inner.append(leaf);
+    wrapper.append(inner);
+    host.append(wrapper);
+    document.body.append(host);
+    const unit = {
+      id: 'nested-slot', blockId: 'g1', text: 'Hello', leadingWS: '', trailingWS: '',
+      preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['em', 'span', 'section'],
+      mode: 'standard', node: source, sourceText: 'Hello',
+    };
+    if (grouped) collectBlockGroups.mockReturnValueOnce([unit]);
+    else collectTextNodes.mockReturnValueOnce([{ ...unit, uid: unit.id, role: 'em' }]);
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+      success: true, streaming: false, translatedText: [{ t: 'سلام', i: unit.id }],
+    });
+
+    await adapter.translateElement(paragraph);
+    const entry = globalSelectElementState.translationHistory.at(-1);
+    expect(source.nodeValue).toContain('سلام');
+    expect(entry.auxiliaryOwnershipRecords.filter(record => (
+      [host, wrapper, inner, leaf].includes(record.element)
+    ))).toEqual([]);
+    expect([host, wrapper, inner, leaf].some(element => element.hasAttribute('data-translate-dir'))).toBe(false);
+
+    wrapper.style.direction = 'ltr';
+    wrapper.style.fontFamily = 'site-font';
+    wrapper.setAttribute('data-has-original', 'site-edit');
+    host.style.direction = 'rtl';
+    host.setAttribute('data-has-original', 'host-site-edit');
+    await revertSelectElementTranslation(adapter.currentSessionId);
+    expect(source.nodeValue).toBe('Hello');
+    expect(wrapper.style.direction).toBe('ltr');
+    expect(wrapper.style.fontFamily).toBe('site-font');
+    expect(wrapper.getAttribute('data-has-original')).toBe('site-edit');
+    expect(host.style.direction).toBe('rtl');
+    expect(host.getAttribute('data-has-original')).toBe('host-site-edit');
+    host.remove();
+  });
+
+  it.each([
+    ['V2 direct', false],
+    ['V3 grouped', true],
+  ])('rejects a nested rendered-slot exclusion added before %s mutation', async (_mode, grouped) => {
+    const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+    const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');
+    if (grouped) getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+    const host = document.createElement('x-revalidate-host');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const paragraph = document.createElement('p');
+    const slot = document.createElement('slot');
+    paragraph.append(slot);
+    shadow.append(paragraph);
+    const wrapper = document.createElement('section');
+    const deep = document.createElement('em');
+    const source = document.createTextNode('Hello');
+    deep.append(source);
+    wrapper.append(deep);
+    host.append(wrapper);
+    document.body.append(host);
+    const unit = {
+      id: 'nested-stale', uid: 'nested-stale', blockId: 'g1', text: 'Hello',
+      leadingWS: '', trailingWS: '', preWhitespace: false, directionHint: 'ltr',
+      inlineParentTags: ['em', 'section'], mode: 'standard', role: 'em',
+      node: source, sourceText: 'Hello',
+    };
+    if (grouped) collectBlockGroups.mockReturnValueOnce([unit]);
+    else collectTextNodes.mockReturnValueOnce([unit]);
+    contentScriptIntegration.sendTranslationRequest.mockImplementationOnce(async () => {
+      slot.setAttribute('translate', 'no');
+      return { success: true, streaming: false, translatedText: [{ t: 'سلام', i: unit.id }] };
+    });
+
+    await adapter.translateElement(paragraph);
+
+    expect(source.nodeValue).toBe('Hello');
+    expect(wrapper.hasAttribute('data-has-original')).toBe(false);
+    expect(wrapper.hasAttribute('data-translate-dir')).toBe(false);
+    host.remove();
+  });
+
   describe('translateElement', () => {
     it.each([
       ['direct', false],
@@ -4868,8 +5010,8 @@ describe('DomTranslatorAdapter', () => {
     const { revertSelectElementTranslation } = await import('./DomTranslatorState.js');
     await revertSelectElementTranslation('shadow-state');
 
-    expect(firstOwner.hasAttribute('data-has-original')).toBe(false);
-    expect(secondOwner.getAttribute('data-has-original')).toBe('existing');
+    expect(firstOwner.getAttribute('data-has-original')).toBe('true');
+    expect(secondOwner.getAttribute('data-has-original')).toBe('true');
     document.body.removeChild(host);
   });
 

@@ -71,7 +71,8 @@ import {
   isSelectRenderedPathCurrent,
   isSelectSlottedNode,
   SELECT_ELEMENT_SHADOW_DOM_ENABLED,
-  iterateSelectElementAncestors,
+  iterateSelectExclusionAncestors,
+  iterateSelectRenderedElementAncestors,
 } from '../utils/shadowDom.js';
 
 export { getSelectElementTranslationState, revertSelectElementTranslation } from './DomTranslatorState.js';
@@ -126,6 +127,7 @@ function auxiliaryStatesEqual(original, applied, property) {
 function createAuxiliaryOwnershipRecords({ attributeParents = new Map(), directionSnapshots = [], fontParents = new Map(), cssFontTargets = new Map() } = {}) {
   const records = [];
   const addRecord = (element, property, original) => {
+    if (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(element)) return;
     const applied = readAuxiliaryState(element, property);
     if (!applied || !auxiliaryStatesEqual(original, applied, property)) {
       if (applied) records.push({ element, property, original, applied });
@@ -151,6 +153,7 @@ function createAuxiliaryOwnershipRecords({ attributeParents = new Map(), directi
   }
 
   for (const [element, original] of cssFontTargets || []) {
+    if (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(element)) continue;
     for (const [property, state] of [
       ['attribute:data-ti-select-font-target', original.marker],
       ['style:--ti-select-element-font-family', original.family],
@@ -1302,7 +1305,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
 
   _shouldInjectBidi(node, translation) {
     if (!node) return false;
-    for (const parent of iterateSelectElementAncestors(node)) {
+    for (const parent of iterateSelectRenderedElementAncestors(node)) {
       const tag = parent.tagName.toUpperCase();
       if (['PRE', 'CODE', 'INPUT', 'TEXTAREA'].includes(tag)) return false;
       if (parent.contentEditable === 'true' || parent.getAttribute('contenteditable') === 'true') return false;
@@ -1319,7 +1322,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     let parentDir = 'ltr';
     try {
       // Avoid getComputedStyle layout flush by reading attributes directly
-      const dirNode = iterateSelectElementAncestors(node)
+      const dirNode = iterateSelectRenderedElementAncestors(node)
         .find(parent => parent.hasAttribute('dir'));
       if (dirNode) {
         parentDir = (dirNode.dir || dirNode.getAttribute('dir')).toLowerCase();
@@ -1388,7 +1391,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
         || isSelectRenderedPathCurrent(this.currentElement, node, nodeData.renderedPath))
       && (!SELECT_ELEMENT_SHADOW_DOM_ENABLED || (
         isSelectRenderedDescendant(this.currentElement, node)
-        && [...iterateSelectElementAncestors(node)].every(parent => (
+        && [...iterateSelectExclusionAncestors(node)].every(parent => (
           isSelectElementTraversable(parent, {
             isRoot: parent === this.currentElement,
             extractionMode: this.currentExtractionMode,

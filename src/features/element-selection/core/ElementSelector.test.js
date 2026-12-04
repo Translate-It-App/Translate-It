@@ -278,6 +278,21 @@ describe('ElementSelector', () => {
       expect(parentSubtreeReads).toBe(0);
     });
 
+    it('stops candidate traversal once the final rendered block is selected', () => {
+      const parent = document.createElement('div');
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'This selected paragraph has enough rendered words and characters to qualify immediately.';
+      parent.append(paragraph);
+      Object.defineProperties(paragraph, {
+        offsetWidth: { value: 220 },
+        offsetHeight: { value: 80 },
+      });
+      const candidateCheck = vi.spyOn(selector, 'isSelectionCandidate');
+
+      expect(selector.findBestTextElement(paragraph)).toBe(paragraph);
+      expect(candidateCheck).not.toHaveBeenCalledWith(parent);
+    });
+
     it('does not use an oversized rendered block as a fallback selection', () => {
       const host = document.createElement('x-max-area-host');
       const root = host.attachShadow({ mode: 'open' });

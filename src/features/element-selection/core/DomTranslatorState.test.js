@@ -429,6 +429,55 @@ describe('DomTranslatorState', () => {
       document.body.removeChild(container);
     });
 
+    it('treats empty auxiliary ownership as modern state and never performs broad legacy restoration', async () => {
+      const { container, nodes } = appendTextNodes(['Original']);
+      nodes[0].nodeValue = 'Translated';
+      globalSelectElementState.translationHistory = [{
+        ...createTranslationEntry(container, [
+          { node: nodes[0], originalText: 'Original', appliedText: 'Translated' },
+        ]),
+        auxiliaryOwnershipRecords: [],
+      }];
+
+      await revertSelectElementTranslation();
+
+      expect(nodes[0].nodeValue).toBe('Original');
+      expect(restoreElementDirection).not.toHaveBeenCalled();
+      document.body.removeChild(container);
+    });
+
+    it.each([
+      ['empty', []],
+      ['nonempty', [{
+      property: 'style:color',
+      original: { present: true, value: 'blue', priority: '' },
+      applied: { present: true, value: 'red', priority: '' },
+      }]],
+    ])('does not replay legacy metadata snapshots for modern %s ownership records', async (_label, records) => {
+      const { container, nodes } = appendTextNodes(['Original']);
+      const owner = document.createElement('span');
+      container.append(owner);
+      owner.style.color = records.length ? 'red' : '';
+      owner.setAttribute('data-ti-has-original', 'site edit');
+      nodes[0].nodeValue = 'Translated';
+      globalSelectElementState.translationHistory = [{
+        ...createTranslationEntry(container, [
+          { node: nodes[0], originalText: 'Original', appliedText: 'Translated' },
+        ]),
+        sessionId: 'modern-metadata',
+        auxiliaryOwnershipRecords: records.map(record => ({ element: owner, ...record })),
+        originalMetadataSnapshots: [{ element: owner, present: true, value: 'before site edit' }],
+      }];
+
+      await revertSelectElementTranslation('modern-metadata');
+
+      expect(nodes[0].nodeValue).toBe('Original');
+      expect(owner.getAttribute('data-ti-has-original')).toBe('site edit');
+      expect(owner.style.color).toBe(records.length ? 'blue' : '');
+      owner.remove();
+      container.remove();
+    });
+
     it('reports returned direction restoration failures', async () => {
       const { restoreNodeDirectionState } = await import('@/utils/dom/DomDirectionManager.js');
       const { container, nodes } = appendTextNodes(['Original']);

@@ -6,7 +6,7 @@ import { TRANSLATION_HTML } from '@/shared/constants/translation.js';
 import { getSelectElementRootEligibility } from '@/features/element-selection/core/SelectElementPolicy.js';
 import {
   hasSelectRenderedText,
-  iterateSelectElementAncestors,
+  iterateSelectExclusionAncestors,
   SELECT_ELEMENT_SHADOW_DOM_ENABLED,
 } from './shadowDom.js';
 
@@ -99,7 +99,7 @@ export function isSelectableTextRootEligible(element) {
 
   // 1. Respect standard 'notranslate' class and 'translate=no' attribute
   // on the element AND its ancestors (ancestor walk stays local to the helper)
-  const isExcluded = [...iterateSelectElementAncestors(element)].find((ancestor) => (
+  const isExcluded = [...iterateSelectExclusionAncestors(element)].find((ancestor) => (
     ancestor.classList?.contains(TRANSLATION_HTML.NO_TRANSLATE_CLASS)
     || ancestor.getAttribute?.('translate') === TRANSLATION_HTML.NO_TRANSLATE_VALUE
   ));

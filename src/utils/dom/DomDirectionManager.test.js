@@ -63,6 +63,25 @@ describe('DomDirectionManager', () => {
       expect(select.host.hasAttribute('data-translate-dir')).toBe(false);
     });
 
+    it('does not capture or apply direction through deeply nested slotted light content', () => {
+      const host = document.createElement('x-slotted-deep');
+      const wrapper = document.createElement('div');
+      const text = document.createTextNode('source');
+      wrapper.append(text);
+      host.append(wrapper);
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot></slot>';
+      document.body.append(host);
+      expect(wrapper.assignedSlot).toBe(shadow.querySelector('slot'));
+      LanguageDetectionService.isRTL.mockReturnValue(true);
+      LanguageDetectionService.getDirection.mockReturnValue('rtl');
+
+      expect(captureNodeDirectionState(text, host, { shadowAware: true })).toEqual([]);
+      applyNodeDirection(text, 'fa', host, { shadowAware: true });
+      expect(wrapper.style.direction).toBe('');
+      expect(host.style.direction).toBe('');
+    });
+
     it('should NOT change text-align: center when applying RTL', () => {
       const div = document.createElement('div');
       div.style.textAlign = 'center';

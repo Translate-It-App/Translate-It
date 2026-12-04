@@ -224,6 +224,18 @@ describe('elementHelpers', () => {
 
       expect(isSelectableTextRoot(child)).toBe(false);
     });
+
+    it('rejects selectable roots excluded only by their rendered slot ancestry', () => {
+      const { isSelectableTextRoot } = helpers;
+      const host = document.createElement('x-root-slot');
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot translate="no"></slot>';
+      const assigned = document.createElement('span');
+      assigned.textContent = 'Valid assigned root text';
+      host.append(assigned);
+
+      expect(isSelectableTextRoot(assigned)).toBe(false);
+    });
   });
 
   describe('getImmediateTextContent', () => {

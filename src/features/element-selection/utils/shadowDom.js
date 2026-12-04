@@ -37,15 +37,15 @@ function* iterateRenderedNodes(root, shouldPrune) {
   yield* visit(root);
 }
 
-export function* iterateSelectRenderedNodes(root) {
-  yield* iterateRenderedNodes(root);
+export function* iterateSelectRenderedNodes(root, shouldPrune) {
+  yield* iterateRenderedNodes(root, shouldPrune);
 }
 
 function isSelectNodeVisible(node) {
   if (!isElement(node)) return true;
   try {
     const style = window.getComputedStyle(node);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+    return style.display !== 'none';
   } catch {
     return true;
   }
@@ -95,9 +95,6 @@ export function getSelectRenderedPath(root, candidate) {
   return getRenderedPath(root, candidate);
 }
 
-export const isSelectSlottedNode = node =>
-  Boolean(node?.assignedSlot || node?.parentElement?.assignedSlot);
-
 export function isSelectRenderedPathCurrent(root, candidate, capturedPath) {
   if (!Array.isArray(capturedPath)) return false;
   const current = getSelectRenderedPath(root, candidate);
@@ -117,6 +114,7 @@ function* iterateSelectRenderedText(element) {
   );
   for (const node of iterateRenderedNodes(element, node => !canTraverse(node))) {
     if (node.nodeType !== Node.TEXT_NODE || !node.nodeValue?.trim()) continue;
+    if (!isSelectRenderedTextVisible(node)) continue;
     const text = node.nodeValue.trim();
     if (
       DOM_FILTERS.isTechnicalPattern(text)
@@ -126,6 +124,18 @@ function* iterateSelectRenderedText(element) {
     ) continue;
     yield text;
   }
+}
+
+function isSelectRenderedTextVisible(node) {
+  let visibility = null;
+  for (const ancestor of iterateSelectRenderedElementAncestors(node)) {
+    try {
+      const style = window.getComputedStyle(ancestor);
+      if (style.display === 'none') return false;
+      if (visibility === null) visibility = style.visibility;
+    } catch { /* retain permissive behavior when styles are unavailable */ }
+  }
+  return visibility !== 'hidden';
 }
 
 /**
@@ -189,37 +199,64 @@ export function resolveSelectInteractionElement(event, isExcluded = () => false,
  * @param {Node|null} start
  * @returns {Generator<Element>}
  */
-export function* iterateSelectElementAncestors(start) {
+export function* iterateSelectRenderedElementAncestors(start) {
   const seen = new Set();
-  const physicalParent = isElement(start)
-    ? null
-    : start?.parentElement || start?.parentNode?.host || null;
-  const pending = [
-    isElement(start) ? start : start?.assignedSlot || physicalParent,
-    ...(start?.assignedSlot && physicalParent && physicalParent !== start.assignedSlot ? [physicalParent] : []),
-  ];
-  while (pending.length) {
-    const current = pending.shift();
-    if (!current || seen.has(current)) continue;
+  let current = isElement(start) ? start : start?.assignedSlot || start?.parentElement || start?.parentNode?.host || null;
+  while (current && !seen.has(current)) {
     seen.add(current);
     yield current;
-    // Assigned-slot ancestry is first (rendered parent), while preserving the
-    // node's physical and host ancestry for exclusion and ownership checks.
-    const parent = current.parentElement || current.getRootNode?.()?.host || null;
-    if (current.assignedSlot) pending.unshift(current.assignedSlot);
-    if (parent && parent !== current.assignedSlot) pending.push(parent);
+    current = current.assignedSlot || current.parentElement || current.getRootNode?.()?.host || null;
   }
 }
 
+/** Physical ancestry, crossing a ShadowRoot only through its host. */
+export function* iterateSelectElementAncestors(start) {
+  const seen = new Set();
+  let current = isElement(start) ? start : start?.parentElement || start?.parentNode?.host || null;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    yield current;
+    current = current.parentElement || current.getRootNode?.()?.host || null;
+  }
+}
+
+/** Combined exclusion ownership without changing rendered target-selection traversal. */
+export function* iterateSelectExclusionAncestors(start) {
+  const seen = new Set();
+  for (const ancestors of [
+    iterateSelectElementAncestors(start),
+    iterateSelectRenderedElementAncestors(start),
+  ]) {
+    for (const ancestor of ancestors) {
+      if (seen.has(ancestor)) continue;
+      seen.add(ancestor);
+      yield ancestor;
+    }
+  }
+}
+
+/** True for a node inside light-DOM content assigned through any ancestor slot. */
+export function isSelectSlottedNode(node) {
+  const seen = new Set();
+  let current = node;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    if (current.assignedSlot) return true;
+    current = current.parentElement || current.parentNode;
+    if (current?.nodeType === Node.DOCUMENT_FRAGMENT_NODE && current.host) break;
+  }
+  return false;
+}
+
 /**
- * Check composed-tree ownership without using event paths or slot distribution.
+ * Check rendered-composed ownership, including assigned-slot and host ancestry.
  * @param {Node|null} root
  * @param {Node|null} candidate
  * @returns {boolean}
  */
 export function isComposedDescendant(root, candidate) {
   if (!root || !candidate) return false;
-  for (const ancestor of iterateSelectElementAncestors(candidate)) {
+  for (const ancestor of iterateSelectRenderedElementAncestors(candidate)) {
     if (ancestor === root) return true;
   }
   return root === candidate;

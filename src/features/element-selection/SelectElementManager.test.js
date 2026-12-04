@@ -929,6 +929,39 @@ describe('SelectElementManager', () => {
         caretPositionFromPoint.mockReturnValue({ offsetNode: nestedTarget.firstChild });
         expect(selectElementFromPoint(8, 9, true, nestedPath)).toBe(nestedTarget);
 
+        const slotHost = document.createElement('x-slotted-text');
+        const slotRoot = slotHost.attachShadow({ mode: 'open' });
+        const slot = document.createElement('slot');
+        slotRoot.append(slot);
+        const assignedText = document.createTextNode('directly assigned text');
+        slotHost.append(assignedText);
+        document.body.append(slotHost);
+        Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => slotHost) });
+        slotRoot.elementFromPoint = vi.fn(() => null);
+        caretPositionFromPoint.mockReturnValue({ offsetNode: assignedText });
+        expect(selectElementFromPoint(8, 9, true)).toBe(slot);
+
+        const inactiveHost = document.createElement('x-inactive-text');
+        const inactiveRoot = inactiveHost.attachShadow({ mode: 'open' });
+        const namedSlot = document.createElement('slot');
+        namedSlot.name = 'active';
+        inactiveRoot.append(namedSlot);
+        const inactiveText = document.createTextNode('inactive light text');
+        inactiveHost.append(inactiveText);
+        document.body.append(inactiveHost);
+        Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => inactiveHost) });
+        inactiveRoot.elementFromPoint = vi.fn(() => null);
+        caretPositionFromPoint.mockReturnValue({ offsetNode: inactiveText });
+        expect(selectElementFromPoint(8, 9, true)).toBeNull();
+
+        Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => host) });
+        const sibling = document.createElement('p');
+        sibling.append('unrelated sibling paragraph');
+        root.append(sibling);
+        root.elementFromPoint.mockReturnValue(nestedHost);
+        caretPositionFromPoint.mockReturnValue({ offsetNode: sibling.firstChild });
+        expect(selectElementFromPoint(8, 9, true)).toBeNull();
+
         const freshTarget = document.createElement('strong');
         root.append(freshTarget);
         root.elementFromPoint.mockReturnValue(freshTarget);
@@ -949,6 +982,28 @@ describe('SelectElementManager', () => {
         expect(selectElementFromPoint(8, 9, true)).toBeNull();
       } finally {
         restoreCaret();
+      }
+    });
+
+    it('accepts direct ShadowRoot text caret hits without retrying the host', async () => {
+      const host = document.createElement('x-direct-text-caret');
+      const root = host.attachShadow({ mode: 'open' });
+      const text = document.createTextNode('direct shadow text');
+      root.append(text);
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => host) });
+      root.elementFromPoint = vi.fn(() => null);
+      const originalCaret = Object.getOwnPropertyDescriptor(document, 'caretPositionFromPoint');
+      Object.defineProperty(document, 'caretPositionFromPoint', {
+        configurable: true,
+        value: vi.fn(() => ({ offsetNode: text })),
+      });
+      try {
+        const { selectElementFromPoint } = await import('./SelectElementManager.js');
+        expect(selectElementFromPoint(3, 4, true)).toBe(host);
+        expect(document.caretPositionFromPoint).toHaveBeenCalledTimes(1);
+      } finally {
+        if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
+        else delete document.caretPositionFromPoint;
       }
     });
 

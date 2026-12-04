@@ -10,7 +10,8 @@ import {
   isSelectRenderedDescendant,
   isSelectRenderedPathCurrent,
   isSelectSlottedNode,
-  iterateSelectElementAncestors,
+  iterateSelectExclusionAncestors,
+  iterateSelectRenderedElementAncestors,
 } from '../utils/shadowDom.js';
 import { SelectElementExtractionMode, isSelectElementTraversable } from './SelectElementPolicy.js';
 import { getTranslationFontTarget, getSelectElementMixedFontTarget, isSelectElementFontTargetSafe } from '@/shared/fonts/TranslationFontPolicy.js';
@@ -143,7 +144,7 @@ export class BlockGroupReconstructor {
       if (transactionCache.has(el)) return transactionCache.get(el);
       let direction = 'ltr';
       try {
-        const dirNode = iterateSelectElementAncestors(node).find(parent => parent.hasAttribute('dir'));
+        const dirNode = iterateSelectRenderedElementAncestors(node).find(parent => parent.hasAttribute('dir'));
         if (dirNode) direction = (dirNode.dir || dirNode.getAttribute('dir')).toLowerCase();
         else direction = window.getComputedStyle(el).direction || 'ltr';
       } catch {
@@ -176,7 +177,7 @@ export class BlockGroupReconstructor {
         throw rejectPrewrite(`Rendered ownership changed for segment ${unit.id}`);
       }
       if (SELECT_ELEMENT_SHADOW_DOM_ENABLED) {
-        const ancestors = [...iterateSelectElementAncestors(unit.node)];
+        const ancestors = [...iterateSelectExclusionAncestors(unit.node)];
         if (
           !isSelectRenderedDescendant(rootElement, unit.node)
           || ancestors.some(parent => !isSelectElementTraversable(parent, {
@@ -219,7 +220,7 @@ export class BlockGroupReconstructor {
       let finalValue;
       const shouldBidi = () => {
         if (!unit.node) return false;
-        for (const p of iterateSelectElementAncestors(unit.node)) {
+        for (const p of iterateSelectRenderedElementAncestors(unit.node)) {
           const t = p.tagName.toUpperCase();
           if (['PRE', 'CODE', 'INPUT', 'TEXTAREA'].includes(t)) return false;
           if (p.contentEditable === 'true' || p.getAttribute('contenteditable') === 'true') return false;

@@ -140,6 +140,16 @@ function crossedShadowBoundary(previous, current, shadowAware) {
   );
 }
 
+function isSlottedLightDomNode(node) {
+  const seen = new Set();
+  for (let current = node; current && !seen.has(current); current = current.parentElement || current.parentNode) {
+    seen.add(current);
+    if (current.assignedSlot) return true;
+    if (current.nodeType === Node.DOCUMENT_FRAGMENT_NODE && current.host) break;
+  }
+  return false;
+}
+
 /**
  * Determines if text alignment should be preserved based on explicit styles.
  */
@@ -202,7 +212,7 @@ function saveOriginalStyles(element) {
 export function applyNodeDirection(textNode, targetLanguage, rootElement = null, options = {}) {
   // A light-DOM node assigned through a slot belongs to the rendered component,
   // but must not rewrite its author-owned light-DOM container or host.
-  if (options.shadowAware === true && (textNode?.assignedSlot || textNode?.parentElement?.assignedSlot)) return;
+  if (options.shadowAware === true && isSlottedLightDomNode(textNode)) return;
   const isTargetRTL = isRTL(targetLanguage);
   const detectedDir = detectDirectionFromContent(textNode.textContent, targetLanguage);
   const targetDir = detectedDir || (isTargetRTL ? 'rtl' : 'ltr');
@@ -306,6 +316,7 @@ export function captureNodeDirectionState(textNode, rootElement = null, options 
   const snapshots = [];
   const seen = new Set();
   const shadowAware = options.shadowAware === true;
+  if (shadowAware && isSlottedLightDomNode(textNode)) return snapshots;
   let level = 0;
   let previous = null;
 
