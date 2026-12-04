@@ -82,6 +82,7 @@ describe('HoverTextDetector', () => {
       backgroundImage: 'none', borderImageSource: 'none', boxShadow: 'none', textShadow: 'none',
       borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px',
       overflowX: 'visible', overflowY: 'visible', position: 'static', zIndex: 'auto',
+      writingMode: 'horizontal-tb', letterSpacing: 'normal', wordSpacing: 'normal',
       content: 'none', display: 'block', pointerEvents: 'auto',
       top: '0px', right: '0px', bottom: '0px', left: '0px',
       marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px',
@@ -118,7 +119,7 @@ describe('HoverTextDetector', () => {
       return { parent, owner, candidate, text, pointRect };
     }
 
-    function mockProxyStyles({ after = 'inert', before = 'active' } = {}) {
+    function mockProxyStyles({ after = 'inert', before = 'active', isolatedElements = [] } = {}) {
       const pseudoStyles = {
         '::before': before === 'active'
           ? style({ content: '""', position: 'absolute', pointerEvents: 'auto', zIndex: '1' })
@@ -127,9 +128,13 @@ describe('HoverTextDetector', () => {
           ? style({ content: '""', position: 'absolute', pointerEvents: 'none', zIndex: '-1' })
           : style({ content: after })
       };
-      vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) =>
-        pseudoElement ? (element.localName === 'a' ? pseudoStyles[pseudoElement] : style({ content: 'none' })) :
-          style(element.localName === 'li' ? { position: 'relative' } : {}));
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) => {
+        if (pseudoElement) return element.localName === 'a'
+          ? pseudoStyles[pseudoElement] : style({ content: 'none' });
+        const overrides = element.localName === 'li' ? { position: 'relative' } : {};
+        if (isolatedElements.includes(element)) overrides.isolation = 'isolate';
+        return style(overrides);
+      });
     }
 
     function prepareElementCaret({ ownerTag = 'div', nested = false, wrapped = false } = {}) {
@@ -227,6 +232,20 @@ describe('HoverTextDetector', () => {
       expect(result?.sourceNode).toBe(text);
       expect(result?.text).toBe(scope === 'word' ? 'bravo' :
         scope === 'sentence' ? 'Alpha bravo' : 'Alpha bravo.');
+    });
+
+    it('allows isolation on the containing block and body in the stretched-link fallback', () => {
+      const { parent, owner, candidate, text } = prepareFallback();
+      mockProxyStyles({ isolatedElements: [parent, document.body] });
+
+      const result = HoverTextDetector.detect(10, 10, 'word', {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      });
+
+      expect(result?.sourceNode).toBe(text);
+      expect(result?.text).toBe('bravo');
+      expect(result?.element).toBe(candidate);
+      expect(result?.proxyOwner).toBe(owner);
     });
 
     it.each(['word', 'sentence', 'container'])('recovers %s from nested anchor text', (scope) => {
@@ -606,6 +625,7 @@ describe('HoverTextDetector', () => {
       document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
       mockProxyStyles();
       vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        if (this.endOffset - this.startOffset > 1) return [pointRect];
         return this.startContainer === text && this.startOffset === 63 ? [pointRect] : [];
       });
       vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
@@ -614,6 +634,143 @@ describe('HoverTextDetector', () => {
       expect(HoverTextDetector.detect(10, 10, 'word', hit)).not.toBeNull();
       text.appendData('a');
       expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+    });
+
+    it('narrows over-budget grapheme chunks on block geometry for early and late lines', () => {
+      const candidate = document.createElement('a');
+      const text = document.createTextNode('a'.repeat(96));
+      candidate.append(text);
+      const firstLine = { top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10 };
+      const lastLine = { top: 20, left: 0, right: 100, bottom: 30, width: 100, height: 10 };
+      const calls = [];
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        const start = this.startOffset;
+        const end = this.endOffset;
+        calls.push([start, end]);
+        if (end - start > 1) return start < 16 ? [firstLine] : start >= 80 ? [lastLine] : [{
+          top: 40, left: 0, right: 100, bottom: 50, width: 100, height: 10
+        }];
+        if (start === 3) return [firstLine];
+        if (start === 91) return [lastLine];
+        return [];
+      });
+
+      const early = HoverTextDetector._findUniqueTextPosition(candidate, 50, 5, false, () => true, candidate);
+      expect(early).toMatchObject({ complete: true, found: { index: 3 } });
+      expect(calls.filter(([start, end]) => end - start === 1)).toHaveLength(16);
+      expect(calls).toHaveLength(22);
+      calls.length = 0;
+      expect(HoverTextDetector._findUniqueTextPosition(candidate, 50, 25, false, () => true, candidate)
+        ?.found?.index).toBe(91);
+      expect(calls.filter(([start, end]) => end - start === 1)).toHaveLength(16);
+      expect(calls).toHaveLength(22);
+    });
+
+    it('narrows the confirmed 131-code-unit GitHub title on both rendered lines', () => {
+      const title = 'v0.12.0/v0.12.1 Linux release binaries SIGSEGV at startup on glibc 2.44 — bundled free() dereferences its segment table before init';
+      const candidate = document.createElement('a');
+      const text = document.createTextNode(title);
+      candidate.append(text);
+      const graphemes = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(title)]
+        .filter(({ segment }) => segment.trim());
+      expect(title.length).toBe(131);
+      expect(graphemes).toHaveLength(113);
+      const renderedLine = (items, line) => {
+        const lineItems = items.filter((item) =>
+          (graphemes.indexOf(item) < 44 ? 0 : 1) === line);
+        if (!lineItems.length) return null;
+        const positions = lineItems.map((item) => (graphemes.indexOf(item) - line * 44) * 10);
+        return {
+          top: line * 20, bottom: line * 20 + 10, left: Math.min(...positions),
+          right: Math.max(...positions) + 10, width: Math.max(...positions) - Math.min(...positions) + 10,
+          height: 10
+        };
+      };
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        const items = graphemes.filter(({ index, segment }) =>
+          index >= this.startOffset && index + segment.length <= this.endOffset);
+        const rects = [renderedLine(items, 0), renderedLine(items, 1)].filter(Boolean);
+        return rects;
+      });
+
+      const early = HoverTextDetector._findUniqueTextPosition(
+        candidate, 35, 5, false, () => true, candidate
+      );
+      expect(early).toMatchObject({ complete: true, found: { index: graphemes[3].index } });
+
+      const lateIndex = 112;
+      const lateX = (lateIndex - 44) * 10 + 5;
+      const late = HoverTextDetector._findUniqueTextPosition(
+        candidate, lateX, 25, false, () => true, candidate
+      );
+      expect(late).toMatchObject({ complete: true, found: { index: graphemes[lateIndex].index } });
+    });
+
+    it('finds the pointer in mixed-direction RTL fragments without visual-order assumptions', () => {
+      const candidate = document.createElement('a');
+      const text = document.createTextNode(`${'a'.repeat(32)}שלום${'a'.repeat(29)}`);
+      candidate.append(text);
+      vi.spyOn(window, 'getComputedStyle').mockImplementation(() =>
+        style({ direction: 'rtl', writingMode: 'horizontal-tb', letterSpacing: 'normal' }));
+      const pointerRect = { top: 0, left: 0, right: 10, bottom: 10, width: 10, height: 10 };
+      const disjointRect = { top: 0, left: 40, right: 50, bottom: 10, width: 10, height: 10 };
+      const otherLine = { top: 20, left: 0, right: 50, bottom: 30, width: 50, height: 10 };
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        if (this.endOffset - this.startOffset > 1 || this.startOffset === 64) {
+          return this.startOffset === 32 ? [disjointRect, pointerRect] : [otherLine];
+        }
+        return this.startOffset === 35 ? [pointerRect] : [];
+      });
+
+      expect(HoverTextDetector._findUniqueTextPosition(candidate, 5, 5, false, () => true, candidate))
+        .toMatchObject({ complete: true, found: { index: 35 } });
+    });
+
+    it.each(['letterSpacing', 'wordSpacing'])(
+      'does not prune horizontally disjoint coarse geometry with negative %s', (spacingProperty) => {
+        const candidate = document.createElement('a');
+        const text = document.createTextNode('a'.repeat(65));
+        candidate.append(text);
+        vi.spyOn(window, 'getComputedStyle').mockImplementation((element) =>
+          style({ [spacingProperty]: element === candidate ? '-2px' : 'normal' }));
+        const coarseRect = { top: 0, left: 0, right: 10, bottom: 10, width: 10, height: 10 };
+        const glyphRect = { top: 0, left: 45, right: 55, bottom: 10, width: 10, height: 10 };
+        const calls = [];
+        vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+          calls.push([this.startOffset, this.endOffset]);
+          if (this.endOffset - this.startOffset > 1) return [coarseRect];
+          return this.startOffset === 3 ? [glyphRect] : [];
+        });
+
+        expect(HoverTextDetector._findUniqueTextPosition(candidate, 50, 5, false, () => true, candidate))
+          .toMatchObject({ complete: false, found: null });
+        expect(calls).toHaveLength(69);
+        expect(calls.at(-1)).toEqual([64, 65]);
+      }
+    );
+
+    it('rejects exact hits from distinct overlapping coarse chunks as ambiguous', () => {
+      const candidate = document.createElement('a');
+      const text = document.createTextNode('a'.repeat(65));
+      candidate.append(text);
+      const overlappingRect = { top: 0, left: 0, right: 100, bottom: 10, width: 100, height: 10 };
+      const exactCalls = [];
+      const coarseCalls = [];
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        const { startOffset, endOffset } = this;
+        if (endOffset - startOffset > 1) {
+          coarseCalls.push(startOffset);
+          return [overlappingRect];
+        }
+        exactCalls.push(startOffset);
+        return [3, 63].includes(startOffset) ? [overlappingRect] : [];
+      });
+
+      expect(HoverTextDetector._findUniqueTextPosition(candidate, 50, 5, false, () => true, candidate))
+        .toMatchObject({ complete: false, found: null });
+      expect(coarseCalls).toEqual([0, 16, 32, 48]);
+      expect(exactCalls).toHaveLength(64);
+      expect(exactCalls.at(-1)).toBe(63);
     });
 
     it('does not enumerate the hit stack on a successful normal caret', () => {

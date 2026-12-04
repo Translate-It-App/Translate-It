@@ -8,6 +8,9 @@ const HIT_TEST_TOLERANCE = 5;
 const MAX_FALLBACK_NODES = 8;
 const MAX_FALLBACK_ANCESTORS = 20;
 const MAX_FALLBACK_GRAPHEMES = 64;
+const MAX_FALLBACK_COARSE_RANGES = 128;
+const MAX_FALLBACK_COARSE_RECTS = 32;
+const FALLBACK_COARSE_CHUNK_SIZE = 16;
 
 const hasExcludedAncestor = (element) => {
   for (let current = element, depth = 0; current && depth < MAX_FALLBACK_ANCESTORS;
@@ -18,11 +21,11 @@ const hasExcludedAncestor = (element) => {
   return false;
 };
 
-const hasSafeFallbackStyle = (style, allowOuterContain = false) =>
+const hasSafeFallbackStyle = (style, allowOuterContain = false, allowAncestorIsolation = false) =>
   style.opacity === '1' && style.visibility === 'visible' &&
   style.contentVisibility === 'visible' && style.mixBlendMode === 'normal' &&
   style.clip === 'auto' && style.willChange === 'auto' &&
-  style.isolation === 'auto' &&
+  (allowAncestorIsolation || style.isolation === 'auto') &&
   (style.contain === 'none' ||
     (allowOuterContain && style.contain.split(' ').every((value) => ['layout', 'style'].includes(value)))) &&
   ['filter', 'backdropFilter', 'clipPath', 'maskImage', 'perspective', 'transform', 'translate', 'rotate', 'scale']
@@ -193,8 +196,8 @@ export class HoverTextDetector {
     for (; ancestor && (steps < 20 || ancestor === document.documentElement);
       ancestor = ancestor.parentElement, steps++) {
       const style = getComputedStyle(ancestor);
-      if (!hasSafeFallbackStyle(style, Boolean(containingBlock)) ||
-        style.zIndex !== 'auto' || style.isolation !== 'auto') return null;
+      if (!hasSafeFallbackStyle(style, Boolean(containingBlock), true) ||
+        style.zIndex !== 'auto') return null;
       if (!unclipped(style)) {
         if (!containingBlock ||
           !['visible', 'hidden', 'auto', 'scroll'].includes(style.overflowX) ||
@@ -374,6 +377,7 @@ export class HoverTextDetector {
     const range = document.createRange();
     const isAtPoint = (rect) => Number.isFinite(rect?.left) && rect.width > 0 && rect.height > 0 &&
       x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+    budget.coarseRanges ??= 0;
     let found = null;
     let hasText = false;
     let text = '';
@@ -383,17 +387,54 @@ export class HoverTextDetector {
         if (node.length > 256) return false;
         hasText ||= Boolean(node.data.trim());
         text += node.data;
-        for (const { segment, index } of segmenter.segment(node.data)) {
-          if (!segment.trim()) continue;
-          if (--budget.remainingProbes < 0) return false;
-          range.setStart(node, index);
-          range.setEnd(node, index + segment.length);
-          const rects = range.getClientRects();
-          if (rects.length > 4) return false;
-          if ([...rects].some(isAtPoint)) {
-            if (found) return false;
-            found = { node, index };
+        const graphemes = [...segmenter.segment(node.data)].filter(({ segment }) => segment.trim());
+        const needsNarrowing = graphemes.length > budget.remainingProbes;
+        const parentStyle = needsNarrowing && node.parentElement ? getComputedStyle(node.parentElement) : null;
+        const writingMode = parentStyle?.writingMode;
+        const writingModeKnown = typeof writingMode === 'string' && writingMode.length > 0;
+        const verticalWriting = writingMode?.startsWith('vertical') || writingMode?.startsWith('sideways');
+        const spacingIsNonnegative = (spacing) => spacing === 'normal' ||
+          (Number.isFinite(parseFloat(spacing)) && parseFloat(spacing) >= 0);
+        const inlineGeometrySafe = spacingIsNonnegative(parentStyle?.letterSpacing) &&
+          spacingIsNonnegative(parentStyle?.wordSpacing);
+        for (let start = 0; start < graphemes.length;) {
+          let end = graphemes.length;
+          if (needsNarrowing) {
+            end = Math.min(start + FALLBACK_COARSE_CHUNK_SIZE, graphemes.length);
+            if (++budget.coarseRanges > MAX_FALLBACK_COARSE_RANGES) return false;
+            range.setStart(node, graphemes[start].index);
+            const last = graphemes[end - 1];
+            range.setEnd(node, last.index + last.segment.length);
+            const coarseRects = range.getClientRects();
+            if (!coarseRects.length || coarseRects.length > MAX_FALLBACK_COARSE_RECTS) return false;
+            const rectList = [...coarseRects];
+            if (rectList.some((rect) => !Number.isFinite(rect?.left) || !Number.isFinite(rect?.top) ||
+              !Number.isFinite(rect?.right) || !Number.isFinite(rect?.bottom) ||
+              rect.width <= 0 || rect.height <= 0)) return false;
+            // Negative letter or word spacing can make inline advances nonmonotonic.
+            const mayContain = !writingModeKnown || rectList.some((rect) =>
+              (verticalWriting ? x >= rect.left && x < rect.right : y >= rect.top && y < rect.bottom) &&
+              (!inlineGeometrySafe || (verticalWriting
+                ? y >= rect.top && y < rect.bottom
+                : x >= rect.left && x < rect.right)));
+            if (!mayContain) {
+              start = end;
+              continue;
+            }
           }
+          for (let index = start; index < end; index++) {
+            const { segment, index: offset } = graphemes[index];
+            if (--budget.remainingProbes < 0) return false;
+            range.setStart(node, offset);
+            range.setEnd(node, offset + segment.length);
+            const rects = range.getClientRects();
+            if (rects.length > 4) return false;
+            if ([...rects].some(isAtPoint)) {
+              if (found) return false;
+              found = { node, index: offset };
+            }
+          }
+          start = end;
         }
       } else if (includeNested && node.nodeType === Node.ELEMENT_NODE) {
         if (!isSafeElement(node)) return false;
