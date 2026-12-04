@@ -18,8 +18,9 @@ export class HoverTextDetector {
    * @param {string} scope - 'word', 'sentence', or 'container'
    * @returns {Object|null} { text, element, rect } or null
    */
-  static detect(x, y, scope = 'sentence') {
-    const range = this._getRangeAt(x, y);
+  static detect(x, y, scope = 'sentence', hit = this.getHitTestInfo(x, y)) {
+    if (!hit) return null;
+    const range = this._getRangeAt(x, y, hit);
     if (!range) {
       // logger.debug('No range found at point');
       return null;
@@ -59,6 +60,7 @@ export class HoverTextDetector {
     if (result && result.element) {
       result.element = this._getClosestBlockContainer(result.element);
     }
+    if (result) result.sourceNode = node;
 
     // Hit-test: Ensure the mouse is actually over the bounding box of the detected text
     // with a small tolerance for better UX.
@@ -79,12 +81,9 @@ export class HoverTextDetector {
 
       // Verify the element at the point is actually our target or its descendant
       // This helps with CSS transforms where getBoundingClientRect might be misleading
-      if (typeof document.elementFromPoint === 'function') {
-        const elementAtPoint = document.elementFromPoint(x, y);
-        if (elementAtPoint && result.element && !result.element.contains(elementAtPoint) && !elementAtPoint.contains(result.element)) {
-          logger.debug('Hit-test failed: element at point does not match detected container');
-          return null;
-        }
+      if (hit?.element && !this._isInHitBranch(range.startContainer, hit)) {
+        logger.debug('Hit-test failed: caret is not in the current hit branch');
+        return null;
       }
     }
 
@@ -95,8 +94,51 @@ export class HoverTextDetector {
    * Internal helper to get browser range at point
    * @private
    */
-  static _getRangeAt(x, y) {
+  static getHitTestInfo(x, y) {
+    if (typeof document.elementFromPoint !== 'function') {
+      return { element: null, elements: [], roots: [], shadowHit: false };
+    }
+    let element = document.elementFromPoint(x, y);
+    if (!element) return null;
+    const roots = [];
+    const elements = [element];
+    const visited = new Set(elements);
+    while (element.shadowRoot?.mode === 'open') {
+      const root = element.shadowRoot;
+      if (typeof root.elementFromPoint !== 'function') {
+        return { element, elements, roots, shadowHit: true, unsupported: true };
+      }
+      const inner = root.elementFromPoint(x, y);
+      if (!inner) return { element, elements, roots, shadowHit: true, unsupported: true };
+      if (visited.has(inner)) return { element, elements, roots, shadowHit: true, unsupported: true };
+      roots.push(root);
+      element = inner;
+      elements.push(element);
+      visited.add(element);
+    }
+    return { element, elements, roots, shadowHit: roots.length > 0 };
+  }
+
+  static _getRangeAt(x, y, hit = this.getHitTestInfo(x, y)) {
     try {
+      if (hit?.unsupported) return null;
+      if (hit?.shadowHit) {
+        const hasSlotHit = hit.elements.some((element) => element.localName === 'slot');
+        let pos;
+        if (document.caretPositionFromPoint) {
+          try {
+            pos = document.caretPositionFromPoint(x, y, { shadowRoots: hit.roots });
+          } catch (error) {
+            if (!hasSlotHit) throw error;
+          }
+        }
+        if (pos && this._isInHitBranch(pos.offsetNode, hit)) {
+          return this._rangeFromCaretPosition(pos);
+        }
+        if (!hasSlotHit) return null;
+        const range = this._getLegacyRangeAt(x, y);
+        return range && this._isInHitBranch(range.startContainer, hit) ? range : null;
+      }
       if (document.caretRangeFromPoint) {
         return document.caretRangeFromPoint(x, y);
       } else if (document.caretPositionFromPoint) {
@@ -111,6 +153,38 @@ export class HoverTextDetector {
       logger.error('Error getting range at point:', e);
     }
     return null;
+  }
+
+  static _getLegacyRangeAt(x, y) {
+    if (document.caretRangeFromPoint) {
+      const range = document.caretRangeFromPoint(x, y);
+      if (range) return range;
+    }
+    if (document.caretPositionFromPoint) {
+      const pos = document.caretPositionFromPoint(x, y);
+      if (pos) return this._rangeFromCaretPosition(pos);
+    }
+    return null;
+  }
+
+  static _rangeFromCaretPosition(pos) {
+    const range = document.createRange();
+    range.setStart(pos.offsetNode, pos.offset);
+    range.setEnd(pos.offsetNode, pos.offset);
+    return range;
+  }
+
+  static _isInHitBranch(node, hit) {
+    if (!node || !hit?.element) return false;
+    const ancestors = new Set();
+    for (let current = node.nodeType === Node.ELEMENT_NODE ? node : (node.assignedSlot || node.parentElement);
+      current; current = current.assignedSlot || current.parentElement) {
+      ancestors.add(current);
+      if (current === hit.element) return true;
+    }
+    // Light DOM content assigned to a slot remains in the document tree; the
+    // composed ancestor walk above verifies that exact slot branch.
+    return ancestors.has(hit.element);
   }
 
   /**

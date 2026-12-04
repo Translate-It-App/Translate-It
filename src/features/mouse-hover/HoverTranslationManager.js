@@ -9,7 +9,7 @@ import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { CONFIG, TranslationMode } from '@/shared/config/config.js';
 import { settingsManager } from '@/shared/managers/SettingsManager.js';
 import { MessageContexts, MessageFormat } from '@/shared/messaging/core/MessagingCore.js';
-import { ElementDetectionService } from '@/shared/services/ElementDetectionService.js';
+import { COMBINED_SELECTORS } from '@/shared/services/ElementDetectionConfig.js';
 import { ExtensionContextManager } from '@/core/extensionContext.js';
 import { isEditable } from '@/core/helpers.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
@@ -64,7 +64,7 @@ export class HoverTranslationManager extends ResourceTracker {
     this.sourceLeaveElement = null;
     this.sourceLeaveHandler = null;
     this.modifierTriggerController = new ModifierTriggerController();
-    
+
     // Bind handlers
     this.handleMouseMove = this.handleMouseMove.bind(this);
     this.handleMouseLeave = this.handleMouseLeave.bind(this);
@@ -157,10 +157,7 @@ export class HoverTranslationManager extends ResourceTracker {
     const activeTrigger = this.activeHoverId
       ? settingsManager.get('MOUSE_HOVER_TRIGGER', CONFIG.MOUSE_HOVER_TRIGGER)
       : null;
-    const activeTargetBlocked = Boolean(this.activeHoverId && (
-      ElementDetectionService.getInstance().isUIElement(event.target)
-      || isEditable(event.target)
-    ));
+    const activeTargetBlocked = Boolean(this.activeHoverId && this._isBlockedAt(event));
     if (activeTargetBlocked) this._cancelPendingDetection();
 
     // Check if mouse actually moved significantly to avoid noise
@@ -203,22 +200,21 @@ export class HoverTranslationManager extends ResourceTracker {
       return;
     }
 
-    // Skip if mouse is over extension UI elements (like the tooltip itself)
-    if (ElementDetectionService.getInstance().isUIElement(event.target)) {
+    const trigger = settingsManager.get('MOUSE_HOVER_TRIGGER', CONFIG.MOUSE_HOVER_TRIGGER);
+
+    const blockedTarget = this._getBlockedTargetType(this._getEventTargets(event));
+    if (blockedTarget === 'ui') {
       this._cancelPendingHover();
       return;
     }
 
-    // Skip if mouse is over editable elements (inputs, textareas, etc.)
-    if (isEditable(event.target)) {
+    if (blockedTarget === 'editable' || (trigger !== 'hover' && this._isEditableFocus())) {
       this.modifierTriggerController.reset();
       this._cancelPendingHover();
       this._handleMouseOut();
       return;
     }
 
-    const trigger = settingsManager.get('MOUSE_HOVER_TRIGGER', CONFIG.MOUSE_HOVER_TRIGGER);
-    
     // Modifier modes trigger only from the modifier release lifecycle.
     if (trigger !== 'hover') {
       this._cancelPendingHover();
@@ -252,7 +248,7 @@ export class HoverTranslationManager extends ResourceTracker {
     }
 
     // Ignore modifier keys if user is typing in a field (focused on an editable element)
-    if (isEditable(document.activeElement)) {
+    if (this._isEditableFocus()) {
       this.modifierTriggerController.reset();
       return;
     }
@@ -270,7 +266,7 @@ export class HoverTranslationManager extends ResourceTracker {
       return;
     }
 
-    if (isEditable(document.activeElement)) {
+    if (this._isEditableFocus()) {
       this.modifierTriggerController.reset();
       return;
     }
@@ -278,8 +274,9 @@ export class HoverTranslationManager extends ResourceTracker {
     if (!this.modifierTriggerController.handleKeyUp(event, trigger)) return;
 
     const mouseEvent = this.lastMouseEvent;
-    if (!mouseEvent?.target || isEditable(mouseEvent.target)) return;
-    if (ElementDetectionService.getInstance().isUIElement(mouseEvent.target)) return;
+    if (!mouseEvent || this._isEditableFocus()) return;
+    const hit = HoverTextDetector.getHitTestInfo(mouseEvent.clientX, mouseEvent.clientY);
+    if (!hit?.element || hit.unsupported || this._isBlockedTargets(hit.elements || []) || this._isEditableFocus()) return;
 
     logger.debug(`Modifier key ${trigger} released while mouse over element, scheduling hover check`);
     this._cancelPendingHover();
@@ -390,6 +387,71 @@ export class HoverTranslationManager extends ResourceTracker {
     const path = event.composedPath?.() || [];
     return path.some((node) => node?.classList?.contains('ti-mouse-hover-tooltip'))
       || Boolean(event.target?.closest?.('.ti-mouse-hover-tooltip'));
+  }
+
+  _isEditableFocus() {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return isEditable(active);
+  }
+
+  _isBlockedAt(event) {
+    return Boolean(this._getBlockedTargetType(this._getEventTargets(event)));
+  }
+
+  _getEventTargets(event) {
+    const path = event.composedPath?.() || [];
+    return [...new Set([...path, event.target].filter((node) => node?.nodeType === Node.ELEMENT_NODE))];
+  }
+
+  _isBlockedTargets(targets) {
+    return this._hasUIElementInAncestry(targets) || targets.some(isEditable);
+  }
+
+  _getBlockedTargetType(targets) {
+    if (this._hasUIElementInAncestry(targets)) return 'ui';
+    return targets.some(isEditable) ? 'editable' : null;
+  }
+
+  _hasUIElementInAncestry(nodes) {
+    const pending = [...nodes];
+    const visited = new Set();
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node || visited.has(node)) continue;
+      visited.add(node);
+      if (this._isUIElement(node)) return true;
+      if (node.assignedSlot) pending.push(node.assignedSlot);
+      if (node.parentNode) pending.push(node.parentNode);
+      if (node.host) pending.push(node.host);
+    }
+    return false;
+  }
+
+  _isUIElement(node) {
+    try {
+      return node?.nodeType === Node.ELEMENT_NODE
+        && typeof node.matches === 'function'
+        && node.matches(COMBINED_SELECTORS.UI_ELEMENTS);
+    } catch {
+      return false;
+    }
+  }
+
+  _isBlockedDetection(detection) {
+    const pending = [detection.sourceNode];
+    const visited = new Set();
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node || visited.has(node)) continue;
+      visited.add(node);
+      if (node.nodeType === Node.ELEMENT_NODE
+        && (this._isUIElement(node) || isEditable(node))) return true;
+      if (node.assignedSlot) pending.push(node.assignedSlot);
+      if (node.parentNode) pending.push(node.parentNode);
+      if (node.host) pending.push(node.host);
+    }
+    return false;
   }
 
   _isInsideCurrentRect(event) {
@@ -533,6 +595,8 @@ export class HoverTranslationManager extends ResourceTracker {
   _removeBorder() {
     if (this.borderedElement) {
       this.borderedElement.classList.remove('ti-hover-container-highlight');
+      this.borderedStyleElement?.remove();
+      this.borderedStyleElement = null;
       this.borderedElement = null;
     }
   }
@@ -542,8 +606,15 @@ export class HoverTranslationManager extends ResourceTracker {
    * @private
    */
   async _processHover(event) {
+    const trigger = settingsManager.get('MOUSE_HOVER_TRIGGER', CONFIG.MOUSE_HOVER_TRIGGER);
+    const hit = HoverTextDetector.getHitTestInfo(event.clientX, event.clientY);
+    if (this._isBlockedTargets(hit?.elements || []) || (trigger !== 'hover' && this._isEditableFocus())) {
+      if (this.activeHoverId && this.exitTimer) return;
+      this._handleMouseOut();
+      return;
+    }
     const scope = settingsManager.get('MOUSE_HOVER_SCOPE', 'sentence');
-    const detection = HoverTextDetector.detect(event.clientX, event.clientY, scope);
+    const detection = HoverTextDetector.detect(event.clientX, event.clientY, scope, hit);
 
     if (!detection || !detection.text) {
       if (this.activeHoverId && this.exitTimer) return;
@@ -564,11 +635,24 @@ export class HoverTranslationManager extends ResourceTracker {
       return;
     }
 
+    if (this._isBlockedDetection(detection)) {
+      this._handleMouseOut();
+      return;
+    }
+
     this.sourceInside = true;
+    const sourceChanged = detection.element !== this.currentElement;
     this.currentElement = detection.element;
     this._cancelExitGrace();
 
     if (detection.text === this.currentText) {
+      if (sourceChanged) {
+        this._removeBorder();
+        if (scope === 'container' && settingsManager.get('MOUSE_HOVER_SHOW_CONTAINER_BORDER', true)) {
+          this._applyBorder(detection.element);
+        }
+        this._replaceSourceLeaveListener(detection.element);
+      }
       // Refresh rectangle cache based on scope
       this.currentRect = scope === 'container' 
         ? detection.element.getBoundingClientRect()
@@ -594,33 +678,9 @@ export class HoverTranslationManager extends ResourceTracker {
     this._removeBorder();
 
     // Add visual feedback (border) if scope is container
-    if (scope === 'container' && settingsManager.get('MOUSE_HOVER_SHOW_CONTAINER_BORDER', true)) {
-      this.borderedElement = element;
-      element.classList.add('ti-hover-container-highlight');
-    }
+    if (scope === 'container' && settingsManager.get('MOUSE_HOVER_SHOW_CONTAINER_BORDER', true)) this._applyBorder(element);
 
-    // Replace the previous source listener so rapid hover changes do not accumulate handlers.
-    const leaveHandler = (leaveEvent) => {
-      const relatedTarget = leaveEvent.relatedTarget;
-
-      // 2. If we are leaving the element but moving into another part of the same container
-      // (e.g. moving between nested spans), keep it open.
-      if (relatedTarget && element.contains(relatedTarget)) {
-        return;
-      }
-
-      // 3. Since 'element' is now always a stable block container (from HoverTextDetector),
-      // we can trust its 'mouseleave' event to signal a clear exit from the text block.
-      this._handleSourceElementLeave();
-    };
-    
-    // Track listener on specific element; ResourceTracker handles removal of the old one if re-added
-    if (this.sourceLeaveElement && this.sourceLeaveHandler) {
-      this.removeEventListener(this.sourceLeaveElement, 'mouseleave', this.sourceLeaveHandler, { once: true });
-    }
-    this.sourceLeaveElement = element;
-    this.sourceLeaveHandler = leaveHandler;
-    this.addEventListener(element, 'mouseleave', leaveHandler, { once: true });
+    this._replaceSourceLeaveListener(element);
 
     // Cancel any previous active request
     if (this.currentMessageId) {
@@ -651,7 +711,7 @@ export class HoverTranslationManager extends ResourceTracker {
             const batchText = Array.isArray(data.data) ? data.data.join('') : String(data.data);
             const index = typeof data.batchIndex === 'number' ? data.batchIndex : accumulatedResults.size;
             accumulatedResults.set(index, batchText);
-            
+
             const partialText = Array.from(accumulatedResults.keys())
               .sort((a, b) => a - b)
               .map(i => accumulatedResults.get(i))
@@ -724,9 +784,9 @@ export class HoverTranslationManager extends ResourceTracker {
       }
 
       // Ignore intentional cancellations
-      if (error.message === 'Handler cancelled' || 
-          error.type === 'HANDLER_CANCELLED' || 
-          error.type === 'USER_CANCELLED' || 
+      if (error.message === 'Handler cancelled' ||
+          error.type === 'HANDLER_CANCELLED' ||
+          error.type === 'USER_CANCELLED' ||
           error.isCancelled) {
         return;
       }
@@ -747,6 +807,41 @@ export class HoverTranslationManager extends ResourceTracker {
         }
       }
       this._cleanupActiveHoverRequest(messageId);
+    }
+  }
+
+  _replaceSourceLeaveListener(element) {
+    const leaveHandler = (leaveEvent) => {
+      const relatedTarget = leaveEvent.relatedTarget;
+
+      // 2. If we are leaving the element but moving into another part of the same container
+      // (e.g. moving between nested spans), keep it open.
+      if (relatedTarget && element.contains(relatedTarget)) {
+        return;
+      }
+
+      // 3. Since 'element' is now always a stable block container (from HoverTextDetector),
+      // we can trust its 'mouseleave' event to signal a clear exit from the text block.
+      this._handleSourceElementLeave();
+    };
+
+    // Track listener on specific element; ResourceTracker handles removal of the old one if re-added
+    if (this.sourceLeaveElement && this.sourceLeaveHandler) {
+      this.removeEventListener(this.sourceLeaveElement, 'mouseleave', this.sourceLeaveHandler, { once: true });
+    }
+    this.sourceLeaveElement = element;
+    this.sourceLeaveHandler = leaveHandler;
+    this.addEventListener(element, 'mouseleave', leaveHandler, { once: true });
+  }
+
+  _applyBorder(element) {
+    this.borderedElement = element;
+    element.classList.add('ti-hover-container-highlight');
+    const root = element.getRootNode();
+    if (root.nodeType === Node.DOCUMENT_FRAGMENT_NODE && root.host) {
+      this.borderedStyleElement = document.createElement('style');
+      this.borderedStyleElement.textContent = hoverStyles;
+      root.appendChild(this.borderedStyleElement);
     }
   }
 
