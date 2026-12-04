@@ -202,13 +202,13 @@ export class HoverTranslationManager extends ResourceTracker {
 
     const trigger = settingsManager.get('MOUSE_HOVER_TRIGGER', CONFIG.MOUSE_HOVER_TRIGGER);
 
-    // Skip if mouse is over extension UI elements (like the tooltip itself)
-    if (this._isUIAt(event)) {
+    const blockedTarget = this._getBlockedTargetType(this._getEventTargets(event));
+    if (blockedTarget === 'ui') {
       this._cancelPendingHover();
       return;
     }
 
-    if (this._isEditableAt(event) || (trigger !== 'hover' && this._isEditableFocus())) {
+    if (blockedTarget === 'editable' || (trigger !== 'hover' && this._isEditableFocus())) {
       this.modifierTriggerController.reset();
       this._cancelPendingHover();
       this._handleMouseOut();
@@ -394,21 +394,23 @@ export class HoverTranslationManager extends ResourceTracker {
   }
 
   _isBlockedAt(event) {
-    return this._isUIAt(event) || this._isEditableAt(event);
+    return Boolean(this._getBlockedTargetType(this._getEventTargets(event)));
   }
 
-  _getHitTargets(event) {
-    const hit = HoverTextDetector.getHitTestInfo?.(event.clientX, event.clientY);
-    return hit?.elements?.length ? hit.elements : [event.target].filter(Boolean);
+  _getEventTargets(event) {
+    const path = event.composedPath?.() || [];
+    return [...new Set([...path, event.target].filter((node) => node?.nodeType === Node.ELEMENT_NODE))];
   }
 
-  _isUIAt(event) {
+  _isBlockedTargets(targets) {
     const detection = ElementDetectionService.getInstance();
-    return this._getHitTargets(event).some((target) => detection.isUIElement(target));
+    return targets.some((target) => detection.isUIElement(target) || isEditable(target));
   }
 
-  _isEditableAt(event) {
-    return this._getHitTargets(event).some(isEditable);
+  _getBlockedTargetType(targets) {
+    const detection = ElementDetectionService.getInstance();
+    if (targets.some((target) => detection.isUIElement(target))) return 'ui';
+    return targets.some(isEditable) ? 'editable' : null;
   }
 
   _isBlockedDetection(detection) {
@@ -581,13 +583,14 @@ export class HoverTranslationManager extends ResourceTracker {
    */
   async _processHover(event) {
     const trigger = settingsManager.get('MOUSE_HOVER_TRIGGER', CONFIG.MOUSE_HOVER_TRIGGER);
-    if (this._isBlockedAt(event) || (trigger !== 'hover' && this._isEditableFocus())) {
+    const hit = HoverTextDetector.getHitTestInfo(event.clientX, event.clientY);
+    if (this._isBlockedTargets(hit?.elements || []) || (trigger !== 'hover' && this._isEditableFocus())) {
       if (this.activeHoverId && this.exitTimer) return;
       this._handleMouseOut();
       return;
     }
     const scope = settingsManager.get('MOUSE_HOVER_SCOPE', 'sentence');
-    const detection = HoverTextDetector.detect(event.clientX, event.clientY, scope);
+    const detection = HoverTextDetector.detect(event.clientX, event.clientY, scope, hit);
 
     if (!detection || !detection.text) {
       if (this.activeHoverId && this.exitTimer) return;
@@ -813,15 +816,7 @@ export class HoverTranslationManager extends ResourceTracker {
     const root = element.getRootNode();
     if (root.nodeType === Node.DOCUMENT_FRAGMENT_NODE && root.host) {
       this.borderedStyleElement = document.createElement('style');
-      this.borderedStyleElement.textContent = `
-        .ti-hover-container-highlight {
-          outline: 1.5px solid var(--ti-primary-color, #4285f4) !important;
-          outline-offset: 6px !important;
-          border-radius: 8px !important;
-          box-shadow: 0 0 10px rgba(66, 133, 244, 0.15) !important;
-          transition: outline 0.2s ease, box-shadow 0.2s ease, outline-offset 0.2s ease, border-radius 0.2s ease !important;
-        }
-      `;
+      this.borderedStyleElement.textContent = hoverStyles;
       root.appendChild(this.borderedStyleElement);
     }
   }

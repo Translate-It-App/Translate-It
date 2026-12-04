@@ -18,8 +18,7 @@ export class HoverTextDetector {
    * @param {string} scope - 'word', 'sentence', or 'container'
    * @returns {Object|null} { text, element, rect } or null
    */
-  static detect(x, y, scope = 'sentence') {
-    const hit = this.getHitTestInfo(x, y);
+  static detect(x, y, scope = 'sentence', hit = this.getHitTestInfo(x, y)) {
     if (!hit) return null;
     const range = this._getRangeAt(x, y, hit);
     if (!range) {

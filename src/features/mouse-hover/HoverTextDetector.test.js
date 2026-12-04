@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HoverTextDetector } from './HoverTextDetector.js';
 
 // Mock logger
@@ -10,6 +10,11 @@ vi.mock('@/shared/logging/logger.js', () => ({
     error: vi.fn()
   }))
 }));
+
+const originalDescriptors = [
+  [document, ['elementFromPoint', 'caretRangeFromPoint', 'caretPositionFromPoint']],
+  [Range.prototype, ['getBoundingClientRect']]
+].flatMap(([object, names]) => names.map((name) => [object, name, Object.getOwnPropertyDescriptor(object, name)]));
 
 describe('HoverTextDetector', () => {
   beforeEach(() => {
@@ -32,10 +37,25 @@ describe('HoverTextDetector', () => {
     }
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const [object, name, descriptor] of originalDescriptors) {
+      if (descriptor) Object.defineProperty(object, name, descriptor);
+      else delete object[name];
+    }
+  });
+
   it('should return null if no range is found at point', () => {
     document.caretRangeFromPoint.mockReturnValue(null);
     const result = HoverTextDetector.detect(10, 10);
     expect(result).toBeNull();
+  });
+
+  it('does not repeat hit testing when the caller supplies an empty hit', () => {
+    document.elementFromPoint = vi.fn();
+
+    expect(HoverTextDetector.detect(10, 10, 'sentence', null)).toBeNull();
+    expect(document.elementFromPoint).not.toHaveBeenCalled();
   });
 
   it('should return null if node is not a text node', () => {

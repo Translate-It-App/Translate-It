@@ -162,7 +162,7 @@ describe('HoverTranslationManager', () => {
     manager.handleMouseMove({ clientX: 100, clientY: 100, target: document.body });
     vi.advanceTimersByTime(300);
 
-    expect(HoverTextDetector.detect).toHaveBeenCalledWith(100, 100, 'sentence');
+    expect(HoverTextDetector.detect).toHaveBeenCalledWith(100, 100, 'sentence', null);
   });
 
   it('hides both a pending replacement source and its previously displayed tooltip on exit', async () => {
@@ -340,7 +340,8 @@ describe('HoverTranslationManager', () => {
     await vi.advanceTimersByTimeAsync(100);
 
     expect(HoverTextDetector.getHitTestInfo).toHaveBeenCalledWith(30, 40);
-    expect(HoverTextDetector.detect).toHaveBeenCalledWith(30, 40, 'sentence');
+    expect(HoverTextDetector.detect).toHaveBeenCalledWith(30, 40, 'sentence', expect.any(Object));
+    expect(HoverTextDetector.getHitTestInfo).toHaveBeenCalledTimes(1);
     expect(manager.currentElement).toBe(replacement);
   });
 
@@ -375,7 +376,7 @@ describe('HoverTranslationManager', () => {
     await vi.advanceTimersByTimeAsync(trigger === 'hover' ? 100 : 50);
 
     expect(HoverTextDetector.getHitTestInfo).toHaveBeenCalledWith(20, 20);
-    expect(HoverTextDetector.detect).toHaveBeenCalledWith(20, 20, 'container');
+    expect(HoverTextDetector.detect).toHaveBeenCalledWith(20, 20, 'container', expect.any(Object));
     expect(manager.currentElement).toBe(source);
     expect(source.classList.contains('ti-hover-container-highlight')).toBe(true);
     expect(manager.borderedStyleElement.getRootNode()).toBe(root);
@@ -426,6 +427,8 @@ describe('HoverTranslationManager', () => {
 
     it('should skip detection if mouse is inside rectangle cache', async () => {
       await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'hover' : def);
+      manager.activeHoverId = 'active-hover';
       manager.currentRect = { top: 0, left: 0, bottom: 100, right: 100 };
       manager.lastPosition = { x: 50, y: 50 };
 
@@ -435,6 +438,7 @@ describe('HoverTranslationManager', () => {
 
       vi.advanceTimersByTime(400);
       expect(HoverTextDetector.detect).not.toHaveBeenCalled();
+      expect(HoverTextDetector.getHitTestInfo).not.toHaveBeenCalled();
     });
 
     it('should cancel pending hover if mouse moves away before delay', async () => {
@@ -504,7 +508,7 @@ describe('HoverTranslationManager', () => {
 
       vi.advanceTimersByTime(50);
 
-      expect(HoverTextDetector.detect).toHaveBeenCalledWith(50, 50, 'sentence');
+      expect(HoverTextDetector.detect).toHaveBeenCalledWith(50, 50, 'sentence', null);
     });
 
     it('does not invalidate pending modifier gesture on mouse movement', async () => {
@@ -557,7 +561,7 @@ describe('HoverTranslationManager', () => {
       await vi.advanceTimersByTimeAsync(100);
 
       expect(inputRoot.activeElement).toBe(input);
-      expect(HoverTextDetector.detect).toHaveBeenCalledWith(20, 20, 'sentence');
+      expect(HoverTextDetector.detect).toHaveBeenCalledWith(20, 20, 'sentence', expect.any(Object));
       expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledTimes(1);
     });
   });
@@ -850,18 +854,30 @@ describe('HoverTranslationManager', () => {
       const blockedTarget = targetKind === 'editable'
         ? document.createElement('input')
         : document.createElement('div');
+      const shadowHost = document.createElement('div');
+      const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+      shadowRoot.append(blockedTarget);
+      mockIsUIElement.mockImplementation((target) => {
+        if (target?.nodeType !== Node.ELEMENT_NODE) throw new TypeError('Expected an Element');
+        return targetKind === 'extension UI' && target === blockedTarget;
+      });
       if (targetKind === 'editable') {
-        isEditable.mockImplementation(target => target === blockedTarget);
-      } else {
-        mockIsUIElement.mockImplementation(target => target === blockedTarget);
+        isEditable.mockImplementation((target) => target === blockedTarget);
       }
 
       manager.handleMouseMove({ clientX: 100, clientY: 100, target: document.body });
       expect(manager.hoverTimer).not.toBeNull();
+      expect(HoverTextDetector.getHitTestInfo).not.toHaveBeenCalled();
       // Under the movement threshold, but still must invalidate the pending target.
-      manager.handleMouseMove({ clientX: 101, clientY: 101, target: blockedTarget });
+      manager.handleMouseMove({
+        clientX: 101,
+        clientY: 101,
+        target: shadowHost,
+        composedPath: () => [blockedTarget, shadowHost, document, window]
+      });
       expect(manager.hoverTimer).toBeNull();
       expect(manager.exitTimer).not.toBeNull();
+      expect(HoverTextDetector.getHitTestInfo).not.toHaveBeenCalled();
 
       vi.advanceTimersByTime(200);
       expect(HoverTextDetector.detect).not.toHaveBeenCalled();
@@ -873,6 +889,33 @@ describe('HoverTranslationManager', () => {
       expect(manager.currentMessageId).toBeNull();
       expect(contentScriptIntegration.cancelTranslationRequest).toHaveBeenCalledTimes(1);
       expect(contentScriptIntegration.cancelTranslationRequest).toHaveBeenCalledWith('active-request', expect.any(String));
+    });
+
+    it('preserves extension UI priority when an editable is inside it', async () => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'hover' : def);
+      const uiHost = document.createElement('div');
+      const input = document.createElement('input');
+      uiHost.appendChild(input);
+      mockIsUIElement.mockImplementation((target) => {
+        if (target?.nodeType !== Node.ELEMENT_NODE) throw new TypeError('Expected an Element');
+        return target === uiHost;
+      });
+      isEditable.mockImplementation((target) => target === input);
+      manager.currentText = 'existing source';
+      manager.currentElement = input;
+      const emitSpy = vi.spyOn(pageEventBus, 'emit');
+
+      manager.handleMouseMove({
+        clientX: 100,
+        clientY: 100,
+        target: uiHost,
+        composedPath: () => [input, uiHost, document, window]
+      });
+
+      expect(manager.currentText).toBe('existing source');
+      expect(manager.currentElement).toBe(input);
+      expect(emitSpy).not.toHaveBeenCalledWith('MOUSE_HOVER_HIDE_TOOLTIP', expect.anything());
     });
 
     it('cleans manager state on timer-mode source leave without hiding the tooltip', async () => {
@@ -1096,7 +1139,7 @@ describe('HoverTranslationManager', () => {
       expect(HoverTextDetector.detect).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(100);
       expect(HoverTextDetector.detect).toHaveBeenCalledTimes(1);
-      expect(HoverTextDetector.detect).toHaveBeenCalledWith(130, 130, 'sentence');
+      expect(HoverTextDetector.detect).toHaveBeenCalledWith(130, 130, 'sentence', null);
 
       manager.cleanup();
       manager = new HoverTranslationManager();
