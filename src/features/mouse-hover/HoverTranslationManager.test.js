@@ -265,6 +265,57 @@ describe('HoverTranslationManager', () => {
     expect(secondRoot.querySelector('style')).toBeNull();
   });
 
+  it('tracks fallback proxy owners, refreshes only on ownership changes, and uses the source for normal detections', async () => {
+    const parent = document.createElement('div');
+    const source = document.createElement('p');
+    const normalTarget = document.createElement('span');
+    const firstOwner = document.createElement('a');
+    const replacementOwner = document.createElement('a');
+    parent.append(source, firstOwner, normalTarget);
+    document.body.append(parent);
+    const removeListener = vi.spyOn(manager, 'removeEventListener');
+    const addListener = vi.spyOn(manager, 'addEventListener');
+    const event = (target) => ({ clientX: 10, clientY: 10, target });
+    const staleEvent = event(firstOwner);
+    HoverTextDetector.detect
+      .mockReturnValueOnce({ text: 'same text', element: source, rect: {} })
+      .mockReturnValueOnce({ text: 'same text', element: source, rect: {}, proxyOwner: firstOwner })
+      .mockReturnValueOnce({ text: 'same text', element: source, rect: {}, proxyOwner: firstOwner })
+      .mockReturnValueOnce({ text: 'same text', element: source, rect: {}, proxyOwner: replacementOwner })
+      .mockReturnValueOnce({ text: 'same text', element: source, rect: {} });
+
+    await manager._processHover(event(normalTarget));
+    expect(manager.sourceLeaveTarget).toBe(source);
+
+    await manager._processHover(staleEvent);
+    const firstFallbackHandler = manager.sourceLeaveHandler;
+    expect(manager.sourceLeaveTarget).toBe(firstOwner);
+    const addCount = addListener.mock.calls.length;
+
+    await manager._processHover(staleEvent);
+    expect(manager.sourceLeaveHandler).toBe(firstFallbackHandler);
+    expect(addListener).toHaveBeenCalledTimes(addCount);
+
+    // Replacing the DOM owner at a stationary pointer must not retain its old listener.
+    parent.replaceChild(replacementOwner, firstOwner);
+    expect(firstOwner.isConnected).toBe(false);
+    expect(replacementOwner.parentElement).toBe(parent);
+    await manager._processHover(staleEvent);
+    expect(manager.sourceLeaveTarget).toBe(replacementOwner);
+    expect(manager.sourceLeaveHandler).not.toBe(firstFallbackHandler);
+    expect(removeListener).toHaveBeenCalledWith(firstOwner, 'mouseleave', firstFallbackHandler, { once: true });
+
+    const replacementHandler = manager.sourceLeaveHandler;
+    await manager._processHover(staleEvent);
+    expect(manager.sourceLeaveTarget).toBe(source);
+    expect(manager.sourceLeaveHandler).not.toBe(replacementHandler);
+    expect(removeListener).toHaveBeenCalledWith(replacementOwner, 'mouseleave', expect.any(Function), { once: true });
+
+    const normalHandler = manager.sourceLeaveHandler;
+    manager._handleMouseOut();
+    expect(removeListener).toHaveBeenCalledWith(source, 'mouseleave', normalHandler, { once: true });
+  });
+
   it('does not inherit a cached toolbar SVG classification for an identical page SVG', async () => {
     await manager.activate();
     settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'hover' : def);
@@ -1035,6 +1086,53 @@ describe('HoverTranslationManager', () => {
 
       expect(manager.currentMessageId).toBeNull();
       expect(contentScriptIntegration.cancelTranslationRequest).toHaveBeenCalledWith('request-timer', expect.any(String));
+      expect(emitSpy).not.toHaveBeenCalledWith('MOUSE_HOVER_HIDE_TOOLTIP', expect.anything());
+    });
+
+    it('cancels an in-flight primary-trigger translation when a fallback event target leaves in timer mode', async () => {
+      await manager.activate();
+      settingsManager.get.mockImplementation((key, def) => {
+        if (key === 'MOUSE_HOVER_TRIGGER') return 'primary';
+        if (key === 'MOUSE_HOVER_AUTO_CLOSE') return 'timer';
+        return def;
+      });
+      const parent = document.createElement('div');
+      const source = document.createElement('div');
+      const target = document.createElement('span');
+      parent.append(source, target);
+      HoverTextDetector.detect.mockReturnValue({
+        text: 'fallback source',
+        element: source,
+        proxyOwner: target,
+        rect: { top: 0, left: 0, right: 20, bottom: 20 }
+      });
+      let resolveRequest;
+      contentScriptIntegration.sendTranslationRequest.mockReturnValue(new Promise((resolve) => {
+        resolveRequest = resolve;
+      }));
+      const emitSpy = vi.spyOn(pageEventBus, 'emit');
+      manager.lastMouseEvent = { clientX: 10, clientY: 10, target };
+      mockCurrentHit(target);
+      manager.handleKeyDown(keyEvent('Control', { ctrlKey: true }));
+      manager.handleKeyUp(keyEvent('Control'));
+      await vi.advanceTimersByTimeAsync(50);
+      const requestId = manager.currentMessageId;
+
+      expect(requestId).toBeTruthy();
+      expect(manager.sourceLeaveElement).toBe(source);
+      expect(manager.sourceLeaveTarget).toBe(target);
+
+      target.dispatchEvent(new MouseEvent('mouseleave'));
+
+      expect(manager.currentMessageId).toBeNull();
+      expect(contentScriptIntegration.cancelTranslationRequest).toHaveBeenCalledWith(requestId, expect.any(String));
+
+      resolveRequest({ translatedText: 'stale translation' });
+      await Promise.resolve();
+
+      expect(emitSpy).not.toHaveBeenCalledWith('MOUSE_HOVER_TRANSLATION_READY', expect.objectContaining({
+        translatedText: 'stale translation'
+      }));
       expect(emitSpy).not.toHaveBeenCalledWith('MOUSE_HOVER_HIDE_TOOLTIP', expect.anything());
     });
 

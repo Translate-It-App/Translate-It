@@ -12,8 +12,8 @@ vi.mock('@/shared/logging/logger.js', () => ({
 }));
 
 const originalDescriptors = [
-  [document, ['elementFromPoint', 'caretRangeFromPoint', 'caretPositionFromPoint']],
-  [Range.prototype, ['getBoundingClientRect']]
+  [document, ['elementFromPoint', 'elementsFromPoint', 'caretRangeFromPoint', 'caretPositionFromPoint']],
+  [Range.prototype, ['getBoundingClientRect', 'getClientRects']]
 ].flatMap(([object, names]) => names.map((name) => [object, name, Object.getOwnPropertyDescriptor(object, name)]));
 
 describe('HoverTextDetector', () => {
@@ -34,6 +34,9 @@ describe('HoverTextDetector', () => {
         width: 100,
         height: 10
       }));
+    }
+    if (!Range.prototype.getClientRects) {
+      Range.prototype.getClientRects = vi.fn(() => []);
     }
   });
 
@@ -67,6 +70,193 @@ describe('HoverTextDetector', () => {
     
     const result = HoverTextDetector.detect(10, 10);
     expect(result).toBeNull();
+  });
+
+  describe('restricted transparent overlay fallback', () => {
+    const style = (overrides = {}) => ({
+      opacity: '1', visibility: 'visible', contentVisibility: 'visible',
+      mixBlendMode: 'normal', clip: 'auto', willChange: 'auto', contain: 'none',
+      filter: 'none', backdropFilter: 'none', clipPath: 'none', maskImage: 'none',
+      perspective: 'none', transform: 'none', translate: 'none', rotate: 'none', scale: 'none',
+      backgroundColor: 'rgba(0, 0, 0, 0)', outlineStyle: 'none', appearance: 'none',
+      backgroundImage: 'none', borderImageSource: 'none', boxShadow: 'none', textShadow: 'none',
+      borderTopWidth: '0px', borderRightWidth: '0px', borderBottomWidth: '0px', borderLeftWidth: '0px',
+      overflowX: 'visible', overflowY: 'visible', position: 'static', zIndex: 'auto',
+      content: 'none', display: 'block', pointerEvents: 'auto',
+      top: '0px', right: '0px', bottom: '0px', left: '0px',
+      marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px',
+      ...overrides
+    });
+
+    function prepareFallback({ candidateText = 'Alpha bravo.', wrapperCount = 0 } = {}) {
+      const parent = document.createElement('li');
+      const owner = document.createElement('a');
+      owner.href = '#';
+      const candidate = document.createElement('div');
+      const text = document.createTextNode(candidateText);
+      candidate.appendChild(text);
+      parent.append(owner, candidate);
+      let outer = parent;
+      for (let index = 0; index < wrapperCount; index++) {
+        const wrapper = document.createElement('div');
+        wrapper.append(outer);
+        outer = wrapper;
+      }
+      document.body.append(outer);
+      const pointRect = { top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 };
+      vi.spyOn(owner, 'getClientRects').mockReturnValue([]);
+      vi.spyOn(candidate, 'getBoundingClientRect').mockReturnValue(pointRect);
+      vi.spyOn(parent, 'getBoundingClientRect').mockReturnValue(pointRect);
+      document.elementsFromPoint = vi.fn(() => [owner, candidate]);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: owner, startOffset: 0 });
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 6
+          ? [pointRect]
+          : [];
+      });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(pointRect);
+      return { parent, owner, candidate, text, pointRect };
+    }
+
+    function mockProxyStyles({ after = 'inert', before = 'active' } = {}) {
+      const pseudoStyles = {
+        '::before': before === 'active'
+          ? style({ content: '""', position: 'absolute', pointerEvents: 'auto', zIndex: '1' })
+          : style({ content: 'none' }),
+        '::after': after === 'inert'
+          ? style({ content: '""', position: 'absolute', pointerEvents: 'none', zIndex: '-1' })
+          : style({ content: after })
+      };
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) =>
+        pseudoElement ? (element.localName === 'a' ? pseudoStyles[pseudoElement] : style({ content: 'none' })) :
+          style(element.localName === 'li' ? { position: 'relative' } : {}));
+    }
+
+    it.each(['word', 'sentence', 'container'])('recovers %s from the exact hit-tested grapheme', (scope) => {
+      const { owner, candidate, text } = prepareFallback();
+      mockProxyStyles();
+
+      const result = HoverTextDetector.detect(10, 10, scope, {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      });
+
+      expect(result?.sourceNode).toBe(text);
+      expect(result?.text).toBe(scope === 'word' ? 'bravo' :
+        scope === 'sentence' ? 'Alpha bravo' : 'Alpha bravo.');
+      expect(candidate).toBe(result?.element);
+      expect(result?.proxyOwner).toBe(owner);
+    });
+
+    it('does not enumerate the hit stack on a successful normal caret', () => {
+      const { owner } = prepareFallback();
+      const text = document.createTextNode('Normal success');
+      owner.appendChild(text);
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: text, startOffset: 2 });
+
+      const result = HoverTextDetector.detect(10, 10, 'word', {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      });
+
+      expect(result?.text).toBe('Normal');
+      expect(result).not.toHaveProperty('proxyOwner');
+      expect(document.elementsFromPoint).not.toHaveBeenCalled();
+    });
+
+    it('only retries a text caret in the original hit branch after geometry misses', () => {
+      const { owner, pointRect } = prepareFallback();
+      const titleText = document.createTextNode('link title');
+      owner.appendChild(titleText);
+      mockProxyStyles();
+      document.caretRangeFromPoint.mockReturnValue({ startContainer: titleText, startOffset: 2 });
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function() {
+        return this.startContainer === titleText
+          ? { top: 100, left: 100, right: 110, bottom: 110, width: 10, height: 10 }
+          : pointRect;
+      });
+      expect(HoverTextDetector.detect(10, 10, 'word', {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      })?.text).toBe('bravo');
+    });
+
+    it('checks the root after 20 non-root ancestors, but does not scan a 21st non-root ancestor', () => {
+      const hit = (owner) => ({ element: owner, elements: [owner], roots: [], shadowHit: false });
+      const atLimit = prepareFallback({ wrapperCount: 18 });
+      mockProxyStyles();
+      expect(HoverTextDetector.detect(10, 10, 'word', hit(atLimit.owner))?.text).toBe('bravo');
+
+      const beyondLimit = prepareFallback({ wrapperCount: 19 });
+      expect(HoverTextDetector.detect(10, 10, 'word', hit(beyondLimit.owner))).toBeNull();
+    });
+
+    it('rejects a painted proxy and a hit-testable opaque blocker', () => {
+      const fixture = prepareFallback();
+      mockProxyStyles();
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) => {
+        if (pseudoElement === '::before') return style({
+          content: '""', position: 'absolute', pointerEvents: 'auto', zIndex: '1',
+          backgroundColor: 'rgb(255, 255, 255)'
+        });
+        if (pseudoElement === '::after') return style({ content: 'none' });
+        return style(element === fixture.parent ? { position: 'relative' } : {});
+      });
+      const hit = { element: fixture.owner, elements: [fixture.owner], roots: [], shadowHit: false };
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) => {
+        if (pseudoElement === '::before') return style({
+          content: '""', display: 'list-item', position: 'absolute',
+          pointerEvents: 'auto', zIndex: '1'
+        });
+        if (pseudoElement === '::after') return style({ content: 'none' });
+        return style(element === fixture.parent ? { position: 'relative' } : {});
+      });
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+
+      mockProxyStyles();
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)?.text).toBe('bravo');
+
+      document.elementsFromPoint.mockReturnValue([fixture.owner, document.createElement('div'), fixture.candidate]);
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+    });
+
+    it('rejects ambiguous graphemes and does not recover through an open shadow hit', () => {
+      const { owner, pointRect } = prepareFallback();
+      mockProxyStyles();
+      vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([pointRect]);
+      const hit = { element: owner, elements: [owner], roots: [], shadowHit: false };
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+      expect(HoverTextDetector.detect(10, 10, 'word', { ...hit, shadowHit: true })).toBeNull();
+    });
+
+    it('does not select whitespace or gaps and rejects grapheme ranges with excessive fragments', () => {
+      const { owner, text } = prepareFallback({ candidateText: 'Alpha   bravo' });
+      mockProxyStyles();
+      vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([]);
+      const hit = { element: owner, elements: [owner], roots: [], shadowHit: false };
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+
+      vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function() {
+        return this.startContainer === text && this.startOffset === 8
+          ? Array(5).fill({ top: 5, left: 5, right: 15, bottom: 15, width: 10, height: 10 })
+          : [];
+      });
+      expect(HoverTextDetector.detect(10, 10, 'word', hit)).toBeNull();
+    });
+
+    it('documents the accepted pointer-inactive occlusion limitation', () => {
+      const { owner, text } = prepareFallback();
+      mockProxyStyles();
+      const opaqueLayer = document.createElement('div');
+      opaqueLayer.style.cssText = 'position:fixed;inset:0;background:#f00;pointer-events:none';
+      document.body.append(opaqueLayer);
+      // The opaque pointer-inactive layer is in the DOM but intentionally omitted from this hit stack.
+      document.elementsFromPoint.mockReturnValue([owner, text.parentElement]);
+
+      expect(HoverTextDetector.detect(10, 10, 'word', {
+        element: owner, elements: [owner], roots: [], shadowHit: false
+      })?.text).toBe('bravo');
+      expect(opaqueLayer.isConnected).toBe(true);
+    });
   });
 
   it('should detect a word correctly', () => {
