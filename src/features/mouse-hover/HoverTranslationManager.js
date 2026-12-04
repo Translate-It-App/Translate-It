@@ -62,6 +62,7 @@ export class HoverTranslationManager extends ResourceTracker {
     this.tooltipHeldHoverId = null;
     this.sourceInside = false;
     this.sourceLeaveElement = null;
+    this.sourceLeaveTarget = null;
     this.sourceLeaveHandler = null;
     this.modifierTriggerController = new ModifierTriggerController();
 
@@ -526,7 +527,11 @@ export class HoverTranslationManager extends ResourceTracker {
     this.sourceInside = false;
     if (this.sourceLeaveElement && this.sourceLeaveHandler) {
       this.removeEventListener(this.sourceLeaveElement, 'mouseleave', this.sourceLeaveHandler, { once: true });
+      if (this.sourceLeaveTarget !== this.sourceLeaveElement) {
+        this.removeEventListener(this.sourceLeaveTarget, 'mouseleave', this.sourceLeaveHandler, { once: true });
+      }
       this.sourceLeaveElement = null;
+      this.sourceLeaveTarget = null;
       this.sourceLeaveHandler = null;
     }
   }
@@ -644,14 +649,17 @@ export class HoverTranslationManager extends ResourceTracker {
     const sourceChanged = detection.element !== this.currentElement;
     this.currentElement = detection.element;
     this._cancelExitGrace();
+    const sourceLeaveTarget = detection.proxyOwner || detection.element;
 
     if (detection.text === this.currentText) {
+      if (sourceChanged || sourceLeaveTarget !== this.sourceLeaveTarget) {
+        this._replaceSourceLeaveListener(detection.element, sourceLeaveTarget);
+      }
       if (sourceChanged) {
         this._removeBorder();
         if (scope === 'container' && settingsManager.get('MOUSE_HOVER_SHOW_CONTAINER_BORDER', true)) {
           this._applyBorder(detection.element);
         }
-        this._replaceSourceLeaveListener(detection.element);
       }
       // Refresh rectangle cache based on scope
       this.currentRect = scope === 'container' 
@@ -680,7 +688,7 @@ export class HoverTranslationManager extends ResourceTracker {
     // Add visual feedback (border) if scope is container
     if (scope === 'container' && settingsManager.get('MOUSE_HOVER_SHOW_CONTAINER_BORDER', true)) this._applyBorder(element);
 
-    this._replaceSourceLeaveListener(element);
+    this._replaceSourceLeaveListener(element, sourceLeaveTarget);
 
     // Cancel any previous active request
     if (this.currentMessageId) {
@@ -810,7 +818,7 @@ export class HoverTranslationManager extends ResourceTracker {
     }
   }
 
-  _replaceSourceLeaveListener(element) {
+  _replaceSourceLeaveListener(element, target = element) {
     const leaveHandler = (leaveEvent) => {
       const relatedTarget = leaveEvent.relatedTarget;
 
@@ -828,10 +836,15 @@ export class HoverTranslationManager extends ResourceTracker {
     // Track listener on specific element; ResourceTracker handles removal of the old one if re-added
     if (this.sourceLeaveElement && this.sourceLeaveHandler) {
       this.removeEventListener(this.sourceLeaveElement, 'mouseleave', this.sourceLeaveHandler, { once: true });
+      if (this.sourceLeaveTarget !== this.sourceLeaveElement) {
+        this.removeEventListener(this.sourceLeaveTarget, 'mouseleave', this.sourceLeaveHandler, { once: true });
+      }
     }
     this.sourceLeaveElement = element;
+    this.sourceLeaveTarget = target;
     this.sourceLeaveHandler = leaveHandler;
     this.addEventListener(element, 'mouseleave', leaveHandler, { once: true });
+    if (target !== element) this.addEventListener(target, 'mouseleave', leaveHandler, { once: true });
   }
 
   _applyBorder(element) {
