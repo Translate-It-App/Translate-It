@@ -21,9 +21,9 @@ The toolbar has five logical groups. Each conceptual control belongs to one work
 |---|---|---|
 | Identity and context | Document entry and context | Brand / Title, Open PDF, PDF Information |
 | Navigation | Navigate and read | Outline, Previous Page, Page Number / Total Pages, Next Page |
-| View | Choose document presentation | View Mode, Side-by-Side, Zoom Out, Zoom Level, Zoom In, Fit |
-| Primary operation | Translate and recognize | Provider Selector, Translate / Stop, OCR primary action, OCR action choice, OCR language choice |
-| Secondary actions | Output and manage; Configure and develop | More Menu, export actions, Language Settings, Manage OCR Languages, Settings, Clear Cache, region execution mode, Region Comparison actions |
+| View | Choose document presentation | Experimental translated View Mode and Side-by-Side when enabled; Zoom Out, Zoom Level, Zoom In, Fit |
+| Primary operation | Translate and recognize | Experimental Provider Selector and Translate / Stop when enabled; OCR primary action, OCR action choice, OCR language choice |
+| Secondary actions | Output and manage; Configure and develop | More Menu, Page Translation (Experimental) toggle, conditional page-translation export actions, Language Settings, Manage OCR Languages, Settings, Clear Cache, region execution mode, Region Comparison actions |
 
 ### Control Inventory
 
@@ -38,6 +38,7 @@ The toolbar has five logical groups. Each conceptual control belongs to one work
 | Previous / Next Page and Page Number / Total | Navigation cluster | Sequential and direct document position control. |
 | Zoom Out / Level / In and Fit | View controls | Reading scale and fit behavior. |
 | Provider Selector and Translate / Stop | Primary action split control | Provider selection and translation initiation/cancellation. |
+| Page Translation (Experimental) | More menu | Persistent opt-in; available before document load. Off by default. |
 | OCR controls | OCR split control and menu | Contextual page/region recognition and language choice. |
 | More Menu | Secondary action trigger | Stable access surface for output, configuration, maintenance, and advanced actions. |
 | Export actions | More export submenu | TXT, Markdown, and HTML output. |
@@ -111,7 +112,9 @@ PdfApp :show-translation-option
 PdfToolbar presentation control bindings
 ```
 
-`hasTranslationContent` is true when a translation state is translated or page data contains blocks. PdfToolbar uses it only for translation-presentation control availability: desktop/compact View Mode, Side-by-Side, and the related separator. When unavailable, these controls retain their current visibility-hidden presentation and accessibility state defined by PdfToolbar.
+`hasTranslationContent` is true when a translation state is translated or page data contains blocks. `PDF_PAGE_TRANSLATION_ENABLED` is a persisted settings preference, defaulting to false for both new and existing users. The More menu toggle is always available, independent of document state. When enabled, PdfToolbar exposes the Provider Selector / Translate / Stop action and makes translated View Mode, Side-by-Side, and page-translation exports available when their existing content/context conditions are met. When disabled, those controls are hidden and removed from keyboard access; OCR and Language Settings remain independent.
+
+PdfApp loads persisted settings before URL Viewer State restoration. If page translation is disabled, a matching pending Viewer State still validates document identity and restores page position in the established layout-commit order, but applies Original instead of its translated content view. The Viewer State schema and URL transport are unchanged. Disabling cancels through the existing translation path, returns content presentation to Original, and invalidates pending reveal completions without clearing cached translation data or resetting navigation/zoom.
 
 ### Conditional Controls
 
@@ -120,6 +123,7 @@ PdfToolbar presentation control bindings
 - OCR renders when `ocrViewModel` is present.
 - Region execution mode renders when more than one execution mode is available.
 - Export and developer actions render only when their capability and debug conditions apply.
+- Page-translation actions, translated presentation controls, and translation exports require the experimental setting; OCR Page is conditional on Page Translation being enabled, while OCR Region and OCR language controls remain available.
 
 ## 5. Priority Model
 
@@ -192,6 +196,7 @@ Side-by-Side has no hide stage. It remains available across Desktop, Stages 1-4,
 - Provider dropdown remains a separate button and is disabled while translation is active.
 - Side-by-Side exposes pressed state with `aria-pressed` and a stable label.
 - More Menu and OCR menus preserve keyboard interaction and discoverable item names.
+- Page Translation (Experimental) is a native `menuitemcheckbox` with a localized name, `aria-checked` state, and visible checkmark, available with or without a loaded document.
 
 ## 9. Extension Points
 
@@ -213,6 +218,7 @@ Current extension mapping:
 | Rotate, Compare | View |
 | Print, additional exports | Secondary actions |
 | Additional OCR actions | Primary operation |
+| Page Translation (Experimental) opt-in | Secondary actions |
 
 ## 10. References
 

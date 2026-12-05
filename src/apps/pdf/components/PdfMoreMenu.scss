@@ -49,6 +49,13 @@
   text-align: left;
 }
 
+.pdf-toolbar__menu-item-check {
+  grid-column: 1;
+  grid-row: 1;
+  width: 16px;
+  text-align: center;
+}
+
 .pdf-toolbar__menu-section {
   display: grid;
   gap: 4px;

@@ -25,6 +25,7 @@ describe('getPersistedDefaultSettings', () => {
     expect(defaults.TRANSLATION_API).toBe('edge');
     expect(defaults.MODE_PROVIDERS[TranslationMode.Dictionary_Translation]).toBe('googlev2');
     expect(defaults.THEME).toBe(CONFIG.THEME);
+    expect(defaults.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
     expect(CONFIG.HIDDEN_PROVIDERS).toEqual([
       ProviderRegistryIds.BING,
       ProviderRegistryIds.GOOGLE,

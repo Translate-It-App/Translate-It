@@ -647,6 +647,55 @@ describe('usePdfViewerController error lifecycle', () => {
     expect(controller.isTranslating.value).toBe(false)
   })
 
+  it('invalidates translation preparation when cancelled before coordinator startup', async () => {
+    const block = createBlock()
+    const provider = createDeferred()
+    const { controller } = await loadControllerWithCacheEntry(null, block)
+    getEffectiveProviderAsyncMock.mockReturnValueOnce(provider.promise)
+
+    const request = controller.translateVisiblePages()
+    expect(controller.isTranslating.value).toBe(true)
+    await controller.cancelTranslation()
+    provider.resolve('googlev2')
+    await expect(request).resolves.toBe(false)
+
+    expect(getProviderOptimizationLevelAsyncMock).not.toHaveBeenCalled()
+    expect(translateVisibleBlocksMock).not.toHaveBeenCalled()
+    expect(controller.isTranslating.value).toBe(false)
+  })
+
+  it('prevents cancelled preparation from clearing a newer translation request', async () => {
+    const block = createBlock()
+    const staleProvider = createDeferred()
+    const currentTranslation = createDeferred()
+    const { controller } = await loadControllerWithCacheEntry(null, block)
+    getEffectiveProviderAsyncMock
+      .mockReturnValueOnce(staleProvider.promise)
+      .mockResolvedValueOnce('googlev2')
+    translateVisibleBlocksMock.mockReturnValueOnce(currentTranslation.promise)
+    session.getVisibleLogicalBlocks.mockResolvedValue([block])
+    session.getPageLayout.mockReturnValue(null)
+
+    const staleRequest = controller.translateVisiblePages()
+    await controller.cancelTranslation()
+    const currentRequest = controller.translateVisiblePages()
+    await vi.waitFor(() => expect(translateVisibleBlocksMock).toHaveBeenCalledOnce())
+
+    staleProvider.resolve('googlev2')
+    await expect(staleRequest).resolves.toBe(false)
+    expect(controller.isTranslating.value).toBe(true)
+
+    currentTranslation.resolve({
+      status: 'translated',
+      translatedCount: 1,
+      failedCount: 0,
+      totalCount: 1
+    })
+    await expect(currentRequest).resolves.toBe(true)
+    expect(controller.translationSummary.value.status).toBe('translated')
+    expect(controller.isTranslating.value).toBe(false)
+  })
+
   it('keeps translation failure on translationSummary after clearing stale error', async () => {
     const block = createBlock()
     const { controller } = await loadControllerWithCacheEntry(null, block)

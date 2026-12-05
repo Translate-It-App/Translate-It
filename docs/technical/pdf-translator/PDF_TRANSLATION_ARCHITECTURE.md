@@ -634,6 +634,8 @@ A page-change observer in `usePdfNavigation` triggers `updateActiveOutline()` on
 
 `PdfApp` writes the current snapshot through `PdfViewerStateUrlAdapter`, stores a parsed snapshot in `PendingViewerState`, and restores it only after the matching document loads. Restoration applies `contentView`, waits for the initial layout commit, then navigates through the existing navigation owner to `currentPage`. A non-matching or absent snapshot is cleared and the current state is written instead.
 
+The persisted `PDF_PAGE_TRANSLATION_ENABLED` preference is initialized before PdfApp attempts source restoration. When it is disabled, a matching snapshot still follows identity validation, layout-commit ordering, current-page restoration, and pending-state consumption, but translated `contentView` values are applied as Original. The preference is not part of Viewer State or its URL transport.
+
 ### Scroll Container Ownership
 
 The layout owns the scroll container. The viewer and translated pane receive it as an explicit dependency — they never discover it via DOM traversal.
@@ -1385,6 +1387,8 @@ A page is classified as a **scanned candidate** when:
 ### Page OCR Presentation and Cancellation
 
 `usePdfOcr` owns page OCR recommendation state, processor invocation, cache persistence, and cooperative processor cancellation. It reports lifecycle callbacks to `PdfApp`; it does not retain presentation progress state.
+
+Page OCR is exposed as part of the experimental Page Translation feature. When that feature is disabled, `PdfApp` presents Region as the effective OCR action without changing the saved OCR preference, hides the Page OCR menu action and recommendation highlight, blocks Page OCR requests at the application boundary, and cancels an active Page OCR run. A run invalidated by disabling the feature cannot reopen translated presentation after a rapid re-enable. Committed OCR results and cached data are retained, and Region OCR remains independent.
 
 ```text
 requestOcr()

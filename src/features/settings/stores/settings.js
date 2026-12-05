@@ -90,6 +90,14 @@ export const useSettingsStore = defineStore('settings', () => {
   let windowShowOriginalEditVersion = 0
   let windowShowOriginalWriteQueue = Promise.resolve()
   let windowShowOriginalPendingWrites = 0
+  // PDF preference writes have their own key-specific queue; broad settings
+  // snapshots never own this preference.
+  let pdfPageTranslationEditVersion = 0
+  let pdfPageTranslationDurableValue = settings.value.PDF_PAGE_TRANSLATION_ENABLED
+  let pdfPageTranslationDurableVersion = 0
+  let pdfPageTranslationWriteQueue = Promise.resolve()
+  let pdfPageTranslationPendingWrites = 0
+  let pdfPageTranslationSyncQueue = Promise.resolve()
   // Serializes durable-storage confirmation of WINDOW_SHOW_ORIGINAL
   // notifications so out-of-order events cannot apply in reverse.
   let windowShowOriginalSyncQueue = Promise.resolve()
@@ -329,6 +337,8 @@ export const useSettingsStore = defineStore('settings', () => {
     __loadInFlight = (async () => {
       try {
         const windowShowOriginalVersionAtLoadStart = windowShowOriginalEditVersion
+        const pdfPageTranslationVersionAtLoadStart = pdfPageTranslationEditVersion
+        const pdfPageTranslationDurableVersionAtLoadStart = pdfPageTranslationDurableVersion
         const stored = await storageManager.get([...Object.keys(getPersistedDefaultSettings()), 'translationHistory'], false);
         const current = settings.value;
 
@@ -340,7 +350,8 @@ export const useSettingsStore = defineStore('settings', () => {
         // Merge settings from storage (after potential migrations)
         Object.keys(current).forEach(key => {
           if (Object.prototype.hasOwnProperty.call(stored, key) && stored[key] !== undefined
-            && (key !== 'WINDOW_SHOW_ORIGINAL' || windowShowOriginalVersionAtLoadStart === windowShowOriginalEditVersion)) {
+            && (key !== 'WINDOW_SHOW_ORIGINAL' || windowShowOriginalVersionAtLoadStart === windowShowOriginalEditVersion)
+            && (key !== 'PDF_PAGE_TRANSLATION_ENABLED' || pdfPageTranslationVersionAtLoadStart === pdfPageTranslationEditVersion)) {
             if (key === 'EXCLUDED_SITES') {
               if (Array.isArray(stored[key])) current[key] = stored[key];
               else if (typeof stored[key] === 'object' && stored[key] !== null) current[key] = Object.values(stored[key]).filter(s => typeof s === 'string');
@@ -352,6 +363,11 @@ export const useSettingsStore = defineStore('settings', () => {
             }
           }
         });
+        if (pdfPageTranslationDurableVersionAtLoadStart === pdfPageTranslationDurableVersion
+          && typeof stored.PDF_PAGE_TRANSLATION_ENABLED === 'boolean') {
+          pdfPageTranslationDurableValue = stored.PDF_PAGE_TRANSLATION_ENABLED
+          pdfPageTranslationDurableVersion += 1
+        }
 
         logger.debug('Settings merged from storage');
 
@@ -415,8 +431,12 @@ export const useSettingsStore = defineStore('settings', () => {
       //   queue (narrow toggles and explicit updates), external changes are
       //   validated against durable storage, and importSettings restores the
       //   key explicitly after Save.
+      // - PDF_PAGE_TRANSLATION_ENABLED has the same key-specific protection:
+      //   writes, notification reconciliation, and reset/import restoration
+      //   are owned by its dedicated queue below.
       delete snapshot.COLLAPSED_PROVIDER_CATEGORIES
       delete snapshot.WINDOW_SHOW_ORIGINAL
+      delete snapshot.PDF_PAGE_TRANSLATION_ENABLED
       await storageManager.set(snapshot);
       for (const [key, version] of savedSettingVersions) {
         if (dirtySettingVersions.get(key) === version) dirtySettingVersions.delete(key)
@@ -509,6 +529,32 @@ export const useSettingsStore = defineStore('settings', () => {
     queueWindowShowOriginalWrite(() => storageManager.set({ WINDOW_SHOW_ORIGINAL: value }))
   )
 
+  const queuePdfPageTranslationWrite = (value, writeFactory) => {
+    pdfPageTranslationPendingWrites += 1
+    const write = pdfPageTranslationWriteQueue.catch(() => {}).then(async () => {
+      const result = await writeFactory()
+      if (result !== false) {
+        pdfPageTranslationDurableValue = value
+        pdfPageTranslationDurableVersion += 1
+      }
+    })
+    pdfPageTranslationWriteQueue = write
+    void write.then(
+      () => {
+        pdfPageTranslationPendingWrites -= 1
+        runPdfPageTranslationReconciliation()
+      },
+      () => {
+        pdfPageTranslationPendingWrites -= 1
+        requestPdfPageTranslationReconciliation()
+      }
+    )
+    return write
+  }
+  const enqueuePdfPageTranslationWrite = (value) => (
+    queuePdfPageTranslationWrite(value, () => storageManager.set({ PDF_PAGE_TRANSLATION_ENABLED: value }))
+  )
+
   // Action to update a single setting and immediately persist it to storage
   const updateSettingAndPersist = async (key, value) => {
     try {
@@ -517,6 +563,7 @@ export const useSettingsStore = defineStore('settings', () => {
       }
       settings.value[key] = value // Update local state
       if (key === 'WINDOW_SHOW_ORIGINAL') windowShowOriginalEditVersion += 1
+      if (key === 'PDF_PAGE_TRANSLATION_ENABLED') pdfPageTranslationEditVersion += 1
       
       const updates = { [key]: value };
 
@@ -558,6 +605,8 @@ export const useSettingsStore = defineStore('settings', () => {
       if (Object.keys(filtered).length === 0) return true
       if (key === 'WINDOW_SHOW_ORIGINAL') {
         await enqueueWindowShowOriginalWrite(filtered.WINDOW_SHOW_ORIGINAL)
+      } else if (key === 'PDF_PAGE_TRANSLATION_ENABLED') {
+        await enqueuePdfPageTranslationWrite(filtered.PDF_PAGE_TRANSLATION_ENABLED)
       } else {
         await storageManager.set(filtered)
       }
@@ -571,7 +620,7 @@ export const useSettingsStore = defineStore('settings', () => {
       throw error
     }
   }
-  
+
   const updateMultipleSettings = async (updates) => {
     try {
       if (Object.prototype.hasOwnProperty.call(updates || {}, 'COLLAPSED_PROVIDER_CATEGORIES')) {
@@ -595,13 +644,21 @@ export const useSettingsStore = defineStore('settings', () => {
         windowShowOriginalWrite = enqueueWindowShowOriginalWrite(filtered.WINDOW_SHOW_ORIGINAL)
         delete filtered.WINDOW_SHOW_ORIGINAL
       }
+      let pdfPageTranslationWrite = null
+      if (Object.prototype.hasOwnProperty.call(filtered, 'PDF_PAGE_TRANSLATION_ENABLED')) {
+        pdfPageTranslationEditVersion += 1
+        pdfPageTranslationWrite = enqueuePdfPageTranslationWrite(filtered.PDF_PAGE_TRANSLATION_ENABLED)
+        delete filtered.PDF_PAGE_TRANSLATION_ENABLED
+      }
       if (Object.keys(filtered).length === 0) {
         if (windowShowOriginalWrite) await windowShowOriginalWrite
+        if (pdfPageTranslationWrite) await pdfPageTranslationWrite
         return true
       }
       await storageManager.set(filtered)
       // Keep "persisted before resolve" semantics for the window-owned key too.
       if (windowShowOriginalWrite) await windowShowOriginalWrite
+      if (pdfPageTranslationWrite) await pdfPageTranslationWrite
 
       return true
     } catch (error) {
@@ -639,6 +696,16 @@ export const useSettingsStore = defineStore('settings', () => {
         if (await windowShowOriginalResetGate === windowShowOriginalResetCancelledMarker) return false // Cancelled reservation: the preference is left untouched.
         return storageManager.set({ WINDOW_SHOW_ORIGINAL: defaults.WINDOW_SHOW_ORIGINAL })
       })
+      const pdfPageTranslationEditAtReset = pdfPageTranslationEditVersion
+      const pdfPageTranslationResetCancelledMarker = Symbol('pdf-page-translation-reset-cancelled')
+      let proceedPdfPageTranslationReset
+      const pdfPageTranslationResetGate = new Promise(resolve => {
+        proceedPdfPageTranslationReset = resolve
+      })
+      const pdfPageTranslationResetWrite = queuePdfPageTranslationWrite(defaults.PDF_PAGE_TRANSLATION_ENABLED, async () => {
+        if (await pdfPageTranslationResetGate === pdfPageTranslationResetCancelledMarker) return false
+        return storageManager.set({ PDF_PAGE_TRANSLATION_ENABLED: defaults.PDF_PAGE_TRANSLATION_ENABLED })
+      })
       invalidateDeepLLanguageCapabilities()
       let storedSettings
       try {
@@ -647,7 +714,8 @@ export const useSettingsStore = defineStore('settings', () => {
         // bypass its serialized write queue, so its removal is deferred to
         // the reserved default write above.
         const keysToRemove = Object.keys(storedSettings || {})
-          .filter(key => key !== 'COLLAPSED_PROVIDER_CATEGORIES' && key !== 'WINDOW_SHOW_ORIGINAL')
+          .filter(key => key !== 'COLLAPSED_PROVIDER_CATEGORIES'
+            && key !== 'WINDOW_SHOW_ORIGINAL' && key !== 'PDF_PAGE_TRANSLATION_ENABLED')
         if (keysToRemove.length > 0) await storageManager.remove(keysToRemove)
       } catch (error) {
         // Cancel the reserved default write without touching the preference.
@@ -655,33 +723,41 @@ export const useSettingsStore = defineStore('settings', () => {
         // the queue slot releases and later toggles keep flowing; Reset's
         // error propagates immediately without waiting behind pending writes.
         proceedWindowShowOriginalReset(windowShowOriginalResetCancelledMarker)
+        proceedPdfPageTranslationReset(pdfPageTranslationResetCancelledMarker)
         throw error
       }
       proceedWindowShowOriginalReset(true)
+      proceedPdfPageTranslationReset(true)
       // A toggle issued during Reset's async work owns the newest intent:
       // keep its local value instead of letting the defaults replacement
       // clobber it (storage settles the same way through the queue).
       const newerWindowShowOriginalEdit = windowShowOriginalEditVersion !== windowShowOriginalEditAtReset
       const newerWindowShowOriginalValue = settings.value.WINDOW_SHOW_ORIGINAL
+      const newerPdfPageTranslationEdit = pdfPageTranslationEditVersion !== pdfPageTranslationEditAtReset
+      const newerPdfPageTranslationValue = settings.value.PDF_PAGE_TRANSLATION_ENABLED
       // Preserve reference to reactive object
       Object.keys(settings.value).forEach(k => delete settings.value[k]);
       Object.assign(settings.value, defaults);
       if (newerWindowShowOriginalEdit) settings.value.WINDOW_SHOW_ORIGINAL = newerWindowShowOriginalValue
+      if (newerPdfPageTranslationEdit) settings.value.PDF_PAGE_TRANSLATION_ENABLED = newerPdfPageTranslationValue
       // A Reset that applies its preference invalidates older in-flight
       // reconciliations, which would otherwise apply a stale durable read.
       // The reset is the newer intent even when the resulting value is
       // unchanged, so the version always advances. A Reset cancelled before
       // applying its preference never reaches this point.
       windowShowOriginalEditVersion += 1
+      pdfPageTranslationEditVersion += 1
       dirtySettingVersions.clear()
       // Persist canonical settings only; translation history is store-owned
       // feature data and is already cleared with storage above.
       const persistedDefaults = getPersistedDefaultSettings()
       delete persistedDefaults.COLLAPSED_PROVIDER_CATEGORIES
       delete persistedDefaults.WINDOW_SHOW_ORIGINAL
+      delete persistedDefaults.PDF_PAGE_TRANSLATION_ENABLED
       // Keep "persisted before resolve" semantics: Reset resolves only after
       // its queued default write settles.
       await windowShowOriginalResetWrite
+      await pdfPageTranslationResetWrite
       await storageManager.set(persistedDefaults);
       await replaceProviderCategoryCollapseState([])
       return true;
@@ -849,12 +925,14 @@ export const useSettingsStore = defineStore('settings', () => {
       // reconciliations, which would otherwise apply a stale durable read. The
       // import is the newer intent even when the resulting value is unchanged.
       windowShowOriginalEditVersion += 1
+      pdfPageTranslationEditVersion += 1
       dirtySettingVersions.clear()
 
       await saveAllSettings();
       // Explicit full-state import: restore the window-owned preference too,
       // serialized behind queued narrow writes through the shared queue.
       await enqueueWindowShowOriginalWrite(settings.value.WINDOW_SHOW_ORIGINAL)
+      await enqueuePdfPageTranslationWrite(settings.value.PDF_PAGE_TRANSLATION_ENABLED)
       await replaceProviderCategoryCollapseState(importedCollapseIds)
       if (removals.length > 0) {
         try {
@@ -1177,6 +1255,64 @@ export const useSettingsStore = defineStore('settings', () => {
     return settled
   }
 
+  const validatePdfPageTranslationNotification = (notifiedValue) => {
+    const intentVersion = pdfPageTranslationEditVersion
+    const operation = pdfPageTranslationSyncQueue.then(async () => {
+      if (typeof notifiedValue !== 'boolean') return
+      if (notifiedValue === settings.value.PDF_PAGE_TRANSLATION_ENABLED) return
+      if (pdfPageTranslationPendingWrites > 0) return
+      const stored = await storageManager.getFresh('PDF_PAGE_TRANSLATION_ENABLED')
+      if (stored?.PDF_PAGE_TRANSLATION_ENABLED !== notifiedValue) return
+      if (pdfPageTranslationPendingWrites > 0) return
+      if (pdfPageTranslationEditVersion !== intentVersion) return
+      pdfPageTranslationDurableValue = notifiedValue
+      pdfPageTranslationDurableVersion += 1
+      settings.value.PDF_PAGE_TRANSLATION_ENABLED = notifiedValue
+    })
+    const settled = operation.catch(() => {})
+    pdfPageTranslationSyncQueue = settled
+    return settled
+  }
+
+  let pdfPageTranslationReconcileVersion = -1
+  const requestPdfPageTranslationReconciliation = () => {
+    pdfPageTranslationReconcileVersion = pdfPageTranslationEditVersion
+    return runPdfPageTranslationReconciliation()
+  }
+  const runPdfPageTranslationReconciliation = () => {
+    if (pdfPageTranslationReconcileVersion < 0 || pdfPageTranslationPendingWrites > 0) return
+    const expectedVersion = pdfPageTranslationReconcileVersion
+    pdfPageTranslationReconcileVersion = -1
+    const operation = pdfPageTranslationSyncQueue.then(async () => {
+      if (pdfPageTranslationPendingWrites > 0) return
+      if (pdfPageTranslationEditVersion !== expectedVersion) return
+      let stored
+      try {
+        stored = await storageManager.getFresh('PDF_PAGE_TRANSLATION_ENABLED')
+      } catch {
+        if (pdfPageTranslationPendingWrites > 0 || pdfPageTranslationEditVersion !== expectedVersion) return
+        if (typeof pdfPageTranslationDurableValue === 'boolean') {
+          settings.value.PDF_PAGE_TRANSLATION_ENABLED = pdfPageTranslationDurableValue
+        }
+        return
+      }
+      if (pdfPageTranslationPendingWrites > 0) return
+      if (pdfPageTranslationEditVersion !== expectedVersion) return
+      const durable = stored?.PDF_PAGE_TRANSLATION_ENABLED
+      const resolved = durable === undefined || durable === null
+        ? getDefaultSettings().PDF_PAGE_TRANSLATION_ENABLED
+        : durable
+      if (typeof resolved !== 'boolean') return
+      pdfPageTranslationDurableValue = resolved
+      pdfPageTranslationDurableVersion += 1
+      if (resolved === settings.value.PDF_PAGE_TRANSLATION_ENABLED) return
+      settings.value.PDF_PAGE_TRANSLATION_ENABLED = resolved
+    })
+    const settled = operation.catch(() => {})
+    pdfPageTranslationSyncQueue = settled
+    return settled
+  }
+
   // Handle storage changes from other parts of extension
   const handleStorageChange = ({ key, newValue, oldValue }) => {
     if (key === 'COLLAPSED_PROVIDER_CATEGORIES') {
@@ -1196,6 +1332,14 @@ export const useSettingsStore = defineStore('settings', () => {
         return
       }
       validateWindowShowOriginalNotification(newValue)
+      return
+    }
+    if (key === 'PDF_PAGE_TRANSLATION_ENABLED') {
+      if (pdfPageTranslationPendingWrites > 0) {
+        requestPdfPageTranslationReconciliation()
+        return
+      }
+      validatePdfPageTranslationNotification(newValue)
       return
     }
     // Keep local API-key/model-setting drafts until Save succeeds, while allowing

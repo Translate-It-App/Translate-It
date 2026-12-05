@@ -44,6 +44,7 @@
         <div
           class="pdf-toolbar__view-mode pdf-toolbar__view-mode--desktop"
           :class="{ 'pdf-toolbar__view-mode--hidden': !showTranslationOption }"
+          :aria-hidden="!showTranslationOption"
         >
           <div class="pdf-toolbar__mode-group pdf-toolbar__mode-group--content">
             <button
@@ -52,6 +53,7 @@
               class="pdf-toolbar__mode-button"
               :class="{ 'pdf-toolbar__mode-button--active': contentView === opt.value }"
               type="button"
+              :tabindex="showTranslationOption ? 0 : -1"
               :aria-label="opt.ariaLabel ?? opt.label"
               :title="opt.tooltip"
               @click="$emit('content-view-change', opt.value)"
@@ -87,11 +89,13 @@
         <div
           class="pdf-toolbar__mode-group pdf-toolbar__mode-group--layout"
           :class="{ 'pdf-toolbar__mode-group--hidden': !showTranslationOption }"
+          :aria-hidden="!showTranslationOption"
         >
           <button
             class="pdf-toolbar__mode-button"
             :class="{ 'pdf-toolbar__mode-button--active': isSideBySide }"
             type="button"
+            :tabindex="showTranslationOption ? 0 : -1"
             :aria-label="TOOLTIP_SIDE_BY_SIDE"
             :title="TOOLTIP_SIDE_BY_SIDE"
             :aria-pressed="isSideBySide"
@@ -285,6 +289,7 @@
               OCR Region
             </button>
             <button
+              v-if="pageTranslationEnabled"
               class="pdf-toolbar__ocr-menu-item"
               :class="{
                 'pdf-toolbar__ocr-menu-item--selected': ocrViewModel.preferredAction === 'page',
@@ -354,6 +359,7 @@
         </div>
 
         <ProviderSelector
+          v-if="pageTranslationEnabled"
           :model-value="pdfProviderValue"
           mode="split"
           presentation="compact-label"
@@ -389,6 +395,7 @@
         <div class="pdf-toolbar__language-settings">
           <PdfMoreMenu
             :file-name="fileName"
+            :page-translation-enabled="pageTranslationEnabled"
             :is-loading="isLoading"
             :can-export="canExport"
             :source-language="sourceLanguage"
@@ -408,6 +415,7 @@
             @open-settings="emit('open-settings')"
             @request-document-info="emit('request-document-info')"
             @open-language-settings="handleOpenLanguageSettings"
+            @update:page-translation-enabled="emit('update:pageTranslationEnabled', $event)"
             @open="closeMenus"
           />
           <PdfTranslationSettingsPopover
@@ -474,6 +482,7 @@ const props = defineProps({
   zoomMode: { type: String, default: 'fit-width' },
   zoomPercent: { type: Number, default: 100 },
   showTranslationOption: { type: Boolean, default: false },
+  pageTranslationEnabled: { type: Boolean, default: false },
   hasOutline: { type: Boolean, default: false },
   isOutlineVisible: { type: Boolean, default: false },
   executionMode: { type: String, default: '' },
@@ -486,7 +495,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['request-open-pdf', 'open-remote-pdf', 'translate-visible', 'cancel-translation', 'content-view-change', 'layout-mode-change', 'toggle-outline', 'export-txt', 'export-markdown', 'export-html', 'request-region-comparison', 'cancel-region-comparison', 'export-region-comparison-artifact', 'clear-cache', 'zoom-step', 'zoom-change', 'execution-mode-change', 'primary-click', 'select-action', 'select-language',   'manage-languages', 'open-settings', 'request-document-info', 'previous-page', 'next-page',
-  'go-to-page', 'update:sourceLanguage', 'update:targetLanguage'])
+  'go-to-page', 'update:sourceLanguage', 'update:targetLanguage', 'update:pageTranslationEnabled'])
 
 const logger = getScopedLogger(LOG_COMPONENTS.PDF, 'PdfToolbar')
 const settingsStore = useSettingsStore()
@@ -560,6 +569,7 @@ const runProviderPersistenceQueue = async () => {
 }
 
 const handleTranslateRequest = () => {
+  if (!props.pageTranslationEnabled) return
   if (providerPersistenceState.running) return
   emit('translate-visible')
 }
