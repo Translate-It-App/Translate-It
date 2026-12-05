@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref, reactive } from 'vue';
 import { useAutoTranslateRules } from './useAutoTranslateRules.js';
