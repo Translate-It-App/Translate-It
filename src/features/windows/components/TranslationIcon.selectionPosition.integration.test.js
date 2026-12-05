@@ -16,6 +16,7 @@ const testMocks = vi.hoisted(() => ({
   stop: vi.fn().mockResolvedValue(true),
   tts: null,
 }));
+const iconClickOptions = { notifyContextInvalidation: true };
 
 vi.mock('@/shared/logging/logger.js', () => ({
   getScopedLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -164,7 +165,7 @@ describe('TranslationIcon selection-position event flow', () => {
     await wrapper.get('button').trigger('click');
     await Promise.resolve();
 
-    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition);
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition, iconClickOptions);
   });
 
   it.each(['Enter', ' '])('uses the selection position for Translate activated with %s', async (key) => {
@@ -176,7 +177,7 @@ describe('TranslationIcon selection-position event flow', () => {
     await Promise.resolve();
 
     expect(usePositioning).toHaveBeenCalledWith(toolbarPosition, expect.any(Object));
-    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition);
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition, iconClickOptions);
   });
 
   it('uses the rendered toolbar bounds for pointer Translate activation', async () => {
@@ -194,7 +195,7 @@ describe('TranslationIcon selection-position event flow', () => {
     expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', expect.objectContaining({
       x: 160, y: 80, _isViewportRelative: true,
       _toolbarRect: expect.objectContaining({ left: 120, bottom: 72 }),
-    }));
+    }), iconClickOptions);
   });
 
   it.each([
@@ -212,7 +213,7 @@ describe('TranslationIcon selection-position event flow', () => {
     wrapper.get('.ti-icon-btn--translate').element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
     await Promise.resolve();
 
-    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition);
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition, iconClickOptions);
   });
 
   it('uses semantic selection after a canceled pointer interaction and a detail-zero click', async () => {
@@ -230,7 +231,7 @@ describe('TranslationIcon selection-position event flow', () => {
     button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
     await Promise.resolve();
 
-    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition);
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', selectionPosition, iconClickOptions);
   });
 
   it('uses the rendered toolbar bounds when no original toolbar position exists', async () => {
@@ -248,7 +249,7 @@ describe('TranslationIcon selection-position event flow', () => {
 
     expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', expect.objectContaining({
       x: 160, y: 80, _isViewportRelative: true,
-    }));
+    }), iconClickOptions);
   });
 
   it('falls back to the displayed position for icons without a selection position', async () => {
@@ -261,7 +262,7 @@ describe('TranslationIcon selection-position event flow', () => {
     await wrapper.get('button').trigger('click');
     await Promise.resolve();
 
-    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', toolbarPosition);
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', toolbarPosition, iconClickOptions);
   });
 
   it('uses a safe viewport position for keyboard activation without a selection anchor', async () => {
@@ -287,8 +288,8 @@ describe('TranslationIcon selection-position event flow', () => {
       y: Math.max(WindowsConfig.POSITIONING.VIEWPORT_MARGIN,
         (window.innerHeight - WindowsConfig.POSITIONING.POPUP_HEIGHT) / 2),
       _isViewportRelative: true,
-    });
-    expect(facade.displayManager._showWindow).not.toHaveBeenCalledWith('full selected text', fragmentPoint);
+    }, iconClickOptions);
+    expect(facade.displayManager._showWindow).not.toHaveBeenCalledWith('full selected text', fragmentPoint, iconClickOptions);
   });
 
   it('uses the rendered toolbar bounds for pointer activation with an explicit null anchor', async () => {
@@ -311,8 +312,8 @@ describe('TranslationIcon selection-position event flow', () => {
     expect(facade.displayManager._showWindow).toHaveBeenCalledWith('selected', expect.objectContaining({
       x: 160, y: 80, _isViewportRelative: true,
       _toolbarRect: expect.objectContaining({ left: 120, bottom: 72 }),
-    }));
-    expect(facade.displayManager._showWindow).not.toHaveBeenCalledWith('selected', fragmentPoint);
+    }), iconClickOptions);
+    expect(facade.displayManager._showWindow).not.toHaveBeenCalledWith('selected', fragmentPoint, iconClickOptions);
   });
 
   it('uses a safe viewport position for pointer activation when toolbar bounds are invalid', async () => {
@@ -338,8 +339,8 @@ describe('TranslationIcon selection-position event flow', () => {
       y: Math.max(WindowsConfig.POSITIONING.VIEWPORT_MARGIN,
         (window.innerHeight - WindowsConfig.POSITIONING.POPUP_HEIGHT) / 2),
       _isViewportRelative: true,
-    });
-    expect(facade.displayManager._showWindow).not.toHaveBeenCalledWith('full selected text', fragmentPoint);
+    }, iconClickOptions);
+    expect(facade.displayManager._showWindow).not.toHaveBeenCalledWith('full selected text', fragmentPoint, iconClickOptions);
   });
 
   it('keeps the mounted Toolbar through a verified third-click continuation and dismisses on the next outside click', async () => {
