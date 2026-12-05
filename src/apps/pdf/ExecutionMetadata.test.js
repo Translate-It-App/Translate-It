@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { createPdfRegion } from '@/features/pdf-translation/core/PdfRegion.js'
 import { createExecutionMetadata } from './ExecutionMetadata.js'

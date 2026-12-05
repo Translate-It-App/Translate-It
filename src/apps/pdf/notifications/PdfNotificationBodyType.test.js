@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { PDF_NOTIFICATION_BODY_TYPE } from './PdfNotificationBodyType.js'
 

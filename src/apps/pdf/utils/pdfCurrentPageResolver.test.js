@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { CURRENT_PAGE_SOURCE, resolveCurrentPage, resolvePrimaryVisiblePage } from './pdfCurrentPageResolver.js'
 
