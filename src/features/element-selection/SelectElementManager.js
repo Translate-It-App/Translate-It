@@ -924,10 +924,11 @@ class SelectElementManager extends ResourceTracker {
       && committedParentCount < totalParentCount;
     const isNoTranslatableContent = error.type === ErrorTypes.NO_TRANSLATABLE_CONTENT;
     const isAlreadyTranslated = error.type === ErrorTypes.NODE_ALREADY_TRANSLATED;
+    const isContextInvalidation = ExtensionContextManager.isContextError(error);
     const isSilentSkip = isCancellation
       || isInternalOperationAbort
       || error.type === ErrorTypes.FEATURE_BLOCKED
-      || ExtensionContextManager.isContextError(error);
+      || isContextInvalidation;
 
     if (isCancellation) {
       this.logger.debug('Select Element translation cancelled:', error.message);
@@ -960,7 +961,9 @@ class SelectElementManager extends ResourceTracker {
     }
     
     if (ExtensionContextManager.isContextError(error)) {
-      ExtensionContextManager.handleContextError(error, 'element-selection');
+      ExtensionContextManager.handleContextError(error, 'element-selection', {
+        notifyUser: !isCancellation && !isInternalOperationAbort,
+      });
     }
 
     if (isFatalError(error) && !isSilentSkip) {
@@ -1088,10 +1091,9 @@ class SelectElementManager extends ResourceTracker {
     this._stopContextWatchdog();
     document.documentElement.removeAttribute('data-translate-it-select-mode');
     this.isActive = false;
-    const adapterWasTranslating = this.domTranslatorAdapter?.isCurrentlyTranslating?.() === true;
     this.domTranslatorAdapter?.invalidateContext?.();
     this.forceCleanup();
-    if (!adapterWasTranslating) this._notifyContextInvalidation();
+    // Watchdog owns notification; cleanup callers remain silent.
   }
 
   /**
@@ -1103,8 +1105,12 @@ class SelectElementManager extends ResourceTracker {
     this._stopContextWatchdog();
     this.contextWatchdogInterval = setInterval(() => {
       if (this.isActive && !ExtensionContextManager.isValidSync()) {
-        this.logger.warn('Extension context invalidated while in select mode. Performing emergency cleanup...');
+        this.logger.debug('Extension context invalidated while in select mode. Performing emergency cleanup...');
+        const adapterWasTranslating = this.domTranslatorAdapter?.isCurrentlyTranslating?.() === true;
         this.emergencyCleanup();
+        if (!adapterWasTranslating) {
+          this._notifyContextInvalidation({ notifyUser: true });
+        }
       }
     }, 2000); // Check every 2 seconds - balanced for performance and safety
   }
@@ -1117,11 +1123,11 @@ class SelectElementManager extends ResourceTracker {
    * so cleanup always completes even if notification handling were to fail.
    * @private
    */
-  _notifyContextInvalidation() {
+  _notifyContextInvalidation(options = {}) {
     const contextError = Object.assign(new Error('Extension context invalidated'), {
       type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
     });
-    ExtensionContextManager.handleContextError(contextError, 'element-selection-watchdog');
+    ExtensionContextManager.handleContextError(contextError, 'element-selection-watchdog', options);
   }
 
   /**

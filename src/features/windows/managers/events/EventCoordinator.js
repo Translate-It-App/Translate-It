@@ -12,6 +12,7 @@ import settingsManager from "@/shared/managers/SettingsManager.js";
 import { adjustForDirectChild } from "../crossframe/coordinateUtils.js";
 import { getTextSelectionWindowRelay } from "../crossframe/TextSelectionWindowRelay.js";
 import { getSelectionWindowErrorPresentation } from "../display/SelectionWindowErrorPresenter.js";
+import ExtensionContextManager from "@/core/extensionContext.js";
 
 /**
  * Handles internal Vue events and cross-frame messages
@@ -332,6 +333,10 @@ export class EventCoordinator {
         ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
       });
     } catch (error) {
+      if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+      if (ExtensionContextManager.isContextError(error)) {
+        ExtensionContextManager.handleContextError(error, "windows-translation", { notifyUser: true });
+      }
       const presentation = await getSelectionWindowErrorPresentation(
         error,
         "windows-translation",
@@ -412,6 +417,10 @@ export class EventCoordinator {
         ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
       });
     } catch (error) {
+      if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+      if (ExtensionContextManager.isContextError(error)) {
+        ExtensionContextManager.handleContextError(error, "windows-translation-retry", { notifyUser: true });
+      }
       const presentation = await getSelectionWindowErrorPresentation(
         error,
         "windows-translation-retry",
@@ -478,6 +487,10 @@ export class EventCoordinator {
         ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
       });
     } catch (error) {
+      if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+      if (ExtensionContextManager.isContextError(error)) {
+        ExtensionContextManager.handleContextError(error, "windows-translation", { notifyUser: true });
+      }
       const presentation = await getSelectionWindowErrorPresentation(error, 'windows-translation', this.errorHandler);
       if (!presentation || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId))) return;
       const { errorInfo } = presentation;
@@ -537,6 +550,10 @@ export class EventCoordinator {
         ...(this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]) || {}),
       });
     } catch (error) {
+      if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+      if (ExtensionContextManager.isContextError(error)) {
+        ExtensionContextManager.handleContextError(error, "windows-translation", { notifyUser: true });
+      }
       const presentation = await getSelectionWindowErrorPresentation(error, "windows-translation", this.errorHandler);
       if (!presentation || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId))) return;
       const { errorInfo } = presentation;
@@ -775,6 +792,10 @@ export class EventCoordinator {
           }
         })
         .catch(async (error) => {
+          if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+          if (ExtensionContextManager.isContextError(error)) {
+            ExtensionContextManager.handleContextError(error, "windows-translation", { notifyUser: true });
+          }
           const presentation = await getSelectionWindowErrorPresentation(
             error,
             "windows-translation",

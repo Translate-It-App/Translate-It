@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import ExtensionContextManager from '@/core/extensionContext.js';
 
 vi.mock('@/config.js', async (importOriginal) => {
   const config = await importOriginal();
@@ -2328,6 +2329,36 @@ describe('PageTranslationManager', () => {
 
       await Promise.resolve();
       expect(ErrorHandler.getInstance().handle).not.toHaveBeenCalled();
+    });
+
+    it('opts manual page context failures into reload notification but keeps auto failures silent', () => {
+      const contextError = Object.assign(new Error('context lost'), {
+        type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+      });
+      ExtensionContextManager.isContextError.mockReturnValue(true);
+
+      manager.currentSessionIsAuto = false;
+      manager._handleFatalError(contextError, ErrorTypes.EXTENSION_CONTEXT_INVALIDATED);
+      expect(ExtensionContextManager.handleContextError).toHaveBeenLastCalledWith(
+        contextError,
+        'page-translation-fatal',
+        { notifyUser: true },
+      );
+
+      ExtensionContextManager.handleContextError.mockClear();
+      manager.isFatalErrorHandling = false;
+      manager.currentSessionIsAuto = true;
+      manager._handleFatalError(contextError, ErrorTypes.EXTENSION_CONTEXT_INVALIDATED);
+      expect(ExtensionContextManager.handleContextError).toHaveBeenLastCalledWith(
+        contextError,
+        'page-translation-fatal',
+        { notifyUser: false },
+      );
+      expect(ErrorHandler.getInstance().handle).not.toHaveBeenCalled();
+      expect(pageEventBus.emit).not.toHaveBeenCalledWith(
+        MessageActions.PAGE_TRANSLATE_ERROR,
+        expect.anything(),
+      );
     });
 
     it('preserves local restore failure behavior outside translation presentation', async () => {

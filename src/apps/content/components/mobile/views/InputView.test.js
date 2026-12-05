@@ -348,7 +348,7 @@ describe('InputView', () => {
     expect(wrapper.find('.ti-m-result-wrapper').exists()).toBe(false)
   })
 
-  it('keeps context invalidation silent in the manual input view', async () => {
+  it('notifies for context invalidation in a failed manual-input response', async () => {
     mocks.isContextError.mockReturnValue(true)
     mocks.sendMessage.mockResolvedValueOnce({
       success: false,
@@ -361,6 +361,12 @@ describe('InputView', () => {
 
     expect(wrapper.find('.ti-m-result-wrapper').exists()).toBe(false)
     expect(mocks.isContextError).toHaveBeenCalled()
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'EXTENSION_CONTEXT_INVALIDATED' }),
+      'mobile-input:translate',
+      { notifyUser: true }
+    )
+    expect(mockMobileStore.closeSheet).toHaveBeenCalled()
   })
 
   it('routes translation-domain exceptions through the canonical chain without raw details', async () => {

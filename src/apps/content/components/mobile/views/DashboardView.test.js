@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
 import DashboardView from './DashboardView.vue';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
@@ -17,11 +17,18 @@ const mocks = vi.hoisted(() => {
 
   return {
     pageEventBus,
-    mobileStore: null,
-    settingsStore: null,
+  mobileStore: null,
+  settingsStore: null,
   sendMessage: vi.fn(),
   sendRegularMessage: vi.fn(),
+  ttsIsPlaying: false,
+  ttsStop: vi.fn(),
+  loggerError: vi.fn(),
   handleError: vi.fn(),
+  extensionContextManager: {
+    isContextError: vi.fn(() => false),
+    handleContextError: vi.fn(),
+  },
   };
 });
 
@@ -78,9 +85,9 @@ vi.mock('@/shared/config/config.js', () => ({
 
 vi.mock('@/features/tts/composables/useTTSSmart.js', () => ({
   useTTSSmart: () => ({
-    isPlaying: { value: false },
+    isPlaying: { get value() { return mocks.ttsIsPlaying } },
     isLoading: { value: false },
-    stop: vi.fn(),
+    stop: mocks.ttsStop,
     speak: vi.fn(),
   }),
 }));
@@ -90,7 +97,7 @@ vi.mock('@/shared/logging/logger.js', () => ({
     debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
-    error: vi.fn(),
+    error: mocks.loggerError,
   }),
 }));
 
@@ -110,16 +117,17 @@ vi.mock('@/features/exclusion/core/ExclusionChecker.js', () => ({
 }));
 
 vi.mock('@/core/extensionContext.js', () => ({
-  default: {
-    isContextError: vi.fn(() => false),
-    handleContextError: vi.fn(),
-  },
+  default: mocks.extensionContextManager,
 }));
 
 describe('DashboardView page command transport', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.extensionContextManager.isContextError.mockReturnValue(false);
     mocks.sendRegularMessage.mockResolvedValue({ success: true });
+    mocks.ttsIsPlaying = false;
+    mocks.ttsStop.mockReset();
+    mocks.loggerError.mockReset();
     mocks.mobileStore = reactive({
       hasElementTranslations: false,
       pageTranslationData: {
@@ -154,6 +162,71 @@ describe('DashboardView page command transport', () => {
       MessageActions.PAGE_TRANSLATE,
       expect.anything(),
     );
+  });
+
+  it('notifies when a PAGE_TRANSLATE request is rejected by its response', async () => {
+    mocks.sendRegularMessage.mockResolvedValue({
+      success: false,
+      errorDetails: { type: 'EXTENSION_CONTEXT_INVALIDATED', message: 'Extension context invalidated' },
+    });
+    mocks.extensionContextManager.isContextError.mockReturnValue(true);
+    const wrapper = mount(DashboardView);
+
+    await wrapper.get('.ti-m-action-btn').trigger('click');
+    await flushPromises();
+
+    expect(mocks.extensionContextManager.handleContextError).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'EXTENSION_CONTEXT_INVALIDATED' }),
+      'mobile-dashboard:page-translation',
+      { notifyUser: true },
+    );
+    expect(mocks.handleError).not.toHaveBeenCalled();
+  });
+
+  it('notifies when Select Element dispatch rejects', async () => {
+    const failure = new Error('Extension context invalidated');
+    mocks.extensionContextManager.isContextError.mockReturnValue(true);
+    mocks.sendMessage.mockRejectedValue(failure);
+    const wrapper = mount(DashboardView);
+
+    await wrapper.findAll('.ti-m-action-btn')[1].trigger('click');
+    await flushPromises();
+
+    expect(mocks.extensionContextManager.handleContextError).toHaveBeenCalledWith(
+      failure,
+      'mobile-dashboard:select-element',
+      { notifyUser: true },
+    );
+  });
+
+  it('notifies a page action context error and closes the sheet once', async () => {
+    const failure = new Error('Extension context invalidated');
+    mocks.extensionContextManager.isContextError.mockReturnValue(true);
+    mocks.mobileStore.navigate.mockImplementationOnce(() => { throw failure; });
+    const wrapper = mount(DashboardView);
+
+    await wrapper.get('.ti-m-action-btn').trigger('click');
+    await flushPromises();
+
+    expect(mocks.mobileStore.closeSheet).toHaveBeenCalledTimes(1);
+    expect(mocks.extensionContextManager.handleContextError).toHaveBeenCalledWith(
+      failure,
+      'mobile-dashboard:translate-page',
+      { notifyUser: true },
+    );
+  });
+
+  it('reports ordinary errors while stopping TTS', async () => {
+    mocks.ttsIsPlaying = true;
+    const failure = new Error('TTS stop failed');
+    mocks.ttsStop.mockRejectedValue(failure);
+    const wrapper = mount(DashboardView);
+
+    await wrapper.get('.ti-m-icon-tts').trigger('click');
+    await flushPromises();
+
+    expect(mocks.extensionContextManager.handleContextError).not.toHaveBeenCalled();
+    expect(mocks.loggerError).toHaveBeenCalledWith('TTS handler failed:', failure);
   });
 
   it('uses CONFIG when the mode and global providers are absent', async () => {

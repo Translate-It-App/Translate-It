@@ -6,6 +6,8 @@ const {
   mockUpdateWindow,
   mockPageEventBus,
   mockSettingsGet,
+  mockHandleContextError,
+  mockIsContextError,
 } = vi.hoisted(() => {
   const listeners = new Map();
   const pageEventBus = {
@@ -30,6 +32,8 @@ const {
     mockShowWindow: vi.fn(),
     mockUpdateWindow: vi.fn(),
     mockSettingsGet: vi.fn((_key, fallback) => fallback),
+    mockHandleContextError: vi.fn(),
+    mockIsContextError: vi.fn((error) => error?.type === "CONTEXT_INVALID"),
     mockPageEventBus: pageEventBus,
   };
 });
@@ -49,6 +53,13 @@ vi.mock("@/shared/logging/logger.js", () => ({
 
 vi.mock("@/shared/config/config.js", () => ({
   state: {},
+}));
+
+vi.mock("@/core/extensionContext.js", () => ({
+  default: {
+    handleContextError: mockHandleContextError,
+    isContextError: mockIsContextError,
+  },
 }));
 
 vi.mock("@/shared/managers/SettingsManager.js", () => ({
@@ -1236,6 +1247,42 @@ describe("EventCoordinator iframe window creation error boundary", () => {
 
     expect(mockUpdateWindow).not.toHaveBeenCalled();
   });
+
+  it("notifies for current iframe selection context failures but ignores stale ones", async () => {
+    const contextError = Object.assign(new Error("context invalid"), {
+      type: "CONTEXT_INVALID",
+      _requestId: 42,
+    });
+    facade._startTranslationProcess.mockRejectedValue(contextError);
+    facade._isCurrentTranslation = vi.fn(() => true);
+
+    await coordinator._handleWindowCreationRequest({
+      selectedText: "selected text",
+      position: { x: 10, y: 20 },
+      frameId: "frame-1",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockHandleContextError).toHaveBeenCalledWith(
+      contextError, "windows-translation", { notifyUser: true },
+    );
+
+    mockHandleContextError.mockClear();
+    mockUpdateWindow.mockClear();
+    facade._isCurrentTranslation.mockReturnValue(false);
+    facade._startTranslationProcess.mockRejectedValue(contextError);
+
+    await coordinator._handleWindowCreationRequest({
+      selectedText: "selected text",
+      position: { x: 10, y: 20 },
+      frameId: "frame-1",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mockHandleContextError).not.toHaveBeenCalled();
+    expect(mockGetPresentation).toHaveBeenCalledTimes(1);
+    expect(mockUpdateWindow).not.toHaveBeenCalled();
+  });
 });
 
 describe("EventCoordinator retry error boundary", () => {
@@ -1372,6 +1419,30 @@ describe("EventCoordinator retry error boundary", () => {
         provider: "fallback-provider",
       }),
     ]);
+  });
+
+  it("notifies for an active retry context failure, but not stale or ordinary failures", async () => {
+    const contextError = Object.assign(new Error("context gone"), { type: "CONTEXT_INVALID" });
+    facade._startTranslationProcess.mockRejectedValue(contextError);
+    mockGetPresentation.mockResolvedValue(null);
+
+    await coordinator._handleRetryRequest({ id: "window-1" });
+    expect(mockHandleContextError).toHaveBeenCalledWith(
+      contextError, "windows-translation", { notifyUser: true },
+    );
+
+    mockHandleContextError.mockClear();
+    facade._isCurrentTranslation = vi.fn(() => false);
+    await coordinator._handleRetryRequest({ id: "window-1" });
+    expect(mockHandleContextError).not.toHaveBeenCalled();
+
+    mockGetPresentation.mockResolvedValue({
+      errorInfo: { message: "ordinary failure", type: "TRANSLATION_FAILED" },
+    });
+    facade._isCurrentTranslation.mockReturnValue(true);
+    facade._startTranslationProcess.mockRejectedValue(new Error("ordinary failure"));
+    await coordinator._handleRetryRequest({ id: "window-1" });
+    expect(mockHandleContextError).not.toHaveBeenCalled();
   });
 
   it("retains the submitted pair through pair failure, retry, and provider-change loading/error updates", async () => {

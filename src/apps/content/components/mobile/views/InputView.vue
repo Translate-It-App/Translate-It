@@ -307,7 +307,9 @@ const handlePaste = async () => {
     }
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
-      ExtensionContextManager.handleContextError(err, "mobile-input:paste");
+      ExtensionContextManager.handleContextError(err, "mobile-input:paste", {
+        notifyUser: true,
+      });
     } else {
       pageEventBus.emit(MessageActions.SHOW_NOTIFICATION_SIMPLE, {
         message: t("mobile_input_paste_failed"),
@@ -401,6 +403,16 @@ const handleTranslate = async () => {
         response?.error ||
         response?.message ||
         "Translation failed";
+      const responseError = reconstructTranslationError(errorLike);
+      if (ExtensionContextManager.isContextError(responseError)) {
+        mobileStore.closeSheet();
+        ExtensionContextManager.handleContextError(
+          responseError,
+          "mobile-input:translate",
+          { notifyUser: true },
+        );
+        return;
+      }
       const message = await resolveTranslationError(errorLike);
       if (!message) {
         logger.debug("Manual translation cancelled by user");
@@ -422,10 +434,7 @@ const handleTranslate = async () => {
       ExtensionContextManager.handleContextError(
         error,
         "mobile-input:translate",
-      );
-      resultText.value = t(
-        "mobile_input_context_error",
-        "Extension context unavailable. Please refresh the page.",
+        { notifyUser: true },
       );
       return;
     }

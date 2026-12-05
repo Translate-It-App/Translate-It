@@ -1020,7 +1020,9 @@ export class PageTranslationManager extends ResourceTracker {
 
     // Use centralized context error detection to avoid orange/red logs
     if (isContextError) {
-      ExtensionContextManager.handleContextError(error, 'page-translation-fatal');
+      ExtensionContextManager.handleContextError(error, 'page-translation-fatal', {
+        notifyUser: this.currentSessionIsAuto !== true,
+      });
     } else {
       this.logger.warn('Fatal error. Stopping page translation.', error.message);
     }

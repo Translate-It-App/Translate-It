@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => {
       }),
     },
     sendMessage: vi.fn(),
+    isContextError: vi.fn(() => false),
+    handleContextError: vi.fn(),
     sendRegularMessage: vi.fn(),
     tracker: {
       timers: new Set(),
@@ -246,8 +248,8 @@ vi.mock('@/features/desktop-fab/desktopFabExclusions.js', () => ({
 
 vi.mock('@/core/extensionContext.js', () => ({
   default: {
-    isContextError: vi.fn(() => false),
-    handleContextError: vi.fn(),
+    isContextError: mocks.isContextError,
+    handleContextError: mocks.handleContextError,
   },
 }));
 
@@ -264,6 +266,7 @@ vi.mock('@/shared/logging/logger.js', () => ({
 const setupBaseMocks = () => {
   mocks.effectiveProvider = 'google';
   vi.clearAllMocks();
+  mocks.isContextError.mockReturnValue(false);
   mocks.tracker.timers.forEach((id) => clearTimeout(id));
   mocks.tracker.timers.clear();
   mocks.tracker.resourceCleanups.forEach((cleanup) => cleanup());
@@ -344,12 +347,64 @@ describe('DesktopFabMenu page command transport', () => {
     );
   });
 
+  it('notifies only for context-related manual start failures', async () => {
+    const error = new Error('Extension context invalidated');
+    mocks.isContextError.mockImplementation((value) => value === error);
+    const wrapper = mount(DesktopFabMenu);
+    mocks.sendRegularMessage.mockRejectedValueOnce(error);
+    // Exercise a rejected explicit start request.
+    wrapper.vm.menuItems.find(item => item.id === 'translate_page').action();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      error, 'desktop-fab:page-translation', { notifyUser: true },
+    );
+    expect(mocks.handleError).not.toHaveBeenCalled();
+  });
+
+  it('notifies context failures in a failed manual-start response, but not ordinary failures', async () => {
+    const error = new Error('Extension context invalidated');
+    mocks.isContextError.mockImplementation((value) => value === error);
+    const wrapper = mount(DesktopFabMenu);
+    mocks.sendRegularMessage.mockResolvedValueOnce({ success: false, error });
+    wrapper.vm.menuItems.find(item => item.id === 'translate_page').action();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      error, 'desktop-fab:page-translation', { notifyUser: true },
+    );
+
+    mocks.handleContextError.mockClear();
+    mocks.sendRegularMessage.mockResolvedValueOnce({ success: false, error: new Error('network') });
+    wrapper.vm.menuItems.find(item => item.id === 'translate_page').action();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.handleContextError).not.toHaveBeenCalled();
+  });
+
   it('disables page and select-element actions when the resolved provider lacks bulk support', async () => {
     mocks.effectiveProvider = 'vajehyab';
     const wrapper = mount(DesktopFabMenu);
 
     expect(wrapper.vm.menuItems.find(item => item.id === 'translate_page').disabled).toBe(true);
     expect(wrapper.vm.menuItems.find(item => item.id === 'select_element').disabled).toBe(true);
+  });
+
+  it('notifies for a context invalidation from explicit Select Element activation', async () => {
+    const error = new Error('Extension context invalidated');
+    mocks.sendMessage.mockRejectedValueOnce(error);
+    mocks.isContextError.mockReturnValue(true);
+    const wrapper = mount(DesktopFabMenu);
+
+    await wrapper.vm.menuItems.find(item => item.id === 'select_element').action();
+
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      error,
+      'desktop-fab:select-element',
+      { notifyUser: true },
+    );
+    expect(mocks.handleError).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -369,6 +424,7 @@ describe('DesktopFabMenu page command transport', () => {
 
     expect(mocks.sendRegularMessage).toHaveBeenCalledWith({ action }, { returnFailureResponse: true });
     expect(mocks.pageEventBus.emit).not.toHaveBeenCalledWith(action);
+    expect(mocks.handleContextError).not.toHaveBeenCalled();
   });
 
   it('applies a committed revoke from partial Stop delivery without clearing active state', async () => {

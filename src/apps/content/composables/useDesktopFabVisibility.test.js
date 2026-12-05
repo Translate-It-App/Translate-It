@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   eventListeners: new Map(),
   runtimeMessageListeners: new Set(),
   runtimeId: 'test-runtime-id',
-  logger: { error: vi.fn() },
+  logger: { debug: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('webextension-polyfill', () => ({
@@ -55,6 +55,10 @@ vi.mock('@/shared/logging/logger.js', () => ({
 
 vi.mock('@/shared/logging/logConstants.js', () => ({
   LOG_COMPONENTS: { CONTENT_APP: 'content-app' },
+}));
+
+vi.mock('@/core/contextCore.js', () => ({
+  isPermanentContextInvalidation: error => error?.type === 'EXTENSION_CONTEXT_INVALIDATED',
 }));
 
 describe('useDesktopFabVisibility', () => {
@@ -377,6 +381,24 @@ describe('useDesktopFabVisibility', () => {
     expect(visibility.setOverride({ expectedUrl: window.location.href, override: 'show' }))
       .toMatchObject({ success: false, status: 'unavailable', reason: 'exclusions-loading' });
     expect(mocks.logger.error).toHaveBeenCalled();
+  });
+
+  it('logs extension context invalidation at debug while remaining fail-closed', async () => {
+    mountComposable();
+    await flushPromises();
+    visibility.setChildPresence(true);
+    visibility.setOverride({ expectedUrl: window.location.href, override: 'show' });
+
+    mocks.getFresh.mockRejectedValueOnce(Object.assign(new Error('Extension context invalidated'), {
+      type: 'EXTENSION_CONTEXT_INVALIDATED',
+    }));
+    emitStorageChange(currentKeys()[0], true);
+    await flushPromises();
+
+    expect(visibility.isReady.value).toBe(false);
+    expect(visibility.isDismissed.value).toBe(true);
+    expect(mocks.logger.debug).toHaveBeenCalled();
+    expect(mocks.logger.error).not.toHaveBeenCalled();
   });
 
   it('keeps the same-url exclusion refresh from unmounting an already visible child', async () => {

@@ -11,6 +11,7 @@ import {
 import { sendRegularMessage } from '@/shared/messaging/core/UnifiedMessaging.js'
 import { getScopedLogger } from '@/shared/logging/logger.js'
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js'
+import ExtensionContextManager from '@/core/extensionContext.js'
 import { SimpleMarkdown, ExtractionStrategy } from '@/shared/utils/text/markdown.js'
 import { loadPdfWindowLayout, savePdfWindowLayout, savePdfWindowPosition } from './usePdfWindowPersistence.js'
 import { usePdfWindowDocking } from './usePdfWindowDocking.js'
@@ -18,6 +19,7 @@ import { usePdfWindowDrag } from './usePdfWindowDrag.js'
 import { usePdfWindowPlacement } from './usePdfWindowPlacement.js'
 import { AUTO_DETECT_VALUE } from '@/shared/constants/core.js'
 import { getLanguageNameFromCode } from '@/shared/config/languageConstants.js'
+import { toast } from 'vue-sonner'
 import { buildPdfSelectionIconStyle, PDF_WINDOW_LAYOUT, getViewportSize } from '@/apps/pdf/utils/pdfWindowGeometry.js'
 import {
   isTranslationDomainError,
@@ -25,6 +27,20 @@ import {
 } from '@/apps/pdf/presentation/PdfWindowsHostErrorPresenter.js'
 
 const logger = getScopedLogger(LOG_COMPONENTS.PDF, 'usePdfWindowsHost')
+const PDF_CONTEXT_WARNING = 'Extension updated or reloaded. Please refresh the page to continue.'
+
+function notifyPdfContextWarning() {
+  toast.warning(PDF_CONTEXT_WARNING, { id: 'extension-update-warning' })
+}
+
+function handlePdfContextError(error) {
+  if (!ExtensionContextManager.isContextError(error)) return
+
+  ExtensionContextManager.handleContextError(error, 'pdf-selection-translation', { notifyUser: true })
+  if (ExtensionContextManager.isPermanentContextInvalidation(error)) {
+    notifyPdfContextWarning()
+  }
+}
 function isPdfSelectionContext(context) {
   if (!context) return false
 
@@ -670,6 +686,9 @@ export function usePdfWindowsHost(options = {}) {
       provider = selectedProvider.value ? selectedProvider.value : await getEffectiveProviderAsync(TranslationMode.Selection)
     } catch (error) {
       clearPinnedLoadingMinHeight()
+      if (requestSessionId === selectionSessionId.value) {
+        handlePdfContextError(error)
+      }
       throw error
     }
 
@@ -732,12 +751,12 @@ export function usePdfWindowsHost(options = {}) {
         return true
       }
 
-      const presentation = await getPdfWindowsHostTranslationPresentation(
-        response?.errorDetails || response?.error || response?.message || 'Translation failed'
-      )
+      const responseError = response?.errorDetails || response?.error || response?.message || 'Translation failed'
+      const presentation = await getPdfWindowsHostTranslationPresentation(responseError)
       if (requestSessionId !== selectionSessionId.value || activeRequestSessionId !== requestSessionId) {
         return false
       }
+      handlePdfContextError(responseError)
       translationError.value = presentation?.message || ''
       translationCanRetry.value = presentation?.canRetry === true
       translatedText.value = ''
@@ -751,6 +770,7 @@ export function usePdfWindowsHost(options = {}) {
         return false
       }
 
+      handlePdfContextError(error)
       logger.error('PDF selection translation failed:', error)
       if (isTranslationDomainError(error)) {
         const presentation = await getPdfWindowsHostTranslationPresentation(error)

@@ -12,7 +12,11 @@ import jaMessages from '../../../../../_locales/ja/messages.json'
 let mobileStore
 let settingsStore
 let autoRules
-const mocks = vi.hoisted(() => ({ handleError: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  handleError: vi.fn(),
+  isContextError: vi.fn(() => false),
+  handleContextError: vi.fn(),
+}))
 
 vi.mock('@/store/modules/mobile.js', () => ({
   useMobileStore: () => mobileStore,
@@ -58,6 +62,13 @@ vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => ({
   sendRegularMessage: vi.fn(),
 }))
 
+vi.mock('@/core/extensionContext.js', () => ({
+  default: {
+    isContextError: mocks.isContextError,
+    handleContextError: mocks.handleContextError,
+  },
+}))
+
 vi.mock('@/components/shared/PageTranslationStatus.vue', () => ({
   default: { template: '<span />' },
 }))
@@ -69,6 +80,7 @@ vi.mock('@/shared/logging/logger.js', () => ({
 describe('PageTranslationView page action', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.isContextError.mockReturnValue(false)
     sendRegularMessage.mockResolvedValue({ success: true })
     mobileStore = {
       pageTranslationData: ref({
@@ -244,6 +256,47 @@ describe('PageTranslationView page action', () => {
     )
   })
 
+  it('notifies for a context-related rejection from manual start, not ordinary failures', async () => {
+    const error = new Error('Extension context invalidated')
+    mocks.isContextError.mockImplementation((value) => value === error)
+    sendRegularMessage.mockRejectedValueOnce(error)
+    const wrapper = mount(PageTranslationView)
+
+    await wrapper.get('.ti-m-header-primary-btn').trigger('click')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      error,
+      'mobile-page-translation:command',
+      { notifyUser: true },
+    )
+
+    mocks.handleContextError.mockClear()
+    sendRegularMessage.mockRejectedValueOnce(new Error('network'))
+    await wrapper.get('.ti-m-header-primary-btn').trigger('click')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(mocks.handleContextError).not.toHaveBeenCalled()
+  })
+
+  it('notifies context-related failed responses from manual start only', async () => {
+    const error = new Error('Extension context invalidated')
+    mocks.isContextError.mockImplementation((value) => value === error)
+    sendRegularMessage.mockResolvedValueOnce({ success: false, error })
+    const wrapper = mount(PageTranslationView)
+
+    await wrapper.get('.ti-m-header-primary-btn').trigger('click')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      error,
+      'mobile-page-translation:command',
+      { notifyUser: true },
+    )
+  })
+
   it('sends STOP_AUTO through runtime', async () => {
     mobileStore.pageTranslationData.value = {
       ...mobileStore.pageTranslationData.value,
@@ -258,6 +311,7 @@ describe('PageTranslationView page action', () => {
       action: MessageActions.PAGE_TRANSLATE_STOP_AUTO,
     }, { returnFailureResponse: true })
     expect(pageEventBus.emit).not.toHaveBeenCalledWith(MessageActions.PAGE_TRANSLATE_STOP_AUTO)
+    expect(mocks.handleContextError).not.toHaveBeenCalled()
   })
 
   it('applies a committed revoke from a partial Stop response but preserves active presentation', async () => {
@@ -305,6 +359,7 @@ describe('PageTranslationView page action', () => {
       action: MessageActions.PAGE_RESTORE,
     }, { returnFailureResponse: true })
     expect(pageEventBus.emit).not.toHaveBeenCalledWith(MessageActions.PAGE_RESTORE)
+    expect(mocks.handleContextError).not.toHaveBeenCalled()
   })
 
   it('keeps Restore for fatal partial output', () => {
