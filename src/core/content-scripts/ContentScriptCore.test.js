@@ -9,6 +9,9 @@ vi.mock('@/core/managers/content/FeatureManager.js', () => ({
   FeatureManager: { getInstance: () => featureManagerMock },
 }));
 
+const isUrlAllowedAsync = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock('@/features/exclusion/utils/exclusion-utils.js', () => ({ isUrlAllowedAsync }));
+
 import { ContentScriptCore } from './ContentScriptCore.js';
 import { IFrameContentScriptCore } from './IFrameContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
@@ -86,6 +89,60 @@ describe('Vue infrastructure frame contract', () => {
     iframe.registerCoreHandlers();
     expect(iframeHandler.registerHandler).not.toHaveBeenCalledWith(MessageActions.DESKTOP_FAB_GET_STATUS, expect.any(Function));
     expect(iframeHandler.registerHandler).not.toHaveBeenCalledWith(MessageActions.DESKTOP_FAB_SET_OVERRIDE, expect.any(Function));
+  });
+
+  it('answers selected-text requests with the trimmed page selection only on the main-frame core', async () => {
+    const core = ContentScriptCore();
+    const messageHandler = { registerHandler: vi.fn() };
+    core.messageHandler = messageHandler;
+    await core.registerCoreHandlers();
+
+    const getSelectedText = new Map(messageHandler.registerHandler.mock.calls)
+      .get(MessageActions.GET_SELECTED_TEXT);
+    expect(getSelectedText).toBeTypeOf('function');
+
+    const paragraph = document.createElement('p');
+    paragraph.textContent = '  Guten Morgen  ';
+    document.body.appendChild(paragraph);
+    try {
+      window.getSelection().removeAllRanges();
+      expect(await getSelectedText()).toEqual({ selectedText: '' });
+
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      window.getSelection().addRange(range);
+      expect(await getSelectedText()).toEqual({ selectedText: 'Guten Morgen' });
+    } finally {
+      window.getSelection().removeAllRanges();
+      paragraph.remove();
+    }
+
+    const iframe = IFrameContentScriptCore();
+    const iframeHandler = { registerHandler: vi.fn() };
+    iframe.messageHandler = iframeHandler;
+    iframe.registerCoreHandlers();
+    expect(iframeHandler.registerHandler).not.toHaveBeenCalledWith(MessageActions.GET_SELECTED_TEXT, expect.any(Function));
+  });
+
+  it('does not read the selection unless the page policy allows it', async () => {
+    // isUrlAllowedAsync is false for an excluded site, with the extension turned off
+    // (isCurrentPageExcluded excludes every page then), and when the policy can't be read.
+    isUrlAllowedAsync.mockResolvedValueOnce(false);
+    const core = ContentScriptCore();
+    const messageHandler = { registerHandler: vi.fn() };
+    core.messageHandler = messageHandler;
+    await core.registerCoreHandlers();
+    const getSelectedText = new Map(messageHandler.registerHandler.mock.calls)
+      .get(MessageActions.GET_SELECTED_TEXT);
+
+    const getSelection = vi.spyOn(window, 'getSelection');
+    try {
+      expect(await getSelectedText()).toEqual({ selectedText: '' });
+      expect(isUrlAllowedAsync).toHaveBeenCalledWith(window.location.href);
+      expect(getSelection).not.toHaveBeenCalled();
+    } finally {
+      getSelection.mockRestore();
+    }
   });
 
   it('iframe content core does not expose Vue loading', () => {

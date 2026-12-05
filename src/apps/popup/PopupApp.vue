@@ -351,6 +351,54 @@ const applyThemeLazy = async (theme) => {
 };
 
 /**
+ * Use the active tab's selected text as the popup source and translate it.
+ * Runs after the popup is shown; leaves it unchanged when the tab has no
+ * selection or cannot report one, or when the user has used the popup
+ * (any pointer, key, input or click event; assistive technology can activate
+ * a button with a click alone) before the reply arrives, even if the popup's
+ * state is back where it started.
+ */
+const USER_INPUT_EVENTS = ['pointerdown', 'keydown', 'input', 'click']
+const pickUpPageSelection = async () => {
+  const startSource = translation.sourceText.value
+  const startView = activeView.value
+  let userActed = false
+  const markUserActed = () => { userActed = true }
+  USER_INPUT_EVENTS.forEach((type) => document.addEventListener(type, markUserActed, true))
+
+  let selectedText = ''
+  try {
+    const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true })
+    if (!activeTab?.id) return
+    // A selection that arrives seconds after opening would surprise the user.
+    const response = await sendMessage({
+      action: 'getSelectedText',
+      data: { tabId: activeTab.id }
+    }, { timeout: 2000 })
+    selectedText = response?.data?.selectedText || ''
+  } catch (error) {
+    logger.debug('[PopupApp] Could not read the page selection:', error)
+    return
+  } finally {
+    USER_INPUT_EVENTS.forEach((type) => document.removeEventListener(type, markUserActed, true))
+  }
+  if (!selectedText) return
+
+  const userTookOver = userActed
+    || translation.sourceText.value !== startSource
+    || activeView.value !== startView
+    || translation.isTranslating?.value
+    || isLiveDubbingBusy.value
+  if (userTookOver) return
+
+  // Show the selection for this opening only; the saved view preference stays as it is.
+  activeView.value = 'translate'
+  translation.sourceText.value = selectedText
+  translation.triggerTranslation(sourceLanguage.value, targetLanguage.value, currentProvider.value)
+    .catch((error) => handleError(error, 'popup-translation'))
+}
+
+/**
  * Main initialization sequence for the popup
  */
 const initialize = async () => {
@@ -385,6 +433,7 @@ const initialize = async () => {
       currentProvider.value = settings.TRANSLATION_API
     }
     await translation.initializeSessionState()
+    void pickUpPageSelection()
 
     // Step 5: Global Event Listeners (e.g., clearing fields from other components)
     tracker.addEventListener(document, 'clear-storage', async (event) => {

@@ -28,3 +28,27 @@ export async function checkUrlExclusionAsync(url) {
     return false;
   }
 }
+
+/**
+ * Ask the background whether the page is explicitly allowed. Unlike checkUrlExclusionAsync,
+ * this fails closed: a failed, missing or unsuccessful policy reply counts as not allowed.
+ * Use it before reading page content on behalf of another extension view.
+ *
+ * @param {string} url - The URL to check
+ * @returns {Promise<boolean>} - True only when the policy answered that the page is not excluded
+ */
+export async function isUrlAllowedAsync(url) {
+  try {
+    const browserAPI = typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null);
+    if (!browserAPI?.runtime?.sendMessage) return false;
+
+    const response = await browserAPI.runtime.sendMessage({
+      action: 'isCurrentPageExcluded',
+      data: { url: url || window.location.href }
+    });
+
+    return response?.success === true && response.excluded === false;
+  } catch {
+    return false;
+  }
+}

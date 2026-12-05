@@ -7,6 +7,8 @@ let mockSettingsStore
 let mockUnifiedTranslation
 let mockLanguageDefaults
 const useUnifiedTranslationMock = vi.hoisted(() => vi.fn())
+const popupSendMessage = vi.hoisted(() => vi.fn())
+const tabsQuery = vi.hoisted(() => vi.fn())
 const translationViewFocus = vi.hoisted(() => vi.fn())
 const popupTrackedEventListeners = vi.hoisted(() => [])
 const liveDubbingViewLifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0, stopCalls: 0 }))
@@ -34,7 +36,7 @@ vi.mock('@/features/settings/composables/useLanguageDefaults.js', () => ({
 
 vi.mock('@/shared/messaging/composables/useMessaging.js', () => ({
   useMessaging: () => ({
-    sendMessage: vi.fn()
+    sendMessage: popupSendMessage
   })
 }))
 
@@ -173,6 +175,9 @@ vi.mock('webextension-polyfill', () => ({
   default: {
     runtime: {
       getURL: vi.fn((path) => path)
+    },
+    tabs: {
+      query: tabsQuery
     }
   }
 }))
@@ -215,9 +220,15 @@ describe('PopupApp', () => {
       translatedText: ref('bonjour'),
       clearTranslation: vi.fn().mockResolvedValue(undefined),
       initializeSessionState: vi.fn().mockResolvedValue(undefined),
+      triggerTranslation: vi.fn().mockResolvedValue(true),
       lastTranslation: ref({ source: 'hello' })
     }
     useUnifiedTranslationMock.mockClear()
+    tabsQuery.mockReset().mockResolvedValue([{ id: 7 }])
+    popupSendMessage.mockReset().mockResolvedValue({
+      success: true,
+      data: { selectedText: '', hasSelection: false, tabId: 7 }
+    })
     translationViewFocus.mockClear()
     popupLogger.debug.mockClear()
     popupLogger.info.mockClear()
@@ -1041,5 +1052,281 @@ describe('PopupApp', () => {
 
     expect(liveDubbingViewLifecycle.mounts).toBe(1)
     expect(liveDubbingViewLifecycle.unmounts).toBe(0)
+  })
+
+  describe('active tab selection', () => {
+    const selectionResponse = (selectedText) => ({
+      success: true,
+      data: { selectedText, hasSelection: selectedText.length > 0, tabId: 7 }
+    })
+
+    it('uses the selected page text as the source and translates it after restoring the session', async () => {
+      const order = []
+      mockUnifiedTranslation.initializeSessionState.mockImplementation(async () => {
+        order.push('restore')
+      })
+      popupSendMessage.mockImplementation(async (message) => {
+        order.push(message.action)
+        return selectionResponse('Guten Morgen')
+      })
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(tabsQuery).toHaveBeenCalledWith({ active: true, currentWindow: true })
+      expect(popupSendMessage).toHaveBeenCalledWith({ action: 'getSelectedText', data: { tabId: 7 } }, { timeout: 2000 })
+      expect(order).toEqual(['restore', 'getSelectedText'])
+      expect(mockUnifiedTranslation.sourceText.value).toBe('Guten Morgen')
+      expect(mockUnifiedTranslation.triggerTranslation).toHaveBeenCalledExactlyOnceWith('fr', 'de', 'google')
+      expect(wrapper.findComponent({ name: 'TranslationView' }).exists()).toBe(true)
+    })
+
+    it('keeps the restored popup state when the page has no selection', async () => {
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(popupSendMessage).toHaveBeenCalledWith({ action: 'getSelectedText', data: { tabId: 7 } }, { timeout: 2000 })
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.translatedText.value).toBe('bonjour')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      expect(wrapper.findComponent({ name: 'TranslationView' }).exists()).toBe(true)
+    })
+
+    it('keeps the restored popup state when the selection cannot be read', async () => {
+      popupSendMessage.mockRejectedValue(new Error('Content script not available'))
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      expect(wrapper.find('.error-container').exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'TranslationView' }).exists()).toBe(true)
+    })
+
+    it('does not ask for a selection when there is no active tab', async () => {
+      tabsQuery.mockResolvedValue([])
+
+      mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(popupSendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'getSelectedText' }))
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['with its restored translation', 'bonjour'],
+      ['without a translation yet', '']
+    ])('translates the selection with the current languages and provider when the restored draft is the same text, %s', async (_label, restoredTranslation) => {
+      // The restored translation may come from other languages or another provider.
+      mockUnifiedTranslation.translatedText.value = restoredTranslation
+      mockSettingsStore.settings.TRANSLATION_API = 'deepl'
+      popupSendMessage.mockResolvedValue(selectionResponse('hello'))
+
+      mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).toHaveBeenCalledExactlyOnceWith('fr', 'de', 'deepl')
+    })
+
+    it('shows and translates a selection when the saved view is Live Dubbing, without changing the saved view', async () => {
+      mockSettingsStore.settings.POPUP_ACTIVE_VIEW = 'live-dubbing'
+      popupSendMessage.mockResolvedValue(selectionResponse('Guten Morgen'))
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expectActiveView(wrapper, 'translate')
+      expect(mockUnifiedTranslation.sourceText.value).toBe('Guten Morgen')
+      expect(mockUnifiedTranslation.triggerTranslation).toHaveBeenCalledExactlyOnceWith('fr', 'de', 'google')
+      expect(mockSettingsStore.updateSettingAndPersist)
+        .not.toHaveBeenCalledWith('POPUP_ACTIVE_VIEW', expect.anything())
+    })
+
+    it('keeps the saved Live Dubbing view when the page has no selection', async () => {
+      mockSettingsStore.settings.POPUP_ACTIVE_VIEW = 'live-dubbing'
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(popupSendMessage).toHaveBeenCalledWith({ action: 'getSelectedText', data: { tabId: 7 } }, { timeout: 2000 })
+      expectActiveView(wrapper, 'live-dubbing')
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+    })
+
+    it('shows the popup while the selection lookup is still pending, then keeps it unchanged when the reply is empty', async () => {
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(popupSendMessage).toHaveBeenCalledWith({ action: 'getSelectedText', data: { tabId: 7 } }, { timeout: 2000 })
+      expect(wrapper.find('.loading-spinner-stub').exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'TranslationView' }).exists()).toBe(true)
+
+      reply.resolve(selectionResponse(''))
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+    })
+
+    it('ignores a selection that arrives after the user edited the source', async () => {
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+
+      mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      mockUnifiedTranslation.sourceText.value = 'typed by the user'
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('typed by the user')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+    })
+
+    describe('when the user uses the popup before the reply, even if its state ends where it started', () => {
+      const userInput = (type, target = document.body) => {
+        target.dispatchEvent(new Event(type, { bubbles: true }))
+      }
+      const openWithHeldReply = async (savedView = 'translate') => {
+        mockSettingsStore.settings.POPUP_ACTIVE_VIEW = savedView
+        const reply = deferred()
+        popupSendMessage.mockReturnValue(reply.promise)
+        const wrapper = mount(PopupApp, { attachTo: document.body })
+        await flushPromises()
+        await flushPromises()
+        return { reply, wrapper }
+      }
+      const answerWithSelection = async (reply) => {
+        reply.resolve(selectionResponse('Guten Morgen'))
+        await flushPromises()
+      }
+
+      it('keeps the draft after the user edits it and undoes the edit', async () => {
+        const { reply, wrapper } = await openWithHeldReply()
+
+        userInput('keydown')
+        mockUnifiedTranslation.sourceText.value = 'hello!'
+        userInput('input')
+        mockUnifiedTranslation.sourceText.value = 'hello'
+        await answerWithSelection(reply)
+
+        expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+        expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+        wrapper.unmount()
+      })
+
+      it('does not start a translation after the user cancels a manual one', async () => {
+        const { reply, wrapper } = await openWithHeldReply()
+        const view = wrapper.findComponent({ name: 'TranslationView' })
+
+        userInput('pointerdown', view.element)
+        view.vm.$emit('translate')
+        userInput('pointerdown', view.element)
+        view.vm.$emit('cancel')
+        await answerWithSelection(reply)
+
+        expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+        expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+        wrapper.unmount()
+      })
+
+      it('keeps the view the user chose after switching away and back', async () => {
+        const { reply, wrapper } = await openWithHeldReply('live-dubbing')
+
+        userInput('pointerdown', wrapper.find('.switch-to-translate').element)
+        await wrapper.find('.switch-to-translate').trigger('click')
+        userInput('pointerdown', wrapper.find('.switch-to-live-dubbing').element)
+        await wrapper.find('.switch-to-live-dubbing').trigger('click')
+        await answerWithSelection(reply)
+
+        expectActiveView(wrapper, 'live-dubbing')
+        expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+        wrapper.unmount()
+      })
+
+      it('stays on Live Dubbing after the user changes its target language', async () => {
+        const { reply, wrapper } = await openWithHeldReply('live-dubbing')
+
+        userInput('pointerdown', wrapper.find('.live-dubbing-view-stub').element)
+        wrapper.findComponent({ name: 'LiveDubbingView' }).vm.$emit('update:targetLanguage', 'es')
+        await flushPromises()
+        await answerWithSelection(reply)
+
+        expectActiveView(wrapper, 'live-dubbing')
+        expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+        expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+        wrapper.unmount()
+      })
+
+      it('keeps the view the user chose after switching away and back with clicks alone', async () => {
+        const { reply, wrapper } = await openWithHeldReply('live-dubbing')
+
+        await wrapper.find('.switch-to-translate').trigger('click')
+        await wrapper.find('.switch-to-live-dubbing').trigger('click')
+        await answerWithSelection(reply)
+
+        expectActiveView(wrapper, 'live-dubbing')
+        expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+        wrapper.unmount()
+      })
+
+      it('does not start a translation after the user starts and cancels one with clicks alone', async () => {
+        const { reply, wrapper } = await openWithHeldReply()
+        const view = wrapper.findComponent({ name: 'TranslationView' })
+
+        // Stands in for the view's Translate and Cancel buttons, activated without a pointer or key event.
+        userInput('click', view.element)
+        view.vm.$emit('translate')
+        userInput('click', view.element)
+        view.vm.$emit('cancel')
+        await answerWithSelection(reply)
+
+        expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+        expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+        wrapper.unmount()
+      })
+
+      it('still applies the selection when nothing was touched', async () => {
+        const { reply, wrapper } = await openWithHeldReply()
+
+        await answerWithSelection(reply)
+
+        expect(mockUnifiedTranslation.sourceText.value).toBe('Guten Morgen')
+        expect(mockUnifiedTranslation.triggerTranslation).toHaveBeenCalledExactlyOnceWith('fr', 'de', 'google')
+        wrapper.unmount()
+      })
+    })
+
+    it('ignores a selection that arrives while a translation is already running', async () => {
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+      mockUnifiedTranslation.isTranslating = ref(false)
+
+      mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      mockUnifiedTranslation.isTranslating.value = true
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+    })
   })
 })
