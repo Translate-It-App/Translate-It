@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 
 import { createRegionExecutionRequest, EXECUTION_SCOPE, isRegionExecutionRequest, REGION_EXECUTION_TARGET } from './regionExecutionRequest.js'

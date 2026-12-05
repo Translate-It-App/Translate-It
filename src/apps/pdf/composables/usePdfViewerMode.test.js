@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { usePdfViewerMode, VIEWER_ROLE } from './usePdfViewerMode.js'
 

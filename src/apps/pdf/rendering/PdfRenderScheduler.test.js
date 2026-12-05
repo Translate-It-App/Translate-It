@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { PDF_RENDER_JOB_STATE } from './PdfRenderJobState.js'
 import { PDF_RENDER_PRIORITY_GROUP, PdfRenderScheduler } from './PdfRenderScheduler.js'

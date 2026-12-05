@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createPdfStatusBannerController } from './pdfStatusBanner.js'
 import { PDF_NOTIFICATION_BODY_TYPE } from '../notifications/PdfNotificationBodyType.js'
