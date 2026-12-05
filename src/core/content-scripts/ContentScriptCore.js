@@ -62,6 +62,14 @@ export function ContentScriptCore() {
       }
     });
 
+    this.messageHandler.registerHandler(MessageActions.GET_SELECTED_TEXT, async () => {
+      // This core stays alive on excluded pages (and with the extension turned
+      // off); read the page only when the policy explicitly allows it.
+      const { isUrlAllowedAsync } = await import('@/features/exclusion/utils/exclusion-utils.js');
+      if (!await isUrlAllowedAsync(window.location.href)) return { selectedText: '' };
+      return { selectedText: window.getSelection()?.toString().trim() || '' };
+    });
+
     this.messageHandler.registerHandler(MessageActions.SPA_NAVIGATION, async (message) => {
       const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
       const featureManager = FeatureManager.getInstance();
