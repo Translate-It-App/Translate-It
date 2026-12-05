@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import enMessages from '../../../_locales/en/messages.json';
 import faMessages from '../../../_locales/fa/messages.json';

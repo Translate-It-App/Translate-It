@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { isLocalDeterministicValidationError } from './ValidationPolicy.js';
 import { ErrorTypes } from './ErrorTypes.js';
