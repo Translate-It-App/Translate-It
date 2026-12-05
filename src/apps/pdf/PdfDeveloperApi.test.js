@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { PDF_DEVELOPER_CAPABILITY, PdfDeveloperApi } from './PdfDeveloperApi.js'
 import { createPdfRegion } from '@/features/pdf-translation/core/PdfRegion.js'

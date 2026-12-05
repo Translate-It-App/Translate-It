@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import * as sass from 'sass'
 import { dirname, resolve } from 'node:path'

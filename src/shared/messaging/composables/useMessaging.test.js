@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useMessaging } from './useMessaging.js';
 import { sendMessage as sendUnifiedMessage } from '../core/UnifiedMessaging.js';

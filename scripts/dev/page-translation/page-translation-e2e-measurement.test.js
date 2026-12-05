@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { cleanupMeasurementBeforeResources, completeTranslationMeasurement, drainAndDisconnectMeasurementObservers, findFinalTranslationTerminal, groupMutationRecords, isDuplicateAcceptedMutation, summarizeAcceptanceTimes, trackAcceptedTarget, trackCohortAcceptedTarget } from './e2e-benchmark/measurement-lifecycle.mjs';
 

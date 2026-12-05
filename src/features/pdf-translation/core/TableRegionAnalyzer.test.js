@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { analyzeTableRegions, enrichBlocksWithTableMetadata } from './TableRegionAnalyzer.js'
 

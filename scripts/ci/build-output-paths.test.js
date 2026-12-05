@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { mergeConfig, resolveConfig } from 'vite'
 import { readFileSync } from 'node:fs'

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { PDF_RENDER_JOB_STATE, PdfRenderJobState } from './PdfRenderJobState.js'
 

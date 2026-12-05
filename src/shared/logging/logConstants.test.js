@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { LOG_CATEGORIES, LOG_COMPONENTS } from './logConstants.js';
 

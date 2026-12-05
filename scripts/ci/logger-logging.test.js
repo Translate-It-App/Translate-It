@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logError, logInfo, logStep, logSuccess } from '../shared/logger.mjs';
 

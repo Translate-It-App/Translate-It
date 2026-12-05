@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';

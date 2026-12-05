@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { createProviderExecutionMetadataRef, createTranslationOperation, deriveRecoverySummary, recordProviderCompletion, RecoveryFinalOutcome, ParentCandidateState, publishProviderExecutionMetadata } from './TranslationOperation.js'
 import { CompletionTermination, createCompletionRecord } from './CompletionContract.js'

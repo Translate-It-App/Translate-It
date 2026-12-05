@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { PdfRegionOcrExecutor } from './PdfRegionOcrExecutor.js'
 import { createPdfRegion } from './PdfRegion.js'

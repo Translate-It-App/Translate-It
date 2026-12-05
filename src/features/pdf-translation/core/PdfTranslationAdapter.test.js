@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { PdfTranslationAdapter } from './PdfTranslationAdapter.js'
 import { TranslationBatcher } from '@/features/translation/core/utils/TranslationBatcher.js'

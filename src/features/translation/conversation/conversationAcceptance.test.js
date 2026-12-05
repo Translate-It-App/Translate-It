@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConversationAcceptanceHandoff } from './ConversationAcceptanceHandoff.js'
 import { ConversationAcceptanceHandle, AcceptanceResult } from './ConversationAcceptanceHandle.js'

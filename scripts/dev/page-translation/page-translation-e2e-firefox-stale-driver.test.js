@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { assertFirefoxProbeModeFlags, replacementRequiredCapabilities, staleSuccessRequiredCapabilities } from './e2e-firefox/capabilities.mjs';

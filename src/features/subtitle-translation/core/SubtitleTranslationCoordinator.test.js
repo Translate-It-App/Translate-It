@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { subtitleTranslationCoordinator } from './SubtitleTranslationCoordinator.js';
 import { SubtitleProgressTracker } from './SubtitleProgressTracker.js';

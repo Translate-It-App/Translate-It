@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { buildPdfLogicalBlocks } from './PdfLogicalBlockBuilder.js'
 import { createPdfLogicalBlock } from './PdfLogicalBlock.js'

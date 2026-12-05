@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { restoreSnapshotsMatch, runOfflineSoak, RESOURCE_COMPONENTS, SCENARIO_NAMES } from './e2e-benchmark/offline-soak.mjs';
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { SubtitleProviderLimitsResolver } from './SubtitleProviderLimitsResolver.js';
 import { PROVIDER_CONFIGURATIONS } from '@/features/translation/core/ProviderConfigurations.js';

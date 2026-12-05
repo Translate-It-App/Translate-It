@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { RegionComparisonRunner, RegionComparisonSession, REGION_COMPARISON_RUNNER_STATUS } from './RegionComparisonRunner.js'
 import { createRegionExecutionRequest, REGION_EXECUTION_TARGET } from './composables/regionExecutionRequest.js'

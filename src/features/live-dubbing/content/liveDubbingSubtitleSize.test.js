@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
   LIVE_DUBBING_SUBTITLE_SIZE_DEFAULT,

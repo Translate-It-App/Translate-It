@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveDubbingCleanupManager } from './LiveDubbingCleanupManager.js';
 import { LIVE_DUBBING_OWNER } from '../constants.js';

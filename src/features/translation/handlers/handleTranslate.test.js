@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleTranslate } from './handleTranslate.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';

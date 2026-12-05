@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MessageHandler } from '@/shared/messaging/core/MessageHandler.js'
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js'

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { storageManager } from '@/shared/storage/core/StorageCore.js';
 import { runSettingsMigrations } from '@/shared/config/settingsMigrations.js';

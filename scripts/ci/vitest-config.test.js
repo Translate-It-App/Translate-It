@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { globSync } from 'glob'
 import { resolve } from 'node:path'

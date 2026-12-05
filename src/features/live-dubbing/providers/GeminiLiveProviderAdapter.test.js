@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GEMINI_LIVE_AUDIO_MIME_TYPE,

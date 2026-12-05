@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync, getLanguageDetectionPreferencesAsync, TranslationMode } from '@/shared/config/config.js';
 import { LanguageDetectionService } from '@/shared/services/LanguageDetectionService.js';

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveDubbingCoordinator } from './LiveDubbingCoordinator.js';
 import { LiveDubbingController } from '../offscreen/LiveDubbingController.js';

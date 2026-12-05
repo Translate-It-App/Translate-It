@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { getFirstMissingSetting } from './providerValidator.js';
 import { findProviderById } from '@/features/translation/providers/ProviderManifest.js';

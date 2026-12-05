@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { isStrictScored, makeReport, matchesExpected, scoreAccuracy } from './language-detection-benchmark/report.mjs';
 import { baseDataset, dataset, datasetGaps, regressionSamples, scriptSamples, supportedLanguages } from './language-detection-benchmark/dataset.mjs';

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { LiveDubbingController } from './LiveDubbingController.js';
 import { LiveDubbingAudioEngine } from './LiveDubbingAudioEngine.js';

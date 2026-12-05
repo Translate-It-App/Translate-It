@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { createRegionComparisonArtifact, REGION_COMPARISON_ARTIFACT_TYPE } from './RegionComparisonArtifact.js'
 

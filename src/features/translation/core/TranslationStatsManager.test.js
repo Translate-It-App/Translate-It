@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TranslationCallPurpose } from '../providers/ProviderConstants.js';
 import { RecoveryFinalOutcome } from '../ir/TranslationOperation.js';

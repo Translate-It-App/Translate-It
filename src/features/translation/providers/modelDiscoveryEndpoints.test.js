@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { CONFIG } from '@/shared/config/config.js';
 import { isOfficialDeepSeekEndpoint, isOfficialGeminiEndpoint } from './modelDiscoveryEndpoints.js';
