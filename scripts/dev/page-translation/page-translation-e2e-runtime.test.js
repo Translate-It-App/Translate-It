@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { targetTexts } from './e2e-benchmark/fixture.mjs';
 import { mapEdgeResponse, validateTranslation } from './e2e-benchmark/metrics.mjs';

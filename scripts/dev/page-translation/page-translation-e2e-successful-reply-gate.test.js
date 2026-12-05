@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { createSuccessfulReplyGate } from './e2e-benchmark/successful-reply-gate.mjs';
 

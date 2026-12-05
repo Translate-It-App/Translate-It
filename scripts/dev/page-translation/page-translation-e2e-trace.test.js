@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { installCallThrough, installTimedCallThrough, makeTrace } from './e2e-benchmark/trace.mjs';
 
