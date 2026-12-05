@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { classifyPdfLoadFailure } from './PdfLoadFailure.js'
 

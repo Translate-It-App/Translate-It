@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { buildPageLayoutModel, isPageLayoutModel, createEmptyPageLayoutModel, REGION_TYPE_UNKNOWN } from './PageLayoutModel.js'
 import { createEmptyStructuredLayoutModel } from './StructuredLayoutModel.js'
