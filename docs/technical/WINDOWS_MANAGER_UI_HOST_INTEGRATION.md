@@ -166,7 +166,7 @@ The WindowsManager system is fully integrated with the centralized **Error Manag
 1.  **Unified Classification**: All errors are matched to types via `ErrorMatcher` to determine if they are fatal, silent, or require settings.
 2.  **Consistent UI Messages**: Instead of manual error string building, `ErrorHandler.getErrorForUI()` is used to provide localized, user-friendly messages.
 3.  **Context-Aware Actions**: The system automatically determines if a "Retry" or "Settings" button should be displayed in the translation window based on the error type (e.g., Network Error vs. Invalid API Key).
-4.  **Silent Context Handling**: Extension reload/context errors are handled silently via `ExtensionContextManager` to prevent UI glitches.
+4.  **Context Invalidation**: Passive and automatic context failures stay silent. Explicit user actions and interrupted user-requested translations may opt into the shared refresh warning through `ExtensionContextManager`; transient messaging failures and user cancellation remain silent. See the [shared context invalidation policy](ERROR_MANAGEMENT_SYSTEM.md#3-extensioncontextmanager).
 
 ### Example: Error Event
 ```javascript
