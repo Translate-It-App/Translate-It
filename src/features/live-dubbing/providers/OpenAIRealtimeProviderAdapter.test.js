@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import {
   OPENAI_REALTIME_EVENTS_CHANNEL,
