@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { createParserSnapshot } from '../providers/utils/ParserSnapshot.js'
 import { createManifestView, createRequestUnitManifest } from '../ir/RequestUnitManifest.js'
