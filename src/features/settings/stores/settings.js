@@ -571,6 +571,11 @@ export const useSettingsStore = defineStore('settings', () => {
       throw error
     }
   }
+
+  const getFreshSetting = async (key) => {
+    const stored = await storageManager.getFresh(key)
+    return stored?.[key]
+  }
   
   const updateMultipleSettings = async (updates) => {
     try {
@@ -1372,6 +1377,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setProviderCategoryCollapsed,
     isSettingDirty,
     updateSettingAndPersist,
+    getFreshSetting,
     updateMultipleSettings,
     resetSettings,
     exportSettings,

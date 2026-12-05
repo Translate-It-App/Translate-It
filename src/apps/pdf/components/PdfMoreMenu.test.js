@@ -1,6 +1,10 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import PdfMoreMenu from './PdfMoreMenu.vue'
+
+vi.mock('@/composables/shared/useUnifiedI18n.js', () => ({
+  useUnifiedI18n: () => ({ t: (_key, fallback) => fallback })
+}))
 
 describe('PdfMoreMenu', () => {
   async function openMenu(wrapper) {
@@ -26,6 +30,26 @@ describe('PdfMoreMenu', () => {
     expect(menu.text()).toContain('Settings')
     expect(menu.text()).not.toContain('Clear Cache')
     expect(menu.text()).toContain('Language: EN → FA')
+    expect(menu.text()).toContain('Page Translation (Experimental)')
+    const toggle = menu.find('[role="menuitemcheckbox"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(toggle.find('.pdf-toolbar__menu-item-check').text()).toBe('')
+  })
+
+  it('emits an accessible page translation toggle intent without a loaded document', async () => {
+    const wrapper = mount(PdfMoreMenu)
+    await openMenu(wrapper)
+    const toggle = wrapper.find('[role="menuitemcheckbox"]')
+    expect(toggle.attributes('aria-label')).toBe('Page Translation (Experimental)')
+    await toggle.trigger('click')
+    expect(wrapper.emitted('update:page-translation-enabled')?.[0]).toEqual([true])
+  })
+
+  it('exposes the enabled state through aria-checked', async () => {
+    const wrapper = mount(PdfMoreMenu, { props: { pageTranslationEnabled: true } })
+    await openMenu(wrapper)
+    expect(wrapper.find('[role="menuitemcheckbox"]').attributes('aria-checked')).toBe('true')
+    expect(wrapper.find('.pdf-toolbar__menu-item-check').text()).toBe('✓')
   })
 
   it('shows Clear Cache inside the Developer section when debug mode is enabled', async () => {

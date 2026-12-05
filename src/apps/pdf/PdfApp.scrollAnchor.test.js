@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { computed, defineComponent, h, nextTick, ref } from 'vue'
+import { computed, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import PdfApp from './PdfApp.vue'
 
 // jsdom does not implement matchMedia — stub it before component mount
@@ -41,7 +41,9 @@ const browserTabStateMock = vi.hoisted(() => ({
 }))
 const settingsStoreMock = vi.hoisted(() => ({
   isDarkTheme: false,
-  settings: { THEME: 'auto', DEBUG_MODE: false },
+  isInitialized: true,
+  settings: { THEME: 'auto', DEBUG_MODE: false, PDF_PAGE_TRANSLATION_ENABLED: true },
+  loadSettings: vi.fn(() => Promise.resolve(settingsStoreMock.settings)),
   updateSettingAndPersist: vi.fn().mockResolvedValue(true)
 }))
 const ocrStoreMock = vi.hoisted(() => ({
@@ -355,6 +357,15 @@ function createMocks({
   hasDocument = true,
   sessionAsRef = false
 } = {}) {
+  settingsStoreMock.settings = reactive({
+    THEME: 'auto',
+    DEBUG_MODE: false,
+    PDF_PAGE_TRANSLATION_ENABLED: true
+  })
+  settingsStoreMock.isInitialized = true
+  settingsStoreMock.loadSettings.mockReset()
+  settingsStoreMock.loadSettings.mockImplementation(() => Promise.resolve(settingsStoreMock.settings))
+
   const sessionMock = {
     getPageViewport: vi.fn(() => mockPdfViewport),
     getPageContentSource: vi.fn(() => pageContentSourceMock.PDF_TEXT),
@@ -521,6 +532,22 @@ function createMocks({
       expect(layout.translatedPaneRef.scrollTop).toBe(100)
       expect(mockLayoutSyncFromPane).not.toHaveBeenCalled()
 
+      wrapper.unmount()
+    })
+
+    it('returns to Original when translation is disabled during a content-view transition', async () => {
+      const wrapper = mountInMode({ contentView: 'original', selectedLayoutMode: 'single' })
+      await flushPromises()
+      const toolbar = wrapper.findComponent({ name: 'PdfToolbar' })
+
+      toolbar.vm.$emit('content-view-change', 'translation')
+      settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
+      await flushPromises()
+      await flushPromises()
+      await waitAnimationFrame()
+
+      expect(mockViewerMode.contentView.value).toBe('original')
+      expect(mockViewerMode.selectedLayoutMode.value).toBe('single')
       wrapper.unmount()
     })
 

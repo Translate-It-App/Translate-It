@@ -3598,6 +3598,9 @@
   "pdf_app_title": {
     "message": "نمایشگر PDF"
   },
+  "pdf_page_translation_experimental": {
+    "message": "ترجمه صفحه (آزمایشی)"
+  },
   "pdf_tab_title": {
     "message": "PDF"
   },

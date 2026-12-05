@@ -3600,6 +3600,9 @@
   "pdf_app_title": {
     "message": "PDFビューアー"
   },
+  "pdf_page_translation_experimental": {
+    "message": "ページ翻訳（実験的）"
+  },
   "pdf_tab_title": {
     "message": "PDF"
   },

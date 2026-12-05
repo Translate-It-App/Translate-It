@@ -608,6 +608,39 @@ describe('Settings Store', () => {
   it('should initialize with default settings', () => {
     const store = useSettingsStore();
     expect(store.settings.THEME).toBe('auto');
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+  });
+
+  it('persists and restores the PDF page translation preference without replacing other settings', async () => {
+    const store = useSettingsStore();
+    store.settings.TARGET_LANGUAGE = 'de';
+    await store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true);
+    expect(storageManager.set).toHaveBeenCalledWith({ PDF_PAGE_TRANSLATION_ENABLED: true });
+
+    storageManager.get.mockResolvedValueOnce({
+      PDF_PAGE_TRANSLATION_ENABLED: true,
+      TARGET_LANGUAGE: 'de'
+    });
+    store.$reset();
+    await store.loadSettings();
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true);
+    expect(store.settings.TARGET_LANGUAGE).toBe('de');
+  });
+
+  it('reads a fresh setting value from durable storage', async () => {
+    const store = useSettingsStore();
+    storageManager.getFresh.mockResolvedValueOnce({ PDF_PAGE_TRANSLATION_ENABLED: true });
+
+    await expect(store.getFreshSetting('PDF_PAGE_TRANSLATION_ENABLED')).resolves.toBe(true);
+    expect(storageManager.getFresh).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED');
+  });
+
+  it('defaults the PDF page translation preference off when loading an existing settings snapshot', async () => {
+    storageManager.get.mockResolvedValueOnce({ TARGET_LANGUAGE: 'de' });
+    const store = useSettingsStore();
+    await store.loadSettings();
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+    expect(store.settings.TARGET_LANGUAGE).toBe('de');
   });
 
   it('should not seed non-editable prompt wrappers into default settings', () => {

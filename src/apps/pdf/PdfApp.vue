@@ -7,13 +7,14 @@
       :is-loading="isLoading"
       :is-translating="isTranslating"
       :can-translate-visible-pages="canTranslateVisiblePages"
-      :can-export="canExport"
+      :can-export="pageTranslationEnabled && canExport"
       :ocr-view-model="toolbarOcrModel"
       :content-view="contentView"
       :layout-mode="selectedLayoutMode"
       :zoom-mode="zoomMode"
       :zoom-percent="zoomPercent"
-      :show-translation-option="hasTranslationContent"
+      :show-translation-option="pageTranslationEnabled && hasTranslationContent"
+      :page-translation-enabled="pageTranslationEnabled"
       :has-outline="hasOutline"
       :is-outline-visible="isOutlineVisible"
       :execution-mode="executionMode"
@@ -29,7 +30,7 @@
       @translate-visible="handleTranslateVisiblePages"
       @cancel-translation="handleCancelTranslation"
       @content-view-change="onContentViewChange"
-      @layout-mode-change="handleLayoutModeChange"
+      @layout-mode-change="onLayoutModeChange"
       @zoom-step="handleZoomStep"
       @zoom-change="handleZoomChange"
       @export-txt="handleExportTxt"
@@ -51,6 +52,7 @@
       @previous-page="navigateToPage(currentPageNumber - 1)"
       @next-page="navigateToPage(currentPageNumber + 1)"
       @go-to-page="navigateToPage($event)"
+      @update:page-translation-enabled="handlePageTranslationEnabledChange"
     >
       <template #leading>
         <PdfAppBrand
@@ -433,7 +435,7 @@ function writeCurrentViewerState() {
   writeViewerStateToUrl(createViewerState({
     documentIdentity: session.documentIdentity,
     currentPage: currentPageNumber.value,
-    contentView: contentView.value,
+    contentView: pageTranslationEnabled.value ? contentView.value : CONTENT_VIEW.ORIGINAL,
   }))
 }
 
@@ -504,7 +506,7 @@ const {
   onOcrComplete: async ({ pageNumbers } = {}) => {
     activeProgressCancel = null
     refreshOcrPageData(pageNumbers)
-    if (hasTranslationContent.value && (
+    if (pageTranslationEnabled.value && hasTranslationContent.value && (
       contentView.value === CONTENT_VIEW.ORIGINAL ||
       contentView.value === CONTENT_VIEW.TRANSLATED_PDF
     )) await revealTranslation()
@@ -594,14 +596,72 @@ usePdfKeyboard({
   })
 
 function onContentViewChange(value) {
+  if (value !== CONTENT_VIEW.ORIGINAL && !pageTranslationEnabled.value) return
   handleContentViewChange(value)
   writeCurrentViewerState()
+}
+
+function onLayoutModeChange(value) {
+  if (value === LAYOUT_MODE.SIDE_BY_SIDE && !pageTranslationEnabled.value) return
+  handleLayoutModeChange(value)
+}
+
+async function handlePageTranslationEnabledChange(enabled) {
+  if (typeof enabled !== 'boolean') return
+  const intent = ++pageTranslationPreferenceIntent
+  pageTranslationPreferenceOverride.value = enabled
+  if (settingsStore.isInitialized) settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = enabled
+
+  const write = pageTranslationPreferenceWriteQueue.catch(() => {}).then(async () => {
+    try {
+      if (!settingsStore.isInitialized) {
+        await settingsStore.loadSettings()
+        persistedPageTranslationPreference = settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED === true
+        if (intent !== pageTranslationPreferenceIntent) return
+      }
+      if (intent !== pageTranslationPreferenceIntent) return
+
+      settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = enabled
+      await settingsStore.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', enabled)
+    } catch (error) {
+      if (intent === pageTranslationPreferenceIntent) {
+        try {
+          const durableValue = await settingsStore.getFreshSetting('PDF_PAGE_TRANSLATION_ENABLED')
+          if (intent !== pageTranslationPreferenceIntent) return
+          if (typeof durableValue === 'boolean') persistedPageTranslationPreference = durableValue
+        } catch {
+          if (intent !== pageTranslationPreferenceIntent) return
+          // Keep the last confirmed durable value when fresh storage is unavailable.
+        }
+        if (intent !== pageTranslationPreferenceIntent) return
+        settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = persistedPageTranslationPreference
+        pageTranslationPreferenceOverride.value = null
+      }
+      throw error
+    }
+    // Every completed write changes durable state, even when a newer intent is queued.
+    persistedPageTranslationPreference = enabled
+    if (intent !== pageTranslationPreferenceIntent) return
+    settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = enabled
+    pageTranslationPreferenceOverride.value = null
+  })
+  pageTranslationPreferenceWriteQueue = write.catch(() => {})
+  void write.catch(error => {
+    logger.warn('Failed to persist PDF_PAGE_TRANSLATION_ENABLED:', error)
+  })
 }
 
 const isDragOver = ref(false)
 const isOutlineVisible = ref(false)
 
 const settingsStore = useSettingsStore()
+const pageTranslationPreferenceOverride = ref(null)
+const pageTranslationEnabled = computed(() => pageTranslationPreferenceOverride.value
+  ?? settingsStore.settings?.PDF_PAGE_TRANSLATION_ENABLED === true)
+let pageTranslationGeneration = 0
+let pageTranslationPreferenceIntent = 0
+let pageTranslationPreferenceWriteQueue = Promise.resolve()
+let persistedPageTranslationPreference = settingsStore.settings?.PDF_PAGE_TRANSLATION_ENABLED === true
 const isDebugMode = computed(() => settingsStore.settings?.DEBUG_MODE === true)
 
 let removeThemeMessageListener = null
@@ -612,6 +672,12 @@ let isAlive = true
 watch(() => settingsStore.settings.THEME, (theme) => {
   applyTheme(theme || 'auto')
 }, { immediate: true })
+
+watch(() => settingsStore.settings?.PDF_PAGE_TRANSLATION_ENABLED, (enabled) => {
+  if (pageTranslationPreferenceOverride.value === null && typeof enabled === 'boolean') {
+    persistedPageTranslationPreference = enabled
+  }
+}, { flush: 'sync' })
 
 // Language preloading utility — matches PopupApp/SidepanelApp pattern
 const usePreloadLanguages = async () => {
@@ -828,7 +894,7 @@ async function restoreViewerState() {
   }
 
   if (isMatch) {
-    setContentView(pending.contentView)
+    setContentView(pageTranslationEnabled.value ? pending.contentView : CONTENT_VIEW.ORIGINAL)
     await nextTick()
     const layoutCommit = await waitForInitialLayoutCommit()
     if (layoutCommit?.cancelled) return
@@ -1289,22 +1355,26 @@ function handleTranslatedPaneCurrentPageChange(pageNumber) {
   handleCurrentPageChange(pageNumber)
 }
 
-async function revealTranslation() {
+async function revealTranslation(expectedGeneration = pageTranslationGeneration) {
+  if (!pageTranslationEnabled.value || expectedGeneration !== pageTranslationGeneration) return
   const targetPage = currentPageNumber.value
   const transitionDocumentGeneration = session.documentGeneration
   await handleContentViewChange(CONTENT_VIEW.TRANSLATION)
+  if (!pageTranslationEnabled.value || expectedGeneration !== pageTranslationGeneration) return
   if (!isSideBySide.value) {
     await handleLayoutModeChange(LAYOUT_MODE.SIDE_BY_SIDE)
   }
-  await commitTransitionPage(targetPage, transitionDocumentGeneration)
+  if (!pageTranslationEnabled.value || expectedGeneration !== pageTranslationGeneration) return
+  await commitTransitionPage(targetPage, transitionDocumentGeneration, expectedGeneration)
 }
 
-async function commitTransitionPage(targetPage, transitionDocumentGeneration) {
+async function commitTransitionPage(targetPage, transitionDocumentGeneration, expectedPageTranslationGeneration) {
   if (!Number.isInteger(targetPage) || targetPage < 1) return
 
   const layoutCommit = await waitForInitialLayoutCommit()
   if (layoutCommit?.cancelled) return
   if (session.documentGeneration !== transitionDocumentGeneration) return
+  if (expectedPageTranslationGeneration !== pageTranslationGeneration || !pageTranslationEnabled.value) return
   navigateToPage(targetPage)
 }
 
@@ -1316,24 +1386,34 @@ async function getTranslationPresentationError(summary) {
 }
 
 function handleTranslateVisiblePages() {
+  if (!pageTranslationEnabled.value) return
+  const operationGeneration = pageTranslationGeneration
+  const operationDocumentGeneration = session.documentGeneration
   presentation.present(DomainEvents.translationOutcomeCleared())
   presentation.present(DomainEvents.translationStarted())
   let completionHandled = false
+  const isCurrentPageTranslation = () => !completionHandled
+    && cancelActivePageTranslation === cancelOperation
+    && pageTranslationEnabled.value
+    && pageTranslationGeneration === operationGeneration
+    && session.documentGeneration === operationDocumentGeneration
   const cancelOperation = () => {
-    if (completionHandled || activeProgressCancel !== cancelOperation) return true
+    if (completionHandled || cancelActivePageTranslation !== cancelOperation) return true
 
     completionHandled = true
     void cancelTranslation()
-    presentation.present(DomainEvents.activityCompleted())
+    if (activeProgressCancel === cancelOperation) {
+      presentation.present(DomainEvents.activityCompleted())
+      activeProgressCancel = null
+    }
     if (cancelActivePageTranslation === cancelOperation) cancelActivePageTranslation = null
-    if (activeProgressCancel === cancelOperation) activeProgressCancel = null
     return true
   }
 
   cancelActivePageTranslation = cancelOperation
   activeProgressCancel = cancelOperation
   void translateVisiblePages().then(async () => {
-    if (completionHandled || activeProgressCancel !== cancelOperation) return
+    if (!isCurrentPageTranslation()) return
 
     const summary = translationSummary.value
     if (summary?.failureReason === 'cancelled') return
@@ -1344,6 +1424,7 @@ function handleTranslateVisiblePages() {
     )
     if (summary?.status === 'partial') {
       const error = await getTranslationPresentationError(summary)
+      if (!isCurrentPageTranslation()) return
       if (error !== null) {
         presentation.present(DomainEvents.translationPartial({
           occurrenceId: summary.translationOccurrenceId,
@@ -1352,9 +1433,10 @@ function handleTranslateVisiblePages() {
           reason: summary.failureReason
         }))
       }
-      if (shouldRevealTranslatedContent) await revealTranslation()
+      if (shouldRevealTranslatedContent) await revealTranslation(operationGeneration)
     } else if (summary?.status === 'error') {
       const error = await getTranslationPresentationError(summary)
+      if (!isCurrentPageTranslation()) return
       if (error !== null) {
         presentation.present(DomainEvents.translationFailed({
           occurrenceId: summary.translationOccurrenceId,
@@ -1364,12 +1446,15 @@ function handleTranslateVisiblePages() {
         }))
       }
     } else if (summary?.status === 'translated') {
-      if (shouldRevealTranslatedContent) await revealTranslation()
+      if (shouldRevealTranslatedContent) await revealTranslation(operationGeneration)
     }
   }).finally(() => {
-    if (!completionHandled && activeProgressCancel === cancelOperation) {
+    if (!completionHandled) {
       completionHandled = true
-      presentation.present(DomainEvents.activityCompleted())
+      if (activeProgressCancel === cancelOperation) {
+        presentation.present(DomainEvents.activityCompleted())
+        activeProgressCancel = null
+      }
     }
     if (cancelActivePageTranslation === cancelOperation) cancelActivePageTranslation = null
     if (activeProgressCancel === cancelOperation) activeProgressCancel = null
@@ -1380,7 +1465,17 @@ function handleCancelTranslation() {
   return cancelActivePageTranslation?.() === true
 }
 
+watch(pageTranslationEnabled, (enabled) => {
+  if (enabled) return
+  pageTranslationGeneration += 1
+  handleCancelTranslation()
+  if (contentView.value !== CONTENT_VIEW.ORIGINAL) {
+    onContentViewChange(CONTENT_VIEW.ORIGINAL)
+  }
+}, { flush: 'sync', immediate: true })
+
 async function handleExportTxt() {
+  if (!pageTranslationEnabled.value) return
   if (await exportTxt()) {
     presentation.present(DomainEvents.exportCompleted({ format: 'txt' }))
   } else if (exportError.value) {
@@ -1389,6 +1484,7 @@ async function handleExportTxt() {
 }
 
 async function handleExportMarkdown() {
+  if (!pageTranslationEnabled.value) return
   if (await exportMarkdown()) {
     presentation.present(DomainEvents.exportCompleted({ format: 'markdown' }))
   } else if (exportError.value) {
@@ -1397,6 +1493,7 @@ async function handleExportMarkdown() {
 }
 
 async function handleExportHtml() {
+  if (!pageTranslationEnabled.value) return
   const canvasDataUrls = pdfViewerRef.value?.collectCanvasDataUrls?.() || new Map()
   if (await exportHtml(canvasDataUrls)) {
     presentation.present(DomainEvents.exportCompleted({ format: 'html' }))
@@ -1425,6 +1522,17 @@ onMounted(async () => {
     history.scrollRestoration = 'manual'
     managesScrollRestoration = true
   }
+
+  try {
+    await settingsStore.loadSettings()
+    if (pageTranslationPreferenceIntent === 0) {
+      persistedPageTranslationPreference = settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED === true
+    }
+  } catch (error) {
+    logger.error('Failed to initialize PDF viewer settings.', error)
+  }
+
+  if (!isAlive) return
 
   // Preload languages asynchronously — LanguageSelector expects cached values
   usePreloadLanguages().catch(() => {})

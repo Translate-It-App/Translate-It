@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount as mountComponent } from '@vue/test-utils'
 
 const settingsStoreMock = vi.hoisted(() => ({
   settings: { MODE_PROVIDERS: {}, TRANSLATION_API: 'googlev2', DEBUG_MODE: false },
@@ -69,6 +69,16 @@ function createDeferred() {
   return { promise, resolve, reject }
 }
 
+function mount(component, options = {}) {
+  if (component === PdfToolbar) {
+    options = {
+      ...options,
+      props: { pageTranslationEnabled: true, ...options.props }
+    }
+  }
+  return mountComponent(component, options)
+}
+
 describe('PdfToolbar', () => {
   beforeEach(() => {
     settingsStoreMock.settings.MODE_PROVIDERS = {}
@@ -111,6 +121,17 @@ describe('PdfToolbar', () => {
     expect(wrapper.find('.pdf-toolbar__button[aria-label="More actions"]').exists()).toBe(true)
 
     expect(wrapper.find('.pdf-toolbar__mode-button--active').exists()).toBe(true)
+  })
+
+  it('hides page translation controls when the experimental feature is off', () => {
+    const wrapper = mount(PdfToolbar, {
+      props: { fileName: 'demo.pdf', pageTranslationEnabled: false, showTranslationOption: false }
+    })
+    expect(wrapper.findComponent({ name: 'ProviderSelector' }).exists()).toBe(false)
+    expect(wrapper.find('.pdf-toolbar__view-mode--desktop').classes()).toContain('pdf-toolbar__view-mode--hidden')
+    expect(wrapper.find('.pdf-toolbar__view-mode--mobile select').attributes('tabindex')).toBe('-1')
+    expect(wrapper.find('.pdf-toolbar__mode-group--layout').attributes('aria-hidden')).toBe('true')
+    expect(wrapper.find('.pdf-toolbar__mode-group--layout button').attributes('tabindex')).toBe('-1')
   })
 
   it('renders each logical group once with its assigned controls', () => {

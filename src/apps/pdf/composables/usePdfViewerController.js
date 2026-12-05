@@ -40,6 +40,7 @@ export function usePdfViewerController() {
   const pdfFingerprint = ref('')
   const pageMetrics = ref([])
   const isTranslating = ref(false)
+  let translationRequestGeneration = 0
   const translationSummary = ref({
     status: 'idle',
     translatedCount: 0,
@@ -278,6 +279,7 @@ export function usePdfViewerController() {
       isLoading.value = true
       error.value = ''
       loadFailure.value = null
+      translationRequestGeneration += 1
       await pdfTranslationCoordinator.cancelActiveTranslation('document-replaced')
       resetLoadedDocument()
 
@@ -356,25 +358,33 @@ export function usePdfViewerController() {
     }
 
     error.value = ''
+    const requestGeneration = ++translationRequestGeneration
+    const isCurrentRequest = () => requestGeneration === translationRequestGeneration
 
     try {
       isTranslating.value = true
       const provider = await getEffectiveProviderAsync(TranslationMode.PDF)
+      if (!isCurrentRequest()) return false
       const optimizationLevel = await getProviderOptimizationLevelAsync(provider)
+      if (!isCurrentRequest()) return false
       const translationIntent = await buildTranslationSettings({
         provider,
         sourceLanguage: pdfSourceLanguage.value,
         targetLanguage: pdfTargetLanguage.value,
         optimizationLevel
       })
-      translationSummary.value = await pdfTranslationCoordinator.translateVisibleBlocks({
+      if (!isCurrentRequest()) return false
+      const summary = await pdfTranslationCoordinator.translateVisibleBlocks({
         sourceLanguage: pdfSourceLanguage.value,
         targetLanguage: pdfTargetLanguage.value,
         translationIntent
       })
+      if (!isCurrentRequest()) return false
+      translationSummary.value = summary
       pdfHistoryManager.updateAfterTranslation(pdfDocumentSession).catch(() => {})
       return true
     } catch (translateError) {
+      if (!isCurrentRequest()) return false
       logger.error('Failed to translate visible PDF blocks:', translateError)
       translationSummary.value = {
         status: 'error',
@@ -389,7 +399,7 @@ export function usePdfViewerController() {
       return false
     } finally {
       translationTick.value += 1
-      isTranslating.value = false
+      if (isCurrentRequest()) isTranslating.value = false
     }
   }
 
@@ -420,11 +430,13 @@ export function usePdfViewerController() {
   }
 
   async function cancelTranslation() {
+    const cancellationGeneration = ++translationRequestGeneration
     await pdfTranslationCoordinator.cancelActiveTranslation('user-cancel')
-    isTranslating.value = false
+    if (cancellationGeneration === translationRequestGeneration) isTranslating.value = false
   }
 
   async function cleanup() {
+    translationRequestGeneration += 1
     await pdfTranslationCoordinator.cancelActiveTranslation('viewer-cleanup')
     await pdfDocumentSession.destroy()
     resetLoadedDocument()

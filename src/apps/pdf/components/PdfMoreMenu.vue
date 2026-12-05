@@ -33,6 +33,20 @@
         <button
           class="pdf-toolbar__export-item pdf-toolbar__menu-row"
           type="button"
+          role="menuitemcheckbox"
+          :aria-checked="pageTranslationEnabled"
+          :aria-label="t('pdf_page_translation_experimental', 'Page Translation (Experimental)')"
+          @click="emit('update:page-translation-enabled', !pageTranslationEnabled)"
+        >
+          <span
+            class="pdf-toolbar__menu-item-check"
+            aria-hidden="true"
+          >{{ pageTranslationEnabled ? '✓' : '' }}</span>
+          <span class="pdf-toolbar__menu-row-label">{{ t('pdf_page_translation_experimental', 'Page Translation (Experimental)') }}</span>
+        </button>
+        <button
+          class="pdf-toolbar__export-item pdf-toolbar__menu-row"
+          type="button"
           @click="close(); handleOpenLanguageSettings()"
         >
           <span class="pdf-toolbar__menu-row-label">Language: {{ languageSummarySource }} → {{ languageSummaryTarget }}</span>
@@ -161,12 +175,14 @@
 <script setup>
 import { computed, ref } from 'vue'
 import ToolbarMenu from '@/components/base/ToolbarMenu/ToolbarMenu.vue'
+import { useUnifiedI18n } from '@/composables/shared/useUnifiedI18n.js'
 import './PdfMoreMenu.scss'
 
 const TOOLTIP_MORE = 'More actions'
 
 const props = defineProps({
   fileName: { type: String, default: '' },
+  pageTranslationEnabled: { type: Boolean, default: false },
   isLoading: { type: Boolean, default: false },
   canExport: { type: Boolean, default: false },
   sourceLanguage: { type: String, default: 'auto' },
@@ -189,10 +205,12 @@ const emit = defineEmits([
   'open-settings',
   'request-document-info',
   'open-language-settings',
+  'update:page-translation-enabled',
   'open'
 ])
 
 const moreMenuRef = ref(null)
+const { t } = useUnifiedI18n()
 const isExportSubmenuOpen = ref(false)
 const exportTriggerRef = ref(null)
 const exportFlyoutRef = ref(null)

@@ -3600,6 +3600,9 @@
   "pdf_app_title": {
     "message": "PDF Viewer"
   },
+  "pdf_page_translation_experimental": {
+    "message": "Page Translation (Experimental)"
+  },
   "pdf_tab_title": {
     "message": "PDF"
   },
