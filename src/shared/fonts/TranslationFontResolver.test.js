@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { resolveTranslationFontFamily } from './TranslationFontResolver.js';
 import { systemFontDetector } from './SystemFontDetector.js';
