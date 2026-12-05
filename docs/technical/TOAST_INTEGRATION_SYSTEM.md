@@ -427,6 +427,21 @@ textSelectionHandler.onSelectionComplete = (selection) => {
 };
 ```
 
+### Context Invalidation Warnings
+
+Context invalidation notification ownership and opt-in rules are defined in the
+[Error Management System](ERROR_MANAGEMENT_SYSTEM.md#3-extensioncontextmanager).
+For the content UI, opted-in permanent invalidation is routed through
+`NotificationManager` to the top-frame notification host with the stable ID
+`extension-update-warning`; the host passes that ID to Vue Sonner and suppresses
+repeated message/type notifications for one second. This duplicate check is
+stored on the local `window`, so it is frame-local and is not a cross-origin
+iframe deduplication guarantee. When the top frame is inaccessible, notification
+routing may remain in the originating frame.
+
+PDF selection-window translation uses its own PDF toast presentation path and
+the same stable notification ID; it does not rely on this content toast host.
+
 ## 🧪 Testing and Debugging
 
 ### Debug Information

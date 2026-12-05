@@ -578,13 +578,25 @@ DomTranslatorAdapter
   -> releases active root
 
 ExtensionContextManager
-  -> canonical user recovery guidance
+  -> canonical, opt-in refresh guidance
 ```
 
 Finalization revalidates operation/context ownership before direction, state,
 completion, or success side effects. Context loss preserves committed DOM and
 does not automatically revert it. Unsafe runtime cancellation is not attempted
 once the extension context is already invalid.
+
+When permanent context invalidation interrupts an active translation request,
+the manager routes the failure through `ExtensionContextManager` with
+`notifyUser: true`, so the request can show the shared refresh warning. If the
+watchdog detects invalidation while no translation is active, it completes
+emergency UI cleanup first and then requests the same warning. For an active
+translation, the watchdog cleans up without issuing a second warning; the
+request's terminal context failure owns that feedback. User cancellation and
+internal abort remain silent and use the existing `cancel` cleanup path.
+Neither invalidation nor cancellation reverts already committed parents. See
+the [shared context invalidation policy](ERROR_MANAGEMENT_SYSTEM.md#3-extensioncontextmanager)
+for notification gating and delivery.
 
 ## Revert
 

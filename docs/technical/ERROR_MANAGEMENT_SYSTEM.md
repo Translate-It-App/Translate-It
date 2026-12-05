@@ -166,7 +166,12 @@ if (displayError) {
 - Not every subsystem uses the translation public-error contract. Local and non-translation errors may remain feature-local and pass directly to `ErrorHandler`, which keeps its existing classification, message-resolution, and display-strategy behavior.
 
 ### 3. ExtensionContextManager
-The `ExtensionContextManager` provides automatic protection against "Extension Context Invalidated" errors and ensures the UI remains stable after an update.
+The `ExtensionContextManager` classifies context-related failures and protects
+the UI after extension reloads. A **permanent context invalidation** means the
+extension context is gone (for example, `Extension context invalidated` or an
+unavailable runtime API). A **transient messaging failure** means only that a
+message could not be delivered (for example, a missing receiver or closed
+message channel); it does not mark the live context invalid.
 
 #### A. Environment Auto-Detection
 The system identifies the current context via `getActiveEnvironment()`:
@@ -178,16 +183,32 @@ The system identifies the current context via `getActiveEnvironment()`:
 - **Problem**: Calling the native API after an update returns "invalid" or causes "Denying load" red errors.
 - **Solution**: `safeGetURL` detects context death and returns a **Base64 Fallback Icon** to prevent broken images and 404 network errors.
 
-#### C. Automated User Notifications
-`handleContextError(error, context)` automatically notifies the user based on the environment:
-- **In Content**: Shows a localized Toast Notification.
-- **In Background**: Shows a native System Notification (using `browser.notifications`).
-- **Deduplication**: Implements a 7.5s cooldown to prevent spamming the user if multiple components fail at once.
+#### C. Context Invalidation Notifications
+Context invalidation is **silent by default**. Callers that own an explicit
+user action own its warning decision; when invalidation interrupts a
+user-requested translation, that request's feature workflow owns the decision.
+Either may opt into refresh guidance with `{ notifyUser: true }`. This opt-in
+only produces a warning for permanent invalidation in the content environment;
+transient messaging failures remain silent even when the caller opts in.
+Passive validity checks, background/automatic operations, user cancellation,
+and cleanup do not own a user notification and stay silent.
+
+The content warning is routed through `NotificationManager` to the top-frame
+notification host with the stable ID `extension-update-warning`. The host
+renders it as a warning toast; its notification ID supports replacement and
+deduplication at the host, while the content host also suppresses repeated
+message/type notifications within a one-second frame-local window. This is not
+a time-based cooldown or a cross-origin, cross-frame deduplication guarantee.
+PDF selection-window translations use the PDF UI's own warning-toast
+presentation path with the same stable ID rather than the content notification
+host. There is no background system-notification path for context invalidation.
 
 ```javascript
 if (ExtensionContextManager.isContextError(error)) {
-  // This will log as DEBUG and show appropriate UI/System feedback
-  ExtensionContextManager.handleContextError(error, 'module:action');
+  // Only a user-visible action/request owner opts into refresh guidance.
+  ExtensionContextManager.handleContextError(error, 'module:user-action', {
+    notifyUser: true,
+  });
 }
 ```
 
@@ -237,7 +258,9 @@ To add a new error pattern (e.g., from a new Provider like Anthropic):
 | `ErrorMessages.js` | **Localization (i18n)**. Resolves `ErrorType` → localized/fallback public message. Does not own public exposure policy, raw-message safety, or display strategy. |
 | `ErrorDisplayStrategies.js` | Decides: Toast vs UI? Severity level? Retry allowed? Does not decide raw-message safety. |
 | `ErrorHandler.js` | **Logic Controller**. Coordinates Matcher, Strategy, and Messages to deliver final UI output. |
-| `extensionContext.js` | **Context Shield**. Handles reloads, environment detection, and asset safety. |
+| `extensionContext.js` | **Context Shield**. Classifies context errors, handles reload state, environment detection, and asset safety. |
+| `contextErrorHandler.js` | Logs context failures, marks permanent invalidation, and conditionally routes opted-in refresh guidance. |
+| `NotificationManager.js` / content notification host | Routes content warnings to the top-frame toast host and renders/deduplicates notifications. |
 
 Dependency direction (conceptual ownership/data flow, **not** literal import order):
 

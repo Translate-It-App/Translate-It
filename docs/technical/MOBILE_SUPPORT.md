@@ -101,6 +101,18 @@ Using the **Visual Viewport API**, the system identifies when a virtual keyboard
 
 ---
 
+## Context Invalidation and Input Draft Recovery
+
+The manual Input view follows the [shared context invalidation policy](ERROR_MANAGEMENT_SYSTEM.md#3-extensioncontextmanager).
+If a translation request encounters permanent extension-context invalidation,
+the current unsaved input is copied to a temporary in-memory recovery draft
+before the sheet closes. The draft can be restored when the user returns to
+Input through the Dashboard; it is not documented as persistent across reloads
+or browser restarts. A transient messaging failure does not close the sheet or
+save a recovery draft, so the current input remains available for retry.
+
+---
+
 ## Development Guide
 
 ### Adding a New View
