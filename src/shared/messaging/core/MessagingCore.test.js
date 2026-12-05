@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { MessageFormat, generateMessageId, reconstructTranslationError } from './MessagingCore.js';
 import { MessageActions } from './MessageActions.js';
