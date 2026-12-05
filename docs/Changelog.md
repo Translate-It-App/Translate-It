@@ -1,8 +1,13 @@
-#### Unreleased
+#### v1.29.1 – Released on December 05, 2026
 
 ##### Added
 
 - Added a [Show Update Notifications](#/advance?highlight=SHOW_UPDATE_NOTIFICATIONS) setting, disabled by default.
+
+##### Changed
+
+- Made PDF Page Translation an experimental feature, disabled by default.
+- Improved translation reliability, website compatibility, and overall usability.
 
 ---
 
