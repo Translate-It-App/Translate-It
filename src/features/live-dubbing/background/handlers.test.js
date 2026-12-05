@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./GeminiLiveBootstrapService.js', () => ({
   geminiLiveBootstrapService: { mintEphemeralToken: vi.fn() },
