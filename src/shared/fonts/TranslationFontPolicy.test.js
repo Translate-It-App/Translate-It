@@ -17,27 +17,27 @@ const setPseudoContent = (element, pseudo, content) => {
 
 const setComputedFontFamily = (element, fontFamily) => fontFamilyOverrides.set(element, fontFamily);
 
+beforeEach(() => {
+  pseudoContentOverrides = new WeakMap();
+  fontFamilyOverrides = new WeakMap();
+  computedStyleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+    if (pseudo) {
+      return { content: pseudoContentOverrides.get(element)?.get(pseudo) ?? 'none' };
+    }
+    const computed = nativeGetComputedStyle(element, pseudo);
+    return {
+      ...computed,
+      fontFamily: fontFamilyOverrides.get(element) ?? computed.fontFamily,
+    };
+  });
+});
+
+afterEach(() => {
+  computedStyleSpy.mockRestore();
+  computedStyleSpy = null;
+});
+
 describe('getTranslationFontTarget', () => {
-  beforeEach(() => {
-    pseudoContentOverrides = new WeakMap();
-    fontFamilyOverrides = new WeakMap();
-    computedStyleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
-      if (pseudo) {
-        return { content: pseudoContentOverrides.get(element)?.get(pseudo) ?? 'none' };
-      }
-      const computed = nativeGetComputedStyle(element, pseudo);
-      return {
-        ...computed,
-        fontFamily: fontFamilyOverrides.get(element) ?? computed.fontFamily,
-      };
-    });
-  });
-
-  afterEach(() => {
-    computedStyleSpy.mockRestore();
-    computedStyleSpy = null;
-  });
-
   it('allows a single meaningful direct TextNode', () => {
     const element = document.createElement('span');
     element.textContent = 'source';
