@@ -75,7 +75,7 @@ const attachedWrappers = []
     providerId: { type: String, default: '' },
     startDisabled: { type: Boolean, default: false }
   },
-  emits: ['busy-change', 'status-resolved'],
+  emits: ['busy-change', 'status-resolved', 'status-settled'],
   data() {
     return { instanceId: 0 }
   },
@@ -996,9 +996,17 @@ describe('LiveDubbingView', () => {
     expect(original.props('disabled')).toBe(true)
 
     const control = wrapper.findComponent({ name: 'LiveDubbingControl' })
+    control.vm.$emit('status-settled', 'unavailable')
+    await nextTick()
+    expect(original.props('disabled')).toBe(true)
+    expect(wrapper.emitted('status-resolved')).toBeUndefined()
+
     control.vm.$emit('status-resolved')
     await nextTick()
     expect(original.props('disabled')).toBe(false)
+    expect(wrapper.emitted('status-resolved')).toEqual([[]])
+    control.vm.$emit('status-settled', 'busy')
+    expect(wrapper.emitted('status-settled')).toEqual([['unavailable'], ['busy']])
 
     await wrapper.setProps({ providerId: 'gemini' })
     await wrapper.setProps({ providerId: 'openai' })

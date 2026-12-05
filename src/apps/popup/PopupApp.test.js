@@ -11,7 +11,13 @@ const popupSendMessage = vi.hoisted(() => vi.fn())
 const tabsQuery = vi.hoisted(() => vi.fn())
 const translationViewFocus = vi.hoisted(() => vi.fn())
 const popupTrackedEventListeners = vi.hoisted(() => [])
-const liveDubbingViewLifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0, stopCalls: 0 }))
+const popupTrackedTimeouts = vi.hoisted(() => [])
+const liveDubbingViewLifecycle = vi.hoisted(() => ({
+  mounts: 0,
+  unmounts: 0,
+  stopCalls: 0,
+  resolveStatusOnMount: true
+}))
 const popupLogger = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),
@@ -59,15 +65,27 @@ vi.mock('@/features/tts/core/TTSGlobalManager.js', () => ({
   })
 }))
 
-vi.mock('@/composables/core/useResourceTracker.js', () => ({
-  useResourceTracker: () => ({
-    trackTimeout: vi.fn(),
-    addEventListener: vi.fn((target, type, listener) => {
-      target.addEventListener(type, listener)
-      popupTrackedEventListeners.push([target, type, listener])
-    })
-  })
-}))
+vi.mock('@/composables/core/useResourceTracker.js', async () => {
+  const { onBeforeUnmount } = await import('vue')
+  return {
+    useResourceTracker: () => {
+      const resources = []
+      onBeforeUnmount(() => resources.forEach(cleanup => cleanup()))
+      return {
+        trackTimeout: vi.fn((callback, delay) => {
+          popupTrackedTimeouts.push({ callback, delay })
+          return popupTrackedTimeouts.length
+        }),
+        clearTimer: vi.fn(),
+        trackResource: vi.fn((_id, cleanup) => resources.push(cleanup)),
+        addEventListener: vi.fn((target, type, listener) => {
+          target.addEventListener(type, listener)
+          popupTrackedEventListeners.push([target, type, listener])
+        })
+      }
+    }
+  }
+})
 
 vi.mock('@/composables/shared/useFont.js', () => ({
   useGlobalFont: () => ({
@@ -155,9 +173,12 @@ vi.mock('@/components/popup/LiveDubbingView.vue', () => ({
   default: {
     name: 'LiveDubbingView',
     props: ['targetLanguage', 'targetLanguagePending', 'providerId'],
-    emits: ['busy-change', 'update:targetLanguage'],
+    emits: ['busy-change', 'status-settled', 'update:targetLanguage'],
     mounted() {
       liveDubbingViewLifecycle.mounts += 1
+      if (liveDubbingViewLifecycle.resolveStatusOnMount) {
+        this.$emit('status-settled', 'idle')
+      }
     },
     unmounted() {
       liveDubbingViewLifecycle.unmounts += 1
@@ -209,10 +230,12 @@ describe('PopupApp', () => {
     popupTrackedEventListeners.splice(0).forEach(([target, type, listener]) => {
       target.removeEventListener(type, listener)
     })
+    popupTrackedTimeouts.splice(0)
     vi.stubGlobal('__BROWSER__', 'chrome')
     liveDubbingViewLifecycle.mounts = 0
     liveDubbingViewLifecycle.unmounts = 0
     liveDubbingViewLifecycle.stopCalls = 0
+    liveDubbingViewLifecycle.resolveStatusOnMount = true
     mockUnifiedTranslation = {
       sourceLanguage: ref('fr'),
       targetLanguage: ref('de'),
@@ -1107,15 +1130,64 @@ describe('PopupApp', () => {
       expect(wrapper.findComponent({ name: 'TranslationView' }).exists()).toBe(true)
     })
 
+    it('keeps the restored popup state when the selection lookup times out', async () => {
+      popupSendMessage.mockRejectedValue(new Error('Message timed out'))
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.translatedText.value).toBe('bonjour')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      expect(wrapper.find('.error-container').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
     it('does not ask for a selection when there is no active tab', async () => {
       tabsQuery.mockResolvedValue([])
+      const removeEventListener = vi.spyOn(document, 'removeEventListener')
 
-      mount(PopupApp)
+      const wrapper = mount(PopupApp)
       await flushPromises()
       await flushPromises()
 
       expect(popupSendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'getSelectedText' }))
       expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      for (const type of ['pointerdown', 'keydown', 'input', 'click']) {
+        expect(removeEventListener).toHaveBeenCalledWith(type, expect.any(Function), true)
+      }
+      wrapper.unmount()
+      removeEventListener.mockRestore()
+    })
+
+    it('retries initialization without duplicating selection pickup', async () => {
+      mockSettingsStore.loadSettings = vi.fn()
+        .mockRejectedValueOnce(new Error('settings unavailable'))
+        .mockResolvedValue(undefined)
+      popupSendMessage.mockResolvedValue(selectionResponse('Guten Morgen'))
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(wrapper.find('.error-container').exists()).toBe(true)
+      expect(popupSendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'getSelectedText' }))
+
+      await wrapper.find('.retry-button').trigger('click')
+      popupTrackedTimeouts.findLast(({ delay }) => delay === 100).callback()
+      await flushPromises()
+      await flushPromises()
+      await flushPromises()
+
+      expect(wrapper.find('.error-container').exists()).toBe(false)
+      expect(popupSendMessage).toHaveBeenCalledTimes(1)
+      expect(popupSendMessage).toHaveBeenCalledWith(
+        { action: 'getSelectedText', data: { tabId: 7 } },
+        { timeout: 2000 }
+      )
+      expect(mockUnifiedTranslation.triggerTranslation)
+        .toHaveBeenCalledExactlyOnceWith('fr', 'de', 'google')
+      wrapper.unmount()
     })
 
     it.each([
@@ -1196,6 +1268,170 @@ describe('PopupApp', () => {
 
       expect(mockUnifiedTranslation.sourceText.value).toBe('typed by the user')
       expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+    })
+
+    it('waits for the initial Live Dubbing status before applying the selection', async () => {
+      mockSettingsStore.settings.POPUP_ACTIVE_VIEW = 'live-dubbing'
+      liveDubbingViewLifecycle.resolveStatusOnMount = false
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      expectActiveView(wrapper, 'live-dubbing')
+
+      wrapper.findComponent({ name: 'LiveDubbingView' }).vm.$emit('busy-change', true)
+      wrapper.findComponent({ name: 'LiveDubbingView' }).vm.$emit('status-settled', 'busy')
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      expectActiveView(wrapper, 'live-dubbing')
+      wrapper.unmount()
+    })
+
+    it('automatically applies the selection when the initial Live Dubbing status is idle or unavailable', async () => {
+      liveDubbingViewLifecycle.resolveStatusOnMount = false
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      wrapper.findComponent({ name: 'LiveDubbingView' }).vm.$emit('status-settled', 'unavailable')
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('Guten Morgen')
+      expect(mockUnifiedTranslation.triggerTranslation).toHaveBeenCalledExactlyOnceWith('fr', 'de', 'google')
+      wrapper.unmount()
+    })
+
+    it('does not treat a superseded Live Dubbing status read as idle', async () => {
+      liveDubbingViewLifecycle.resolveStatusOnMount = false
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+      wrapper.findComponent({ name: 'LiveDubbingView' }).vm.$emit('status-settled', 'superseded')
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('preserves busy-change state when the status read is superseded', async () => {
+      liveDubbingViewLifecycle.resolveStatusOnMount = false
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+      const liveDubbingView = wrapper.findComponent({ name: 'LiveDubbingView' })
+
+      liveDubbingView.vm.$emit('busy-change', true)
+      await wrapper.vm.$nextTick()
+      liveDubbingView.vm.$emit('status-settled', 'superseded')
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.findComponent({ name: 'TranslationView' }).props('liveDubbingBusy')).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('abandons automatic translation when Live Dubbing status does not settle promptly', async () => {
+      liveDubbingViewLifecycle.resolveStatusOnMount = false
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+      const timeout = popupTrackedTimeouts.findLast(({ delay }) => delay === 1000)
+      expect(timeout).toBeDefined()
+      timeout.callback()
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('keeps the stale-response guard active while waiting for Live Dubbing status', async () => {
+      liveDubbingViewLifecycle.resolveStatusOnMount = false
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+      document.dispatchEvent(new Event('keydown', { bubbles: true }))
+      mockUnifiedTranslation.sourceText.value = 'typed then undone'
+      mockUnifiedTranslation.sourceText.value = 'hello'
+      wrapper.findComponent({ name: 'LiveDubbingView' }).vm.$emit('status-settled', 'idle')
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      wrapper.unmount()
+    })
+
+    it('cleans up selection listeners and ignores a response after unmount', async () => {
+      liveDubbingViewLifecycle.resolveStatusOnMount = false
+      const reply = deferred()
+      popupSendMessage.mockReturnValue(reply.promise)
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+      const removeEventListener = vi.spyOn(document, 'removeEventListener')
+
+      wrapper.unmount()
+
+      for (const type of ['pointerdown', 'keydown', 'input', 'click']) {
+        expect(removeEventListener).toHaveBeenCalledWith(type, expect.any(Function), true)
+      }
+      reply.resolve(selectionResponse('Guten Morgen'))
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.sourceText.value).toBe('hello')
+      expect(mockUnifiedTranslation.triggerTranslation).not.toHaveBeenCalled()
+      expect(popupTrackedTimeouts.some(({ delay }) => delay === 1000)).toBe(false)
+      removeEventListener.mockRestore()
+    })
+
+    it('does not start selection pickup when unmounted during session initialization', async () => {
+      const sessionInitialization = deferred()
+      mockUnifiedTranslation.initializeSessionState.mockReturnValue(sessionInitialization.promise)
+      const wrapper = mount(PopupApp)
+      await flushPromises()
+      await flushPromises()
+
+      expect(mockUnifiedTranslation.initializeSessionState).toHaveBeenCalledOnce()
+      wrapper.unmount()
+      sessionInitialization.resolve()
+      await flushPromises()
+
+      expect(tabsQuery).not.toHaveBeenCalled()
+      expect(popupSendMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'getSelectedText' }),
+        expect.anything()
+      )
     })
 
     describe('when the user uses the popup before the reply, even if its state ends where it started', () => {

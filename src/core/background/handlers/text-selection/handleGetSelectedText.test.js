@@ -3,11 +3,17 @@ import browser from 'webextension-polyfill';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { handleGetSelectedText } from './handleGetSelectedText.js';
 
+const handlerLogger = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+
 vi.mock('webextension-polyfill', () => ({
   default: {
     runtime: { id: 'extension-id', getURL: vi.fn(() => 'chrome-extension://extension-id/') },
     tabs: { sendMessage: vi.fn() },
   },
+}));
+
+vi.mock('@/shared/logging/logger.js', () => ({
+  getScopedLogger: () => handlerLogger,
 }));
 
 // tests/setup.js stubs contextCore so nothing is a context error; this handler's
@@ -22,7 +28,8 @@ describe('handleGetSelectedText', () => {
   });
 
   it('returns the selection reported by the tab content script', async () => {
-    browser.tabs.sendMessage.mockResolvedValue({ selectedText: 'Guten Morgen' });
+    const selectedText = 'private selection content';
+    browser.tabs.sendMessage.mockResolvedValue({ selectedText });
     const sendResponse = vi.fn();
 
     await handleGetSelectedText(message, {}, sendResponse);
@@ -33,8 +40,13 @@ describe('handleGetSelectedText', () => {
     });
     expect(sendResponse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       success: true,
-      data: { selectedText: 'Guten Morgen', hasSelection: true, tabId: 7 },
+      data: { selectedText, hasSelection: true, tabId: 7 },
     }));
+    expect(handlerLogger.debug).toHaveBeenCalledWith('[getSelectedText] Selected text retrieved', {
+      tabId: 7,
+      textLength: selectedText.length,
+    });
+    expect(JSON.stringify(handlerLogger.debug.mock.calls)).not.toContain(selectedText);
   });
 
   it.each([

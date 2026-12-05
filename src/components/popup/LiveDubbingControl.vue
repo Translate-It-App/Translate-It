@@ -196,7 +196,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['busy-change', 'status-resolved'])
+const emit = defineEmits(['busy-change', 'status-resolved', 'status-settled'])
 const { sendMessage } = useMessaging(MessageContexts.POPUP)
 const extensionBrowser = typeof browser !== 'undefined' ? browser : null
 const SAFE_TERMINAL_ERROR = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/
@@ -1099,7 +1099,9 @@ const queryStatus = async (generation = nextOperationGeneration()) => {
   const subtitlesSnapshot = captureSubtitlesSnapshot()
   try {
     const response = await sendMessage({ action: 'GET_LIVE_DUBBING_STATUS' })
-    if (generation !== operationGeneration || statusRead !== mediaRefreshGeneration.value) return false
+    if (generation !== operationGeneration || statusRead !== mediaRefreshGeneration.value) {
+      return { status: 'superseded', resolved: false }
+    }
     applyStatus(response, { syncTerminalOutcome: true, subtitlesSnapshot })
     media.value = response?.media || response?.data?.media || null
     // After status recovery, recover volume if controllable — independent round trip.
@@ -1113,9 +1115,14 @@ const queryStatus = async (generation = nextOperationGeneration()) => {
       resetVolumeState()
       resetDubbedVolumeState()
     }
-    return true
+    return {
+      status: isUnavailable.value ? 'unavailable' : isBusy.value ? 'busy' : 'idle',
+      resolved: true
+    }
   } catch (error) {
-    if (generation !== operationGeneration || statusRead !== mediaRefreshGeneration.value) return false
+    if (generation !== operationGeneration || statusRead !== mediaRefreshGeneration.value) {
+      return { status: 'superseded', resolved: false }
+    }
     state.value = 'unavailable'
     authoritativeStatus.value = null
     if (!isSubtitlesFenced(sessionId.value, subtitlesSnapshot)) {
@@ -1125,7 +1132,7 @@ const queryStatus = async (generation = nextOperationGeneration()) => {
     errorMessage.value = getErrorMessage(error?.message, 'Live dubbing is unavailable.')
     resetVolumeState()
     resetDubbedVolumeState()
-    return false
+    return { status: 'unavailable', resolved: false }
   } finally {
     const pending = pendingLifecycleReads.get(generation) - 1
     if (pending) pendingLifecycleReads.set(generation, pending)
@@ -1338,13 +1345,15 @@ const resolveInitialStatus = async () => {
     if (pendingStatusReveal.value) statusRevealTimerElapsed.value = true
   }, LOADING_PRESENTATION_DELAY_MS)
 
+  let result
   try {
-    const resolved = await queryStatus()
-    if (resolved && !initialStatusResolved) {
+    result = await queryStatus()
+    if (result.resolved && !initialStatusResolved) {
       initialStatusResolved = true
       emit('status-resolved')
     }
   } finally {
+    emit('status-settled', result?.status || 'unavailable')
     clearInitialStatusReveal()
   }
 }
