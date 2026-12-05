@@ -99,6 +99,7 @@ export const createBaseConfig = (browser, options = {}) => {
     build: {
       outDir: options.outDir || `dist/${browser}`,
       emptyOutDir: true,
+      copyPublicDir: false,
       // Force clean rebuild in watch mode
       watch: isWatchMode ? {
         clearScreen: false

@@ -7,6 +7,7 @@ import { generateValidatedManifest } from '../manifest-generator.js'
 import pkg from '../../package.json' with { type: 'json' };
 import projectNaming from '../../scripts/shared/project-names.cjs'
 import buildOutputPaths from '../../scripts/shared/build-output-paths.cjs'
+import isProductionAsset from '../../scripts/shared/production-asset-filter.js'
 
 const { artifactPrefix } = projectNaming.getProjectNames(pkg.name)
 // Production and development builds write to separate directories so an
@@ -296,15 +297,19 @@ export default defineConfig({
         
         // Copy required assets
         const srcDir = process.cwd();
-        await fs.copy(resolve(srcDir, 'src/_locales'), resolve(outDir, '_locales'));
-        await fs.copy(resolve(srcDir, 'src/icons'), resolve(outDir, 'icons'));
+        const publicDir = resolve(srcDir, 'src/public');
+        if (await fs.pathExists(publicDir)) {
+          await fs.copy(publicDir, outDir, { filter: isProductionAsset });
+        }
+        await fs.copy(resolve(srcDir, 'src/_locales'), resolve(outDir, '_locales'), { filter: isProductionAsset });
+        await fs.copy(resolve(srcDir, 'src/icons'), resolve(outDir, 'icons'), { filter: isProductionAsset });
         
         // Copy CSS files for content scripts (CRITICAL FIX)
         const stylesDir = resolve(srcDir, 'src/styles');
         const outStylesDir = resolve(outDir, 'src/styles');
         if (await fs.pathExists(stylesDir)) {
           await fs.ensureDir(outStylesDir);
-          await fs.copy(stylesDir, outStylesDir);
+          await fs.copy(stylesDir, outStylesDir, { filter: isProductionAsset });
           console.log('✅ Copied CSS files from src/styles/ to build directory');
         }
         
@@ -328,7 +333,7 @@ export default defineConfig({
         const tesseractDest = resolve(outDir, 'assets/ocr');
         if (await fs.pathExists(tesseractSrc)) {
           await fs.ensureDir(tesseractDest);
-          await fs.copy(tesseractSrc, tesseractDest);
+          await fs.copy(tesseractSrc, tesseractDest, { filter: isProductionAsset });
           console.log('✅ Copied Tesseract assets to assets/ocr/');
         }
         
