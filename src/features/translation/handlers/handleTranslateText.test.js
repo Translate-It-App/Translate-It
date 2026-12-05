@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleTranslateText } from './handleTranslateText.js';
 import { unifiedTranslationService } from '@/core/services/translation/UnifiedTranslationService.js';

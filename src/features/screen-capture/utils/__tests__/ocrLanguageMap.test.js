@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { toTesseractLanguageCode, OCR_LANGUAGE_MAP, getSupportedOCRCanvasCodes, isLanguageSupported } from '../ocrLanguageMap.js';
 
