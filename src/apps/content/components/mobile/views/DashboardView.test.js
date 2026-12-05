@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
 import DashboardView from './DashboardView.vue';
+import InputView from './InputView.vue';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 
 const mocks = vi.hoisted(() => {
@@ -21,12 +22,15 @@ const mocks = vi.hoisted(() => {
   settingsStore: null,
   sendMessage: vi.fn(),
   sendRegularMessage: vi.fn(),
+  inputSendMessage: vi.fn(),
+  inputCreateMessage: vi.fn(),
   ttsIsPlaying: false,
   ttsStop: vi.fn(),
   loggerError: vi.fn(),
   handleError: vi.fn(),
   extensionContextManager: {
     isContextError: vi.fn(() => false),
+    isPermanentContextInvalidation: vi.fn(() => false),
     handleContextError: vi.fn(),
   },
   };
@@ -45,7 +49,30 @@ vi.mock('@/composables/shared/useUnifiedI18n.js', () => ({
 }));
 
 vi.mock('@/composables/shared/useErrorHandler.js', () => ({
-  useErrorHandler: () => ({ handleError: mocks.handleError }),
+  useErrorHandler: () => ({
+    handleError: mocks.handleError,
+    getErrorForDisplay: vi.fn().mockResolvedValue({ message: 'error' }),
+  }),
+}));
+
+vi.mock('@/composables/shared/useLanguageDefaults.js', async () => {
+  const { ref } = await import('vue');
+  return {
+    useLanguageDefaults: () => ({
+      savedSourceLanguage: ref('auto'),
+      savedTargetLanguage: ref('en'),
+      isReady: ref(false),
+      setSourceLanguageAsDefault: vi.fn(),
+      setTargetLanguageAsDefault: vi.fn(),
+    }),
+  };
+});
+
+vi.mock('@/shared/messaging/composables/useMessaging.js', () => ({
+  useMessaging: () => ({
+    sendMessage: mocks.inputSendMessage,
+    createMessage: mocks.inputCreateMessage,
+  }),
 }));
 
 vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => ({
@@ -71,6 +98,10 @@ vi.mock('@/shared/constants/mobile.js', () => ({
       PAGE_TRANSLATION: 'page-translation',
       INPUT: 'input',
       HISTORY: 'history',
+      DASHBOARD: 'dashboard',
+    },
+    SHEET_STATE: {
+      FULL: 'full',
     },
   },
 }));
@@ -80,6 +111,8 @@ vi.mock('@/shared/config/config.js', () => ({
   TranslationMode: {
     Page: 'page',
     Select_Element: 'select-element',
+    Mobile_Translate: 'mobile',
+    Dictionary_Translation: 'dictionary',
   },
 }));
 
@@ -87,6 +120,7 @@ vi.mock('@/features/tts/composables/useTTSSmart.js', () => ({
   useTTSSmart: () => ({
     isPlaying: { get value() { return mocks.ttsIsPlaying } },
     isLoading: { value: false },
+    ttsState: { value: 'idle' },
     stop: mocks.ttsStop,
     speak: vi.fn(),
   }),
@@ -124,6 +158,7 @@ describe('DashboardView page command transport', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.extensionContextManager.isContextError.mockReturnValue(false);
+    mocks.extensionContextManager.isPermanentContextInvalidation.mockReturnValue(false);
     mocks.sendRegularMessage.mockResolvedValue({ success: true });
     mocks.ttsIsPlaying = false;
     mocks.ttsStop.mockReset();
@@ -138,6 +173,22 @@ describe('DashboardView page command transport', () => {
       navigate: vi.fn(),
       closeSheet: vi.fn(),
       resetSelectionData: vi.fn(),
+      selectionData: {
+        text: '',
+        translation: '',
+        sourceLang: 'auto',
+        targetLang: 'en',
+        mode: null,
+        error: '',
+      },
+      saveInputRecoveryDraft: vi.fn((text) => {
+        mocks.mobileStore.recoveryDraft = text;
+      }),
+      recoveryDraft: null,
+      takeInputRecoveryDraft: vi.fn(() => null),
+      updateSelectionData: vi.fn((data) => {
+        mocks.mobileStore.selectionData = { ...mocks.mobileStore.selectionData, ...data };
+      }),
     });
     mocks.settingsStore = reactive({
       isDarkTheme: false,
@@ -162,6 +213,67 @@ describe('DashboardView page command transport', () => {
       MessageActions.PAGE_TRANSLATE,
       expect.anything(),
     );
+  });
+
+  it('restores a saved input draft through normal Dashboard input navigation', async () => {
+    mocks.mobileStore.takeInputRecoveryDraft.mockReturnValueOnce('unsaved draft');
+    mocks.mobileStore.resetSelectionData.mockImplementation(() => {
+      mocks.mobileStore.selectionData = { text: '' };
+    });
+
+    const wrapper = mount(DashboardView);
+    await wrapper.get('.ti-m-icon-manual-input').trigger('click');
+
+    expect(mocks.mobileStore.takeInputRecoveryDraft).toHaveBeenCalledOnce();
+    expect(mocks.mobileStore.resetSelectionData).toHaveBeenCalledOnce();
+    expect(mocks.mobileStore.selectionData.text).toBe('unsaved draft');
+    expect(mocks.mobileStore.navigate).toHaveBeenCalledWith('input');
+  });
+
+  it('recovers a permanent-invalidated Input draft through Dashboard into rendered InputView', async () => {
+    mocks.mobileStore.recoveryDraft = null;
+    mocks.mobileStore.saveInputRecoveryDraft.mockImplementation((text) => {
+      mocks.mobileStore.recoveryDraft = text;
+    });
+    mocks.mobileStore.takeInputRecoveryDraft.mockImplementation(() => {
+      const draft = mocks.mobileStore.recoveryDraft;
+      mocks.mobileStore.recoveryDraft = null;
+      return draft;
+    });
+    mocks.mobileStore.resetSelectionData.mockImplementation(() => {
+      mocks.mobileStore.selectionData = { text: '' };
+    });
+    mocks.extensionContextManager.isContextError.mockReturnValue(true);
+    mocks.extensionContextManager.isPermanentContextInvalidation.mockReturnValue(true);
+    mocks.inputCreateMessage.mockImplementation((action, payload) => ({ action, payload }));
+    mocks.inputSendMessage.mockResolvedValueOnce({
+      success: false,
+      error: 'Extension context invalidated',
+      isContextInvalidated: true,
+    });
+
+    const input = mount(InputView, {
+      global: {
+        stubs: ['LanguageSelector', 'ProviderSelector', 'TranslationDisplay'],
+      },
+    });
+    await input.get('textarea').setValue('unsaved recovery draft');
+    await input.get('.ti-m-translate-main-btn').trigger('click');
+    await flushPromises();
+
+    expect(mocks.mobileStore.saveInputRecoveryDraft).toHaveBeenCalledWith('unsaved recovery draft');
+    expect(mocks.mobileStore.closeSheet).toHaveBeenCalled();
+
+    const dashboard = mount(DashboardView);
+    await dashboard.get('.ti-m-icon-manual-input').trigger('click');
+
+    expect(mocks.mobileStore.selectionData.text).toBe('unsaved recovery draft');
+    const recoveredInput = mount(InputView, {
+      global: {
+        stubs: ['LanguageSelector', 'ProviderSelector', 'TranslationDisplay'],
+      },
+    });
+    expect(recoveredInput.get('textarea').element.value).toBe('unsaved recovery draft');
   });
 
   it('notifies when a PAGE_TRANSLATE request is rejected by its response', async () => {

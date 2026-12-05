@@ -178,7 +178,7 @@ export function useTTSSmart() {
       } catch (error) {
       if (!isCurrentRequest()) return false;
       if (ExtensionContextManager.isContextError(error)) {
-        ExtensionContextManager.handleContextError(error, 'tts:speak');
+        ExtensionContextManager.handleContextError(error, 'tts:speak', { notifyUser: true });
       } else if (error.errorType === 'ERRORS_TTS_EMPTY_RESPONSE') {
         logger.info("[useTTSSmart] TTS empty response (silent):", error.message);
         handleTTSResult('idle');

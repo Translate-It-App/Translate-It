@@ -448,7 +448,11 @@ const handleScreenCapture = async () => {
 const goToInputView = () => {
   try {
     logger.debug("Navigating to Input View");
+    const recoveryDraft = mobileStore.takeInputRecoveryDraft();
     mobileStore.resetSelectionData();
+    if (recoveryDraft !== null) {
+      mobileStore.updateSelectionData({ text: recoveryDraft });
+    }
     mobileStore.navigate(MOBILE_CONSTANTS.VIEWS.INPUT);
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {

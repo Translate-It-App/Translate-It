@@ -25,6 +25,7 @@ export const useMobileStore = defineStore('mobile', () => {
     error: null,
     mode: null
   })
+  const inputRecoveryDraft = ref(null)
 
   // Page Translation State
   const pageTranslationData = ref({
@@ -111,11 +112,13 @@ export const useMobileStore = defineStore('mobile', () => {
 
   const updateSelectionData = (data) => {
     logger.debug('Updating selection data', data);
+    inputRecoveryDraft.value = null
     selectionData.value = { ...selectionData.value, ...data }
   }
 
   const resetSelectionData = () => {
     logger.debug('Resetting selection data');
+    inputRecoveryDraft.value = null
     selectionData.value = {
       text: '',
       translation: '',
@@ -125,6 +128,16 @@ export const useMobileStore = defineStore('mobile', () => {
       error: null,
       mode: null
     }
+  }
+
+  const saveInputRecoveryDraft = (text) => {
+    inputRecoveryDraft.value = text
+  }
+
+  const takeInputRecoveryDraft = () => {
+    const draft = inputRecoveryDraft.value
+    inputRecoveryDraft.value = null
+    return draft
   }
 
   const setPageTranslation = (data) => {
@@ -182,6 +195,7 @@ export const useMobileStore = defineStore('mobile', () => {
     isKeyboardVisible,
     isFullscreen,
     selectionData,
+    inputRecoveryDraft,
     pageTranslationData,
     hasElementTranslations,
     
@@ -200,6 +214,8 @@ export const useMobileStore = defineStore('mobile', () => {
     setKeyboardVisibility,
     updateSelectionData,
     resetSelectionData,
+    saveInputRecoveryDraft,
+    takeInputRecoveryDraft,
     setPageTranslation,
     resetPageTranslation,
     dismissPageTranslationError,

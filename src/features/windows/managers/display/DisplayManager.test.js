@@ -244,6 +244,30 @@ describe("DisplayManager Selection Window error boundary", () => {
     );
   });
 
+  it("notifies only an opted-in icon click when the context is already invalid", async () => {
+    ExtensionContextManager.isValidSync.mockReturnValue(false);
+
+    await manager._showWindow("clicked text", { x: 10, y: 20 }, {
+      notifyContextInvalidation: true,
+    });
+
+    expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+      new Error("Extension context invalidated"),
+      "windows-icon-click",
+      { notifyUser: true },
+    );
+    expect(mocks.events.showWindow).not.toHaveBeenCalled();
+  });
+
+  it("keeps passive window display checks silent when context is invalid", async () => {
+    ExtensionContextManager.isValidSync.mockReturnValue(false);
+
+    await manager._showWindow("selected text", { x: 10, y: 20 });
+
+    expect(ExtensionContextManager.handleContextError).not.toHaveBeenCalled();
+    expect(mocks.events.showWindow).not.toHaveBeenCalled();
+  });
+
   it("uses verified fragment coordinates only for icon placement and keeps selection position null", async () => {
     const toolbarPosition = { x: 80, y: 110, _isViewportRelative: false };
 

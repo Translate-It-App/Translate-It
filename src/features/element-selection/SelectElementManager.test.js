@@ -40,6 +40,7 @@ vi.mock('@/core/extensionContext.js', () => ({
     isTabActive: vi.fn(() => true),
     isValidSync: vi.fn(() => true),
     isContextError: vi.fn(error => error?.type === 'EXTENSION_CONTEXT_INVALIDATED'),
+    isPermanentContextInvalidation: vi.fn(error => error?.type === 'EXTENSION_CONTEXT_INVALIDATED'),
     handleContextError: vi.fn()
   }
 }));
@@ -1193,6 +1194,25 @@ describe('SelectElementManager', () => {
         'element-selection',
         { notifyUser: true },
       );
+      expect(cleanupSpy).toHaveBeenCalledWith({ reason: 'cancel' });
+    });
+
+    it('notifies when adapter context invalidation is marked cancelled, while retaining cancellation cleanup', async () => {
+      const error = Object.assign(new Error('Extension context invalidated'), {
+        type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+        translationOutcome: { committedParentCount: 0, totalParentCount: 1, cancelled: true },
+      });
+      const ExtensionContextManager = (await import('@/core/extensionContext.js')).default;
+      manager.domTranslatorAdapter.translateElement.mockRejectedValue(error);
+
+      await manager.startTranslation(document.createElement('div'));
+
+      expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+        error,
+        'element-selection',
+        { notifyUser: true },
+      );
+      expect(errorHandler.handle).not.toHaveBeenCalled();
       expect(cleanupSpy).toHaveBeenCalledWith({ reason: 'cancel' });
     });
 

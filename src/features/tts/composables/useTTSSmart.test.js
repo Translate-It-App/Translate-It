@@ -3,8 +3,10 @@ import { createApp, h, isProxy, isReactive, reactive } from 'vue'
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js'
 import { useTTSSmart } from './useTTSSmart.js'
 
-const { sendMessageMock } = vi.hoisted(() => ({
-  sendMessageMock: vi.fn()
+const { sendMessageMock, contextErrorMock, handleContextErrorMock } = vi.hoisted(() => ({
+  sendMessageMock: vi.fn(),
+  contextErrorMock: vi.fn(),
+  handleContextErrorMock: vi.fn()
 }))
 
 vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => ({
@@ -22,8 +24,8 @@ vi.mock('@/shared/logging/logger.js', () => ({
 
 vi.mock('@/core/extensionContext.js', () => ({
   default: {
-    handleContextError: vi.fn(),
-    isContextError: vi.fn(() => false)
+    handleContextError: handleContextErrorMock,
+    isContextError: contextErrorMock
   }
 }))
 
@@ -51,6 +53,8 @@ describe('useTTSSmart', () => {
 
   beforeEach(() => {
     sendMessageMock.mockReset().mockResolvedValue({ success: true })
+    contextErrorMock.mockReset().mockReturnValue(false)
+    handleContextErrorMock.mockReset()
   })
 
   afterEach(() => {
@@ -125,6 +129,44 @@ describe('useTTSSmart', () => {
     expect(message.data).toHaveProperty('preferredVoices', undefined)
     expect(message.data.engine).toBe('google')
     expect(message.action).toBe(MessageActions.GOOGLE_TTS_SPEAK)
+  })
+
+  it('opts in to context invalidation notification for the current speak error', async () => {
+    const composable = mountComposable()
+    const contextError = new Error('Extension context invalidated')
+    contextErrorMock.mockReturnValue(true)
+    sendMessageMock.mockImplementation((message) => message.action === MessageActions.GOOGLE_TTS_SPEAK
+      ? Promise.reject(contextError)
+      : Promise.resolve({ success: true }))
+
+    await expect(composable.speak('Preview text', 'auto')).resolves.toBe(false)
+
+    expect(handleContextErrorMock).toHaveBeenCalledWith(contextError, 'tts:speak', { notifyUser: true })
+  })
+
+  it('keeps a superseded speak context error silent', async () => {
+    let rejectStart
+    let deferFirstStart = true
+    const contextError = new Error('Extension context invalidated')
+    contextErrorMock.mockReturnValue(true)
+    sendMessageMock.mockImplementation((message) => {
+      if (message.action === MessageActions.GOOGLE_TTS_SPEAK && deferFirstStart) {
+        deferFirstStart = false
+        return new Promise((_, reject) => { rejectStart = reject })
+      }
+      return Promise.resolve({ success: true })
+    })
+    const first = mountComposable()
+    const second = mountComposable()
+
+    const firstSpeak = first.speak('first', 'auto')
+    await vi.waitFor(() => expect(rejectStart).toBeTypeOf('function'))
+    const secondSpeak = second.speak('second', 'auto')
+    rejectStart(contextError)
+
+    await expect(firstSpeak).resolves.toBe(false)
+    await expect(secondSpeak).resolves.toBe(true)
+    expect(handleContextErrorMock).not.toHaveBeenCalled()
   })
 
   it('serializes rapid requests, cancels a displaced start, and ignores unrelated terminal messages', async () => {

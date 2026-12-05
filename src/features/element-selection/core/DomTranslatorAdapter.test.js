@@ -3711,7 +3711,10 @@ describe('DomTranslatorAdapter', () => {
       adapter.invalidateContext();
       callbacks.onStreamUpdate({ success: true, data: [{ t: 'late', i: 'n1' }] });
 
-      await expect(translation).rejects.toMatchObject({ type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED });
+      await expect(translation).rejects.toMatchObject({
+        type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+        translationOutcome: { cancelled: true, committedParentCount: 0, totalParentCount: 1 },
+      });
       expect(testElement.textContent).toBe('Hello');
       expect(sendRegularMessage).not.toHaveBeenCalled();
       expect(contentScriptIntegration.cancelTranslationRequest).not.toHaveBeenCalled();

@@ -925,6 +925,7 @@ class SelectElementManager extends ResourceTracker {
     const isNoTranslatableContent = error.type === ErrorTypes.NO_TRANSLATABLE_CONTENT;
     const isAlreadyTranslated = error.type === ErrorTypes.NODE_ALREADY_TRANSLATED;
     const isContextInvalidation = ExtensionContextManager.isContextError(error);
+    const isPermanentContextInvalidation = ExtensionContextManager.isPermanentContextInvalidation(error);
     const isSilentSkip = isCancellation
       || isInternalOperationAbort
       || error.type === ErrorTypes.FEATURE_BLOCKED
@@ -962,7 +963,7 @@ class SelectElementManager extends ResourceTracker {
     
     if (ExtensionContextManager.isContextError(error)) {
       ExtensionContextManager.handleContextError(error, 'element-selection', {
-        notifyUser: !isCancellation && !isInternalOperationAbort,
+        notifyUser: isPermanentContextInvalidation || !isCancellation && !isInternalOperationAbort,
       });
     }
 

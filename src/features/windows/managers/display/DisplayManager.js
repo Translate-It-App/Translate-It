@@ -623,7 +623,18 @@ export class DisplayManager {
    * Show translation window with two-phase loading
    */
   async _showWindow(selectedText, position, options = {}) {
-    if (!ExtensionContextManager.isValidSync() || !selectedText) {
+    if (!ExtensionContextManager.isValidSync()) {
+      this.logger.debug("Cannot show window: invalid context or empty text");
+      if (options.notifyContextInvalidation === true) {
+        ExtensionContextManager.handleContextError(
+          new Error("Extension context invalidated"),
+          "windows-icon-click",
+          { notifyUser: true },
+        );
+      }
+      return;
+    }
+    if (!selectedText) {
       this.logger.debug("Cannot show window: invalid context or empty text");
       return;
     }

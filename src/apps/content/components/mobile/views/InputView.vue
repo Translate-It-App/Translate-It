@@ -405,7 +405,10 @@ const handleTranslate = async () => {
         "Translation failed";
       const responseError = reconstructTranslationError(errorLike);
       if (ExtensionContextManager.isContextError(responseError)) {
-        mobileStore.closeSheet();
+        if (ExtensionContextManager.isPermanentContextInvalidation(responseError)) {
+          mobileStore.saveInputRecoveryDraft(inputText.value);
+          mobileStore.closeSheet();
+        }
         ExtensionContextManager.handleContextError(
           responseError,
           "mobile-input:translate",
@@ -430,7 +433,10 @@ const handleTranslate = async () => {
     }
 
     if (ExtensionContextManager.isContextError(error)) {
-      mobileStore.closeSheet();
+      if (ExtensionContextManager.isPermanentContextInvalidation(error)) {
+        mobileStore.saveInputRecoveryDraft(inputText.value);
+        mobileStore.closeSheet();
+      }
       ExtensionContextManager.handleContextError(
         error,
         "mobile-input:translate",

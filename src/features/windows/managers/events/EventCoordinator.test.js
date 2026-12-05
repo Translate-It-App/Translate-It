@@ -391,6 +391,34 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
     expect(window.__TRANSLATION_WINDOW_JUST_RESIZED).toBe(true);
   });
 
+  it("opts legacy icon clicks into invalid-context notification", () => {
+    facade.dismissalManager._cleanupIcon = vi.fn();
+    coordinator.clickManager.handleIconClick = vi.fn(() => ({
+      text: "selected text",
+      position: { x: 1, y: 2 },
+    }));
+
+    coordinator._handleIconClick();
+
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith(
+      "selected text",
+      { x: 1, y: 2 },
+      { notifyContextInvalidation: true },
+    );
+  });
+
+  it("opts Vue host icon clicks into invalid-context notification", async () => {
+    await coordinator._handleIconClickFromVue({
+      id: "icon-1", text: "selected text", position: { x: 1, y: 2 },
+    });
+
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith(
+      "selected text",
+      { x: 1, y: 2 },
+      { notifyContextInvalidation: true },
+    );
+  });
+
   it("allows cross-frame dismissal of a pinned initial spinner but not a completed pinned window", async () => {
     state.isPinned = true;
     state.isInitialLoadingWindow.mockReturnValue(true);

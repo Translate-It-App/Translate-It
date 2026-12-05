@@ -680,7 +680,9 @@ export class EventCoordinator {
     }
 
     this.facade.dismissalManager._cleanupIcon(false);
-    this.facade.displayManager._showWindow(context.text, context.position);
+    this.facade.displayManager._showWindow(context.text, context.position, {
+      notifyContextInvalidation: true,
+    });
     this.clickManager.completeIconTransition();
 
     setTimeout(() => {
@@ -717,7 +719,9 @@ export class EventCoordinator {
     this.facade._isIconToWindowTransition = true;
     this.state.setPendingTranslationWindow(true);
     this.clickManager.completeIconTransition();
-    const showPromise = this.facade.displayManager._showWindow(text, position);
+    const showPromise = this.facade.displayManager._showWindow(text, position, {
+      notifyContextInvalidation: true,
+    });
 
     setTimeout(() => {
       this.state.setIconMode(false);
