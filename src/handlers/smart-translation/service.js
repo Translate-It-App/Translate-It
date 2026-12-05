@@ -12,7 +12,7 @@ import { getScopedLogger } from "@/shared/logging/logger.js";
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { MessageActions } from "@/shared/messaging/core/MessageActions.js";
 import { safeSendMessage } from "@/shared/messaging/core/UnifiedMessaging.js";
-import { isValidSync } from "@/core/contextCore.js";
+import { isContextError, isValidSync } from "@/core/contextCore.js";
 import { handleContextError } from "@/core/contextErrorHandler.js";
 
 import { resourceTracker, processedMessageIds, activeProcessing, successfullyCompletedToastIds } from './state.js';
@@ -85,7 +85,7 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
   }
 
   if (!isValidSync()) {
-    handleContextError(new Error('Extension context invalidated'), 'text-field-translation');
+    handleContextError(new Error('Extension context invalidated'), 'text-field-translation', { notifyUser: true });
     return;
   }
 
@@ -242,6 +242,12 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     }
 
     if (messageResult === null) {
+      if (!terminalOwner && isCurrent() && !isValidSync()) {
+        const contextError = Object.assign(new Error('Extension context invalidated'), {
+          type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+        });
+        handleContextError(contextError, 'text-field-translation', { notifyUser: true });
+      }
       if (currentToastId) localNotificationManager.dismiss(currentToastId);
       clearPendingNotificationData('context-invalid', ownership);
       clearPendingTranslationData(currentToastId, ownership);
@@ -301,6 +307,10 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
 
     const isTimeout = errorForCaller?.type === ErrorTypes.TRANSLATION_TIMEOUT;
     const isCancellation = isCancellationError(errorForCaller);
+
+    if (!isCancellation && isContextError(errorForCaller)) {
+      handleContextError(errorForCaller, 'text-field-translation', { notifyUser: true });
+    }
 
     if (terminalOwner === 'timeout' && !isTimeout) {
       throw terminalError;

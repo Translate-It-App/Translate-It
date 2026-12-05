@@ -130,6 +130,13 @@ export class DisplayManager {
     this._cancelPendingOnClickDisplay();
     if (!ExtensionContextManager.isValidSync()) {
       this.logger.debug("Extension context invalid, aborting show()");
+      if (options.immediate === true || options.mode === TranslationMode.ScreenCapture) {
+        ExtensionContextManager.handleContextError(
+          new Error("Extension context invalidated"),
+          "windows-selection-display",
+          { notifyUser: true },
+        );
+      }
       return;
     }
 
@@ -404,6 +411,10 @@ export class DisplayManager {
         this.logger.debug("Ignoring error in cancelled translation");
         return;
       }
+      if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+      if (ExtensionContextManager.isContextError(error)) {
+        ExtensionContextManager.handleContextError(error, "windows-translation", { notifyUser: true });
+      }
 
       this.logger.debug(
         "Update existing window translation failed:",
@@ -492,6 +503,10 @@ export class DisplayManager {
         mode: options.mode || null,
       });
     } catch (error) {
+      if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+      if (ExtensionContextManager.isContextError(error)) {
+        ExtensionContextManager.handleContextError(error, "mobile-translation", { notifyUser: true });
+      }
       this.logger.info(
         "Mobile translation failed (handled via UI):",
         error.message,
@@ -608,7 +623,18 @@ export class DisplayManager {
    * Show translation window with two-phase loading
    */
   async _showWindow(selectedText, position, options = {}) {
-    if (!ExtensionContextManager.isValidSync() || !selectedText) {
+    if (!ExtensionContextManager.isValidSync()) {
+      this.logger.debug("Cannot show window: invalid context or empty text");
+      if (options.notifyContextInvalidation === true) {
+        ExtensionContextManager.handleContextError(
+          new Error("Extension context invalidated"),
+          "windows-icon-click",
+          { notifyUser: true },
+        );
+      }
+      return;
+    }
+    if (!selectedText) {
       this.logger.debug("Cannot show window: invalid context or empty text");
       return;
     }
@@ -695,6 +721,10 @@ export class DisplayManager {
       this.state.setProvider(translationResult.provider);
       this.logger.info("Window updated with translation result", { windowId });
     } catch (error) {
+      if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
+      if (ExtensionContextManager.isContextError(error)) {
+        ExtensionContextManager.handleContextError(error, "windows-translation", { notifyUser: true });
+      }
       this.logger.debug("Translation process failed:", error.message);
 
       const presentation = await getSelectionWindowErrorPresentation(

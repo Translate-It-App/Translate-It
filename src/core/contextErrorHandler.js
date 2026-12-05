@@ -1,7 +1,5 @@
 // src/core/contextErrorHandler.js
 // Specialized handler for context errors to prevent circular dependencies
-import browser from "webextension-polyfill";
-import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { getScopedLogger } from "@/shared/logging/logger.js";
 import { LOG_COMPONENTS } from "@/shared/logging/logConstants.js";
 import NotificationManager from "@/core/managers/core/NotificationManager.js";
@@ -35,20 +33,6 @@ function getContextErrorReason(error) {
 }
 
 /**
- * Returns a user-friendly message based on the error type.
- * 
- * @param {string} type - ErrorType constant
- * @returns {string} Human-readable error message
- * @private
- */
-function getContextErrorMessage(type) {
-  if (type === ErrorTypes.EXTENSION_CONTEXT_INVALIDATED) {
-    return "Extension was reloaded or updated. Please refresh the page.";
-  }
-  return "The extension context is currently unavailable. This often happens after an update.";
-}
-
-/**
  * Centralized handler for context errors.
  * Logs the error with appropriate metadata and shows notifications based on the environment.
  * 
@@ -56,6 +40,7 @@ function getContextErrorMessage(type) {
  * @param {string} [context="unknown"] - Where the error occurred (e.g. "storage:init")
  * @param {Object} [options={}] - Handling configuration
  * @param {boolean} [options.silent=true] - Whether to suppress the error after handling
+ * @param {boolean} [options.notifyUser=false] - Whether to notify the user about permanent invalidation
  * @param {Function} [options.fallbackAction=null] - Optional callback to execute
  * @param {string} [options.operationId=null] - ID of the cancelled operation
  * @returns {Object} Result indicating if the error was handled {handled: true, silent}
@@ -64,6 +49,7 @@ export function handleContextError(error, context = "unknown", options = {}) {
   const {
     silent = true,
     fallbackAction = null,
+    notifyUser = false,
   } = options;
 
   const isPermanentInvalidation = isPermanentContextInvalidation(error);
@@ -84,66 +70,14 @@ export function handleContextError(error, context = "unknown", options = {}) {
     originalError: message,
   });
 
-  // Handle UI notifications for Content Scripts
-  if (env === ENVIRONMENTS.CONTENT && isPermanentInvalidation) {
-    if (contextState.notificationShown) return { handled: true, silent };
-    contextState.notificationShown = true;
-    // Reset notification throttle after 5 seconds
-    setTimeout(() => { contextState.notificationShown = false; }, 5000);
-
+  // Reuse the stable notification ID so the notification host can deduplicate it.
+  if (notifyUser && env === ENVIRONMENTS.CONTENT && isPermanentInvalidation) {
     notificationManager.show(
-      getContextErrorMessage(ErrorTypes.EXTENSION_CONTEXT_INVALIDATED),
+      "Extension updated or reloaded. Please refresh the page to continue.",
       "warning",
       5000,
-      { id: "extension-update-warning", persistent: false }
+      { id: "extension-update-warning", persistent: false, topFrame: true }
     );
-  }
-
-  // Handle System notifications for Background Script
-  if (env === ENVIRONMENTS.BACKGROUND && isPermanentInvalidation) {
-    if (contextState.notificationShown) return { handled: true, silent };
-    contextState.notificationShown = true;
-    setTimeout(() => { contextState.notificationShown = false; }, 5000);
-
-    try {
-      if (browser?.notifications?.create) {
-        const notificationId = "extension-context-error";
-        let iconUrl = "";
-        try { 
-          iconUrl = browser.runtime.getURL("icons/extension/extension_icon_128.png"); 
-        } catch {
-          // Fallback to empty if context is invalidated
-        }
-
-        const notificationOptions = {
-          type: "basic",
-          title: "Translate It - Reload Page",
-          message: getContextErrorMessage(ErrorTypes.EXTENSION_CONTEXT_INVALIDATED),
-          priority: 2,
-        };
-
-        // Fallback for icons if context is already too far gone
-        if (iconUrl && !iconUrl.includes("data:")) {
-          notificationOptions.iconUrl = iconUrl;
-        }
-
-        browser.notifications.clear(notificationId).then(() => {
-          browser.notifications.create(notificationId, notificationOptions);
-        }).catch(() => {
-          browser.notifications.create(notificationId, notificationOptions);
-        });
-
-        setTimeout(() => {
-          try { 
-            browser.notifications.clear(notificationId); 
-          } catch {
-            // Ignore clearing errors
-          }
-        }, 5000);
-      }
-    } catch {
-      logger.debug("Could not show system notification for background context error");
-    }
   }
 
   // Execute optional fallback logic

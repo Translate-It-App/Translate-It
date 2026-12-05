@@ -39,7 +39,8 @@ vi.mock('@/core/extensionContext.js', () => ({
   default: {
     isTabActive: vi.fn(() => true),
     isValidSync: vi.fn(() => true),
-    isContextError: vi.fn(() => false),
+    isContextError: vi.fn(error => error?.type === 'EXTENSION_CONTEXT_INVALIDATED'),
+    isPermanentContextInvalidation: vi.fn(error => error?.type === 'EXTENSION_CONTEXT_INVALIDATED'),
     handleContextError: vi.fn()
   }
 }));
@@ -1179,6 +1180,50 @@ describe('SelectElementManager', () => {
       expect(manager.logger.warn).toHaveBeenCalledWith('Select Element translation failed:', error);
     });
 
+    it('notifies for context invalidation during an active selected translation', async () => {
+      const error = Object.assign(new Error('Extension context invalidated'), {
+        type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+      });
+      const ExtensionContextManager = (await import('@/core/extensionContext.js')).default;
+      manager.domTranslatorAdapter.translateElement.mockRejectedValue(error);
+
+      await manager.startTranslation(document.createElement('div'));
+
+      expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+        error,
+        'element-selection',
+        { notifyUser: true },
+      );
+      expect(cleanupSpy).toHaveBeenCalledWith({ reason: 'cancel' });
+    });
+
+    it('notifies when adapter context invalidation is marked cancelled, while retaining cancellation cleanup', async () => {
+      const error = Object.assign(new Error('Extension context invalidated'), {
+        type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+        translationOutcome: { committedParentCount: 0, totalParentCount: 1, cancelled: true },
+      });
+      const ExtensionContextManager = (await import('@/core/extensionContext.js')).default;
+      manager.domTranslatorAdapter.translateElement.mockRejectedValue(error);
+
+      await manager.startTranslation(document.createElement('div'));
+
+      expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+        error,
+        'element-selection',
+        { notifyUser: true },
+      );
+      expect(errorHandler.handle).not.toHaveBeenCalled();
+      expect(cleanupSpy).toHaveBeenCalledWith({ reason: 'cancel' });
+    });
+
+    it('keeps cancellation-driven emergency cleanup silent', async () => {
+      manager.isActive = true;
+      manager.emergencyCleanup();
+
+      const ExtensionContextManager = (await import('@/core/extensionContext.js')).default;
+      expect(ExtensionContextManager.handleContextError).not.toHaveBeenCalled();
+    });
+
     it('shows V3 empty interval failures as visible errors', async () => {
       const error = Object.assign(new Error('V3_EMPTY_TRANSLATED_INTERVAL'), { type: 'VALIDATION' });
       manager.domTranslatorAdapter.translateElement.mockRejectedValue(error);
@@ -1817,7 +1862,11 @@ describe('SelectElementManager', () => {
 
         await manager.startTranslation(document.createElement('div'));
 
-        expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(error, 'element-selection');
+        expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+          error,
+          'element-selection',
+          { notifyUser: true },
+        );
         expect(errorHandler.handle).not.toHaveBeenCalled();
         expect(deactivateSpy).not.toHaveBeenCalled();
         expect(cleanupSpy).toHaveBeenCalledWith({ reason: 'cancel' });
@@ -2484,6 +2533,26 @@ describe('SelectElementManager', () => {
       expect(context).toBe('element-selection-watchdog');
       expect(contextError.type).toBe(ErrorTypes.EXTENSION_CONTEXT_INVALIDATED);
       expect(String(contextError.message).toLowerCase()).toContain('extension context invalidated');
+      expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+        contextError,
+        context,
+        { notifyUser: true },
+      );
+      vi.useRealTimers();
+    });
+
+    it('leaves active translation notification ownership to its failure handler', async () => {
+      vi.useFakeTimers();
+      await manager.initialize();
+      await manager.activateSelectElementMode();
+      manager.domTranslatorAdapter.isCurrentlyTranslating = vi.fn(() => true);
+
+      const ExtensionContextManager = (await import('@/core/extensionContext.js')).default;
+      ExtensionContextManager.isValidSync.mockReturnValue(false);
+
+      vi.advanceTimersByTime(2500);
+
+      expect(ExtensionContextManager.handleContextError).not.toHaveBeenCalled();
       vi.useRealTimers();
     });
 
@@ -2548,7 +2617,11 @@ describe('SelectElementManager', () => {
         await manager.startTranslation(document.createElement('div'));
 
         expect(ExtensionContextManager.handleContextError).toHaveBeenCalledTimes(1);
-        expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(error, 'element-selection');
+        expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+          error,
+          'element-selection',
+          { notifyUser: true },
+        );
         expect(errorHandler.handle).not.toHaveBeenCalled();
         const { pageEventBus } = await import('@/core/PageEventBus.js');
         expect(pageEventBus.emit).not.toHaveBeenCalledWith('show-select-element-info', expect.anything());

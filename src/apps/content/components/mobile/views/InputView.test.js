@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getErrorForDisplay: vi.fn(),
   handleError: vi.fn(),
   isContextError: vi.fn(() => false),
+  isPermanentContextInvalidation: vi.fn(() => false),
   handleContextError: vi.fn()
 }))
 
@@ -153,6 +154,7 @@ vi.mock('@/shared/config/config.js', () => ({
 vi.mock('@/core/extensionContext.js', () => ({
   default: {
     isContextError: mocks.isContextError,
+    isPermanentContextInvalidation: mocks.isPermanentContextInvalidation,
     handleContextError: mocks.handleContextError
   }
 }))
@@ -185,6 +187,7 @@ describe('InputView', () => {
     mocks.getErrorForDisplay.mockResolvedValue({ message: 'error' })
     mocks.handleError.mockResolvedValue(undefined)
     mocks.isContextError.mockReturnValue(false)
+    mocks.isPermanentContextInvalidation.mockReturnValue(false)
 
     mockMobileStore = reactive({
       selectionData: {
@@ -196,6 +199,7 @@ describe('InputView', () => {
         error: ''
       },
       updateSelectionData: vi.fn(),
+      saveInputRecoveryDraft: vi.fn(),
       navigate: vi.fn(),
       setSheetState: vi.fn(),
       closeSheet: vi.fn(),
@@ -234,6 +238,14 @@ describe('InputView', () => {
 
     const selector = wrapper.findComponent({ name: 'LanguageSelector' })
     expect(selector.props('defaultActionsEnabled')).toBe(false)
+  })
+
+  it('initializes the input from the text restored by Dashboard navigation', async () => {
+    mockMobileStore.selectionData.text = 'recovered draft'
+
+    const wrapper = mount(InputView)
+
+    expect(wrapper.get('textarea').element.value).toBe('recovered draft')
   })
 
   it('enables default actions after settings become ready', async () => {
@@ -348,11 +360,11 @@ describe('InputView', () => {
     expect(wrapper.find('.ti-m-result-wrapper').exists()).toBe(false)
   })
 
-  it('keeps context invalidation silent in the manual input view', async () => {
+  it('keeps the sheet open for transient context errors in a failed response', async () => {
     mocks.isContextError.mockReturnValue(true)
     mocks.sendMessage.mockResolvedValueOnce({
       success: false,
-      error: 'Context error: extension context invalidated',
+      error: 'Context error: message port closed',
       isContextInvalidated: true
     })
 
@@ -361,6 +373,80 @@ describe('InputView', () => {
 
     expect(wrapper.find('.ti-m-result-wrapper').exists()).toBe(false)
     expect(mocks.isContextError).toHaveBeenCalled()
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'CONNECTION_LOST' }),
+      'mobile-input:translate',
+      { notifyUser: true }
+    )
+    expect(mockMobileStore.closeSheet).not.toHaveBeenCalled()
+    expect(mockMobileStore.updateSelectionData).not.toHaveBeenCalled()
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.anything(),
+      'mobile-input:translate',
+      { notifyUser: true }
+    )
+  })
+
+  it('saves the unsaved draft before closing for permanent invalidation in a failed response', async () => {
+    mocks.isContextError.mockReturnValue(true)
+    mocks.isPermanentContextInvalidation.mockReturnValue(true)
+    mocks.sendMessage.mockResolvedValueOnce({
+      success: false,
+      error: 'Context error: extension context invalidated',
+      isContextInvalidated: true
+    })
+
+    const wrapper = mount(InputView)
+    await wrapper.get('textarea').setValue('unsaved draft')
+    await translate(wrapper)
+
+    expect(mockMobileStore.saveInputRecoveryDraft).toHaveBeenCalledWith('unsaved draft')
+    expect(mockMobileStore.closeSheet).toHaveBeenCalledTimes(1)
+    expect(
+      mockMobileStore.saveInputRecoveryDraft.mock.invocationCallOrder[0]
+    ).toBeLessThan(mockMobileStore.closeSheet.mock.invocationCallOrder[0])
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'EXTENSION_CONTEXT_INVALIDATED' }),
+      'mobile-input:translate',
+      { notifyUser: true }
+    )
+  })
+
+  it('keeps the sheet open for transient context errors in the exception path', async () => {
+    mocks.isContextError.mockReturnValue(true)
+    mocks.sendMessage.mockRejectedValueOnce(new Error('message port closed'))
+
+    const wrapper = mount(InputView)
+    await translate(wrapper)
+
+    expect(mockMobileStore.closeSheet).not.toHaveBeenCalled()
+    expect(mockMobileStore.updateSelectionData).not.toHaveBeenCalled()
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'mobile-input:translate',
+      { notifyUser: true }
+    )
+  })
+
+  it('saves the unsaved draft before closing for permanent invalidation in the exception path', async () => {
+    mocks.isContextError.mockReturnValue(true)
+    mocks.isPermanentContextInvalidation.mockReturnValue(true)
+    mocks.sendMessage.mockRejectedValueOnce(new Error('extension context invalidated'))
+
+    const wrapper = mount(InputView)
+    await wrapper.get('textarea').setValue('unsaved draft')
+    await translate(wrapper)
+
+    expect(mockMobileStore.saveInputRecoveryDraft).toHaveBeenCalledWith('unsaved draft')
+    expect(mockMobileStore.closeSheet).toHaveBeenCalledTimes(1)
+    expect(
+      mockMobileStore.saveInputRecoveryDraft.mock.invocationCallOrder[0]
+    ).toBeLessThan(mockMobileStore.closeSheet.mock.invocationCallOrder[0])
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'mobile-input:translate',
+      { notifyUser: true }
+    )
   })
 
   it('routes translation-domain exceptions through the canonical chain without raw details', async () => {

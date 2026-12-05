@@ -449,7 +449,9 @@ const onMobileFabClick = () => {
     }
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
-      ExtensionContextManager.handleContextError(err, "mobile-fab:click");
+      ExtensionContextManager.handleContextError(err, "mobile-fab:click", {
+        notifyUser: true,
+      });
     } else {
       logger.error("Mobile FAB click handler failed:", err);
     }

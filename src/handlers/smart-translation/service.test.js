@@ -5,6 +5,9 @@ import { TRANSLATION_TIMEOUT } from './constants.js';
 
 const mocks = vi.hoisted(() => ({
   safeSendMessage: vi.fn(),
+  isValidSync: vi.fn(() => true),
+  isContextError: vi.fn(() => false),
+  handleContextError: vi.fn(),
   getEffectiveProviderAsync: vi.fn(() => Promise.resolve('provider')),
   getSourceLanguageAsync: vi.fn(() => Promise.resolve('auto')),
   getTargetLanguageAsync: vi.fn(() => Promise.resolve('fa')),
@@ -85,15 +88,15 @@ vi.mock('@/utils/i18n/i18n.js', () => ({
 }));
 
 vi.mock('@/core/contextCore.js', () => ({
-  isValidSync: vi.fn(() => true),
-  isContextError: vi.fn(() => false),
+  isValidSync: (...args) => mocks.isValidSync(...args),
+  isContextError: (...args) => mocks.isContextError(...args),
   contextState: { isInvalidated: false, notificationShown: false },
   ENVIRONMENTS: { CONTENT: 'content', BACKGROUND: 'background' },
   getActiveEnvironment: vi.fn(() => 'content'),
 }));
 
 vi.mock('@/core/contextErrorHandler.js', () => ({
-  handleContextError: vi.fn(),
+  handleContextError: (...args) => mocks.handleContextError(...args),
 }));
 
 vi.mock('./state.js', () => ({
@@ -141,6 +144,8 @@ let toastCount = 0;
 describe('translateFieldViaSmartHandler translation ownership', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.isValidSync.mockReturnValue(true);
+    mocks.isContextError.mockReturnValue(false);
     mocks.showStatus.mockImplementation(() => `toast-${++toastCount}`);
     mocks.pendingTranslationByToastId.clear();
     mocks.pendingTranslationData = new WeakMap();
@@ -264,6 +269,38 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
       mocks.clearPendingTranslationData(toastId, ownership);
       return { applied: true, mode: 'replace' };
     });
+  });
+
+  it('notifies the user when an explicit field translation starts after context invalidation', async () => {
+    mocks.isValidSync.mockReturnValue(false);
+
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
+      .resolves.toBeUndefined();
+
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Extension context invalidated' }),
+      'text-field-translation',
+      { notifyUser: true },
+    );
+  });
+
+  it('notifies the user when an active field translation is interrupted by context invalidation', async () => {
+    const error = Object.assign(new Error('Extension context invalidated'), {
+      type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+    });
+    mocks.isContextError.mockReturnValue(true);
+    mocks.safeSendMessage.mockRejectedValue(error);
+
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).rejects.toBe(error);
+
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      error,
+      'text-field-translation',
+      { notifyUser: true },
+    );
+    expect(mocks.clearPendingTranslationData).toHaveBeenCalled();
+    expect(mocks.clearPendingNotificationData).toHaveBeenCalled();
+    expect(mocks.tracker.failRequest).toHaveBeenCalled();
   });
 
   it('marks failed provider responses after existing failure cleanup', async () => {
@@ -939,7 +976,8 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     );
   });
 
-  it('keeps context invalidation as the existing null return path', async () => {
+  it('notifies for context invalidation returned as null during a current field translation', async () => {
+    mocks.isValidSync.mockReturnValueOnce(true).mockReturnValue(false);
     mocks.safeSendMessage.mockResolvedValue(null);
 
     await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
@@ -948,11 +986,52 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     expect(mocks.dismiss).toHaveBeenCalled();
     expect(mocks.clearPendingTranslationData).toHaveBeenCalled();
     expect(mocks.applyTranslationToTextField).not.toHaveBeenCalled();
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      expect.objectContaining({ type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED }),
+      'text-field-translation',
+      { notifyUser: true },
+    );
     expect(mocks.pendingTranslationData.get(target)).toBeUndefined();
     expect([...mocks.trackerRequests.values()][0].status).toBe('cancelled');
     expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(
       [...mocks.trackerRequests.keys()][0],
       'context-invalidated'
+    );
+  });
+
+  it('does not invalidate a live context when messaging returns null', async () => {
+    mocks.isValidSync.mockReturnValue(true);
+    mocks.safeSendMessage.mockResolvedValue(null);
+
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
+      .resolves.toBeUndefined();
+
+    expect(mocks.handleContextError).not.toHaveBeenCalled();
+    expect(mocks.isValidSync).toHaveBeenCalled();
+    expect(mocks.pendingTranslationData.get(target)).toBeUndefined();
+  });
+
+  it('does not notify when a null response belongs to a stale field request', async () => {
+    let resolveRequestA;
+    let sendCount = 0;
+    mocks.safeSendMessage.mockImplementation(() => {
+      sendCount += 1;
+      return sendCount === 1
+        ? new Promise((resolve) => { resolveRequestA = resolve; })
+        : Promise.resolve({ success: true, translatedText: 'translated B', originalText: 'request B' });
+    });
+
+    const promiseA = translateFieldViaSmartHandler({ text: 'request A', target });
+    await vi.waitFor(() => expect(resolveRequestA).toBeTypeOf('function'));
+    const promiseB = translateFieldViaSmartHandler({ text: 'request B', target });
+    await expect(promiseB).resolves.toBeUndefined();
+    resolveRequestA(null);
+
+    await expect(promiseA).resolves.toBeUndefined();
+    expect(mocks.handleContextError).not.toHaveBeenCalled();
+    expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(
+      expect.any(String),
+      'replacement',
     );
   });
 

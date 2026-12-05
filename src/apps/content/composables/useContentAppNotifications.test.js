@@ -63,4 +63,18 @@ describe('useContentAppNotifications presentation', () => {
 
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
+
+  it('deduplicates repeated context invalidation warnings', async () => {
+    const handleShowNotification = createHandler();
+    const detail = {
+      message: 'Extension updated or reloaded. Please refresh the page to continue.',
+      type: 'warning',
+      duration: 5000,
+    };
+
+    await handleShowNotification({ ...detail, id: 'extension-update-warning' });
+    await handleShowNotification({ ...detail, id: 'extension-update-warning' });
+
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
 });

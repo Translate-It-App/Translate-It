@@ -114,7 +114,9 @@ export function useContentAppLifecycle({
         });
       } catch (err) {
         if (ExtensionContextManager.isContextError(err)) {
-          ExtensionContextManager.handleContextError(err, 'ContentApp:open-settings');
+          ExtensionContextManager.handleContextError(err, 'ContentApp:open-settings', {
+            notifyUser: true,
+          });
         } else {
           logger.error('Error opening options page:', err);
         }

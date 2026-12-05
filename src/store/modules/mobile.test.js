@@ -61,4 +61,16 @@ describe('mobile store', () => {
 
     expect(store.pageTranslationData).not.toHaveProperty('canRetry');
   });
+
+  it('keeps input recovery drafts in memory and consumes them once', () => {
+    const store = useMobileStore();
+    store.saveInputRecoveryDraft('unsaved draft');
+
+    expect(store.takeInputRecoveryDraft()).toBe('unsaved draft');
+    expect(store.takeInputRecoveryDraft()).toBeNull();
+
+    store.saveInputRecoveryDraft('stale draft');
+    store.updateSelectionData({ text: 'selected text' });
+    expect(store.takeInputRecoveryDraft()).toBeNull();
+  });
 });

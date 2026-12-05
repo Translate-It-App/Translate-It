@@ -238,19 +238,32 @@ const pageEventBus = window.pageEventBus;
 const tts = useTTSSmart();
 const exclusionChecker = ExclusionChecker.getInstance();
 
+const notifyActionError = (error, context) => {
+  if (ExtensionContextManager.isContextError(error)) {
+    ExtensionContextManager.handleContextError(error, context, {
+      notifyUser: true,
+    });
+    return true;
+  }
+  return false;
+};
+
 const sendPageCommand = (message) => {
   void sendRegularMessage(message, { returnFailureResponse: true })
     .then((response) => {
       if (response?.success === false) {
         logger.debug("Page translation command rejected", response);
+        const error =
+          response.errorDetails || response.error || response.message ||
+          new Error("Page translation command failed");
+        if (ExtensionContextManager.isContextError(error)) {
+          notifyActionError(error, "mobile-dashboard:page-translation");
+        }
       }
     })
     .catch((error) => {
       if (ExtensionContextManager.isContextError(error)) {
-        ExtensionContextManager.handleContextError(
-          error,
-          "mobile-dashboard:page-translation",
-        );
+        notifyActionError(error, "mobile-dashboard:page-translation");
       } else {
         logger.error("Page translation command failed:", error);
       }
@@ -383,12 +396,8 @@ const translatePage = (event) => {
     }
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
-      // Close dashboard to make toast visible
       mobileStore.closeSheet();
-      ExtensionContextManager.handleContextError(
-        err,
-        "mobile-dashboard:translate-page",
-      );
+      notifyActionError(err, "mobile-dashboard:translate-page");
     } else {
       logger.error("Page translation handler failed:", err);
     }
@@ -413,10 +422,7 @@ const activateSelectElement = async () => {
     });
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
-      ExtensionContextManager.handleContextError(
-        err,
-        "mobile-dashboard:select-element",
-      );
+      notifyActionError(err, "mobile-dashboard:select-element");
     } else {
       logger.error("Select Element handler failed:", err);
     }
@@ -432,10 +438,7 @@ const handleScreenCapture = async () => {
     });
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
-      ExtensionContextManager.handleContextError(
-        err,
-        "mobile-dashboard:screen-capture",
-      );
+      notifyActionError(err, "mobile-dashboard:screen-capture");
     } else {
       logger.error("Screen Capture handler failed:", err);
     }
@@ -445,7 +448,11 @@ const handleScreenCapture = async () => {
 const goToInputView = () => {
   try {
     logger.debug("Navigating to Input View");
+    const recoveryDraft = mobileStore.takeInputRecoveryDraft();
     mobileStore.resetSelectionData();
+    if (recoveryDraft !== null) {
+      mobileStore.updateSelectionData({ text: recoveryDraft });
+    }
     mobileStore.navigate(MOBILE_CONSTANTS.VIEWS.INPUT);
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
@@ -486,8 +493,9 @@ const revertTranslations = () => {
 };
 
 const handleTTS = async () => {
+  const isStopping = tts.isPlaying.value;
   try {
-    if (tts.isPlaying.value) {
+    if (isStopping) {
       logger.info("Stopping TTS from Mobile Dashboard");
       await tts.stop();
     } else if (pendingSelection.value.hasSelection) {
@@ -496,7 +504,9 @@ const handleTTS = async () => {
     }
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
-      ExtensionContextManager.handleContextError(err, "mobile-dashboard:tts");
+      if (!isStopping) {
+        notifyActionError(err, "mobile-dashboard:tts");
+      }
     } else {
       logger.error("TTS handler failed:", err);
     }

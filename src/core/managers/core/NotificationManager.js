@@ -49,9 +49,18 @@ export default class NotificationManager extends ResourceTracker {
     const logLevel = type === 'error' ? 'error' : 'info';
     this.logger[logLevel](`[Notification] Showing ${type} notification: ${message}`);
     
-    pageEventBus.emit('show-notification', detail);
+    const eventBus = options.topFrame ? this.getTopFrameEventBus() : null;
+    (eventBus || pageEventBus).emit('show-notification', detail);
 
     return toastId;
+  }
+
+  getTopFrameEventBus() {
+    try {
+      return window !== window.top ? window.top.pageEventBus : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

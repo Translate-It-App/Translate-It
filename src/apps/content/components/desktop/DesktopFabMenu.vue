@@ -512,7 +512,7 @@ const exclusionChecker = ExclusionChecker.getInstance();
 
 const emit = defineEmits(["dismiss", "presence"]);
 
-const sendPageCommand = (message) => {
+const sendPageCommand = (message, notifyContextError = false) => {
   void sendRegularMessage(message, { returnFailureResponse: true })
     .then((response) => {
       if (message.action === MessageActions.PAGE_TRANSLATE_STOP_AUTO) {
@@ -545,6 +545,18 @@ const sendPageCommand = (message) => {
       }
       if (response?.success === false) {
         logger.warn("Page translation command was not fully successful", response);
+        const responseError =
+          response.errorDetails || response.error || response.message;
+        if (
+          notifyContextError &&
+          ExtensionContextManager.isContextError(responseError)
+        ) {
+          ExtensionContextManager.handleContextError(
+            responseError,
+            "desktop-fab:page-translation",
+            { notifyUser: true },
+          );
+        }
       }
     })
     .catch((error) => {
@@ -561,6 +573,7 @@ const sendPageCommand = (message) => {
         ExtensionContextManager.handleContextError(
           error,
           "desktop-fab:page-translation",
+          notifyContextError ? { notifyUser: true } : {},
         );
       } else {
         logger.warn("Page translation command failed:", error);
@@ -1016,10 +1029,16 @@ const handleHideSelection = async (scope) => {
       "desktop_fab_hide_save_failed",
       "Could not save this hiding preference. Please try again.",
     );
-    await handleError(err, {
-      context: `desktop-fab:hide-${scope}`,
-      showToast: true,
-    });
+    if (ExtensionContextManager.isContextError(err)) {
+      ExtensionContextManager.handleContextError(err, `desktop-fab:hide-${scope}`, {
+        notifyUser: true,
+      });
+    } else {
+      await handleError(err, {
+        context: `desktop-fab:hide-${scope}`,
+        showToast: true,
+      });
+    }
     return;
   }
 
@@ -1079,6 +1098,7 @@ const menuItems = computed(() => {
             ExtensionContextManager.handleContextError(
               err,
               "desktop-fab:select-element",
+              { notifyUser: true },
             );
           } else {
             await handleError(err, {
@@ -1107,6 +1127,7 @@ const menuItems = computed(() => {
             ExtensionContextManager.handleContextError(
               err,
               "desktop-fab:screen-capture",
+              { notifyUser: true },
             );
           } else {
             await handleError(err, {
@@ -1170,7 +1191,7 @@ const menuItems = computed(() => {
         sendPageCommand({
           action: MessageActions.PAGE_TRANSLATE,
           data: { provider },
-        }),
+        }, true),
       secondaryAction: pageSecondaryAction,
     });
   }
@@ -1402,6 +1423,7 @@ const handleOpenSettings = async () => {
       ExtensionContextManager.handleContextError(
         err,
         "desktop-fab:open-settings",
+        { notifyUser: true },
       );
     } else {
       await handleError(err, {

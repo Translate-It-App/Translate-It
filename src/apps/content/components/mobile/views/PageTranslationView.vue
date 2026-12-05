@@ -263,7 +263,7 @@ const { t } = useUnifiedI18n();
 const { handleError } = useErrorHandler();
 const logger = getScopedLogger(LOG_COMPONENTS.MOBILE, "PageTranslationView");
 
-const sendPageCommand = (message) => {
+const sendPageCommand = (message, notifyContextError = false) => {
   void sendRegularMessage(message, { returnFailureResponse: true })
     .then((response) => {
       if (message.action === MessageActions.PAGE_TRANSLATE_STOP_AUTO) {
@@ -296,6 +296,18 @@ const sendPageCommand = (message) => {
       }
       if (response?.success === false) {
         logger.warn("Page translation command was not fully successful", response);
+        const responseError =
+          response.errorDetails || response.error || response.message;
+        if (
+          notifyContextError &&
+          ExtensionContextManager.isContextError(responseError)
+        ) {
+          ExtensionContextManager.handleContextError(
+            responseError,
+            "mobile-page-translation:command",
+            { notifyUser: true },
+          );
+        }
       }
     })
     .catch((error) => {
@@ -312,6 +324,7 @@ const sendPageCommand = (message) => {
         ExtensionContextManager.handleContextError(
           error,
           "mobile-page-translation:command",
+          notifyContextError ? { notifyUser: true } : {},
         );
       } else {
         logger.error("Page translation command failed:", error);
@@ -488,7 +501,7 @@ const startTranslation = () => {
   sendPageCommand({
     action: MessageActions.PAGE_TRANSLATE,
     data: { provider },
-  });
+  }, true);
   if (settingsStore.settings.MOBILE_PAGE_TRANSLATION_AUTO_CLOSE) {
     mobileStore.closeSheet();
   }

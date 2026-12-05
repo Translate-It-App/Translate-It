@@ -18,6 +18,10 @@ const storageSetMock = vi.fn(async (data) => {
 
 const sendRegularMessageMock = vi.fn()
 const sendMessageMock = vi.fn()
+const handleContextErrorMock = vi.fn()
+const toastWarningMock = vi.fn()
+const isContextErrorMock = vi.fn((error) => String(error?.message || error).toLowerCase().includes('extension context invalidated'))
+const isPermanentContextInvalidationMock = vi.fn((error) => String(error?.message || error).toLowerCase().includes('extension context invalidated'))
 const ttsStopMock = vi.fn(async () => {
   sendMessageMock({
     action: 'TTS_STOP',
@@ -80,6 +84,18 @@ vi.mock('@/core/PageEventBus.js', () => ({
 vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => ({
   sendRegularMessage: sendRegularMessageMock,
   sendMessage: sendMessageMock
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: { warning: toastWarningMock }
+}))
+
+vi.mock('@/core/extensionContext.js', () => ({
+  default: {
+    isContextError: (...args) => isContextErrorMock(...args),
+    isPermanentContextInvalidation: (...args) => isPermanentContextInvalidationMock(...args),
+    handleContextError: (...args) => handleContextErrorMock(...args)
+  }
 }))
 
 vi.mock('@/utils/UtilsFactory.js', () => ({
@@ -392,6 +408,10 @@ describe('PdfWindowsHost', () => {
     }
     sendRegularMessageMock.mockReset()
     sendRegularMessageMock.mockResolvedValue({ success: true, translatedText: 'Translated text' })
+    handleContextErrorMock.mockReset()
+    toastWarningMock.mockReset()
+    isContextErrorMock.mockReset().mockImplementation((error) => String(error?.message || error).toLowerCase().includes('extension context invalidated'))
+    isPermanentContextInvalidationMock.mockReset().mockImplementation((error) => String(error?.message || error).toLowerCase().includes('extension context invalidated'))
     sendMessageMock.mockReset()
     sendMessageMock.mockResolvedValue({ success: true })
     getEffectiveProviderAsyncMock.mockReset().mockResolvedValue('googlev2')
@@ -1094,11 +1114,75 @@ describe('PdfWindowsHost', () => {
     await freshSelection
   })
 
+  it('delivers a warning through the PDF toast surface for a failed context-invalidated response', async () => {
+    sendRegularMessageMock.mockResolvedValueOnce({
+      success: false,
+      error: 'Extension context invalidated'
+    })
+
+    await wrapper.vm.openTranslation({
+      text: 'Context failure response',
+      position: { x: 40, y: 60, width: 120, height: 80 }
+    })
+    await flushPromises()
+
+    expect(handleContextErrorMock).toHaveBeenCalledWith(
+      'Extension context invalidated',
+      'pdf-selection-translation',
+      { notifyUser: true }
+    )
+    expect(toastWarningMock).toHaveBeenCalledWith(
+      'Extension updated or reloaded. Please refresh the page to continue.',
+      { id: 'extension-update-warning' }
+    )
+  })
+
+  it('delivers a warning through the PDF toast surface for a rejected context-invalidated request', async () => {
+    const error = new Error('Extension context invalidated')
+    sendRegularMessageMock.mockRejectedValueOnce(error)
+
+    await wrapper.vm.openTranslation({
+      text: 'Context rejection',
+      position: { x: 40, y: 60, width: 120, height: 80 }
+    })
+    await flushPromises()
+
+    expect(handleContextErrorMock).toHaveBeenCalledWith(
+      error,
+      'pdf-selection-translation',
+      { notifyUser: true }
+    )
+    expect(toastWarningMock).toHaveBeenCalledWith(
+      'Extension updated or reloaded. Please refresh the page to continue.',
+      { id: 'extension-update-warning' }
+    )
+  })
+
+  it('does not display a warning for a transient context failure', async () => {
+    const error = new Error('Message channel closed')
+    isContextErrorMock.mockReturnValue(true)
+    isPermanentContextInvalidationMock.mockReturnValue(false)
+    sendRegularMessageMock.mockRejectedValueOnce(error)
+
+    await wrapper.vm.openTranslation({
+      text: 'Transient context failure',
+      position: { x: 40, y: 60, width: 120, height: 80 }
+    })
+    await flushPromises()
+
+    expect(handleContextErrorMock).toHaveBeenCalledWith(
+      error,
+      'pdf-selection-translation',
+      { notifyUser: true }
+    )
+    expect(toastWarningMock).not.toHaveBeenCalled()
+  })
+
   it('ignores an unsuccessful response when its deferred failure presentation becomes stale', async () => {
     const stalePresentation = deferred()
     translationPresentationMock.mockReturnValueOnce(stalePresentation.promise)
     const responses = [
-      { success: false, error: 'old failure' },
+      { success: false, error: 'Extension context invalidated' },
       { success: true, translatedText: 'Newest result', sourceLanguage: 'en', targetLanguage: 'fa' }
     ]
     sendRegularMessageMock.mockImplementation(async (message) =>
@@ -1110,7 +1194,7 @@ describe('PdfWindowsHost', () => {
       position: { x: 40, y: 60, width: 120, height: 80 }
     })
     await flushPromises()
-    expect(translationPresentationMock).toHaveBeenCalledWith('old failure')
+    expect(translationPresentationMock).toHaveBeenCalledWith('Extension context invalidated')
 
     await wrapper.vm.openTranslation({
       text: 'Newest selection',
@@ -1123,6 +1207,7 @@ describe('PdfWindowsHost', () => {
     expect(wrapper.get('[data-testid="pdf-windows-host-result"]').text()).toContain('Newest result')
     expect(wrapper.vm.translationError).toBe('')
     expect(wrapper.vm.translationCanRetry).toBe(false)
+    expect(handleContextErrorMock).not.toHaveBeenCalled()
   })
 
   it('ignores a thrown domain error when its deferred failure presentation becomes stale', async () => {

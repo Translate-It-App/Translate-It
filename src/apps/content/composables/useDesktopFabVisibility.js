@@ -6,6 +6,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { storageCore } from '@/shared/storage/core/StorageCore.js';
+import { isPermanentContextInvalidation } from '@/core/contextCore.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useDesktopFabVisibility');
 
@@ -50,7 +51,9 @@ export function useDesktopFabVisibility({ getEnvironment = () => ({}) } = {}) {
         pendingPersistentDismissUrl = null;
         if (override.value === 'hide') override.value = 'none';
       }
-      logger.error('Failed to read Desktop FAB exclusions; keeping the FAB hidden', error);
+      const isContextInvalidated = isPermanentContextInvalidation(error);
+      const log = isContextInvalidated ? logger.debug : logger.error;
+      log('Failed to read Desktop FAB exclusions; keeping the FAB hidden', error);
     }
   };
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { WindowsConfig } from "../core/WindowsConfig.js";
 import { DisplayManager } from "./DisplayManager.js";
+import ExtensionContextManager from "@/core/extensionContext.js";
 
 const mocks = vi.hoisted(() => ({
   events: {
@@ -16,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   isFeatureAllowed: vi.fn(),
   getPresentation: vi.fn(),
   getSetting: vi.fn((key, fallback) => fallback),
+  handleContextError: vi.fn(),
+  isContextError: vi.fn((error) => error?.type === "CONTEXT_INVALID"),
 }));
 
 vi.mock("@/shared/logging/logger.js", () => ({
@@ -61,6 +64,8 @@ vi.mock("@/shared/config/config.js", () => ({
 vi.mock("@/core/extensionContext.js", () => ({
   default: {
     isValidSync: vi.fn(() => true),
+    handleContextError: mocks.handleContextError,
+    isContextError: mocks.isContextError,
   },
 }));
 
@@ -159,6 +164,7 @@ const safePresentation = (overrides = {}) => ({
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  ExtensionContextManager.isValidSync.mockReturnValue(true);
   mocks.getSetting.mockImplementation((key, fallback) => fallback);
   state = createState();
   facade = {
@@ -222,6 +228,44 @@ describe("DisplayManager Selection Window error boundary", () => {
       text: "selected text",
       position: selectionPosition,
     });
+  });
+
+  it("notifies when an explicit selection window fails its early context validity check", async () => {
+    ExtensionContextManager.isValidSync.mockReturnValue(false);
+
+    await manager.show("selected text", { x: 10, y: 20 }, { immediate: true });
+
+    expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Extension context invalidated",
+      }),
+      "windows-selection-display",
+      { notifyUser: true },
+    );
+  });
+
+  it("notifies only an opted-in icon click when the context is already invalid", async () => {
+    ExtensionContextManager.isValidSync.mockReturnValue(false);
+
+    await manager._showWindow("clicked text", { x: 10, y: 20 }, {
+      notifyContextInvalidation: true,
+    });
+
+    expect(ExtensionContextManager.handleContextError).toHaveBeenCalledWith(
+      new Error("Extension context invalidated"),
+      "windows-icon-click",
+      { notifyUser: true },
+    );
+    expect(mocks.events.showWindow).not.toHaveBeenCalled();
+  });
+
+  it("keeps passive window display checks silent when context is invalid", async () => {
+    ExtensionContextManager.isValidSync.mockReturnValue(false);
+
+    await manager._showWindow("selected text", { x: 10, y: 20 });
+
+    expect(ExtensionContextManager.handleContextError).not.toHaveBeenCalled();
+    expect(mocks.events.showWindow).not.toHaveBeenCalled();
   });
 
   it("uses verified fragment coordinates only for icon placement and keeps selection position null", async () => {
@@ -956,5 +1000,29 @@ describe("DisplayManager Selection Window error boundary", () => {
 
     expect(mocks.events.showWindow).toHaveBeenCalledTimes(1);
     expect(mocks.events.updateWindow).not.toHaveBeenCalled();
+  });
+
+  it("notifies for an active context failure but not for stale or ordinary failures", async () => {
+    const contextError = Object.assign(new Error("context gone"), { type: "CONTEXT_INVALID" });
+    mocks.getPresentation.mockResolvedValue(null);
+    facade._startTranslationProcess.mockRejectedValue(contextError);
+
+    await manager._showWindow("selected text", { x: 10, y: 20 });
+
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      contextError, "windows-translation", { notifyUser: true },
+    );
+    expect(mocks.events.updateWindow).not.toHaveBeenCalled();
+
+    mocks.handleContextError.mockClear();
+    facade._isCurrentTranslation.mockReturnValue(false);
+    await manager._showWindow("stale text", { x: 10, y: 20 });
+    expect(mocks.handleContextError).not.toHaveBeenCalled();
+
+    facade._isCurrentTranslation.mockReturnValue(true);
+    facade._startTranslationProcess.mockRejectedValue(canonicalError());
+    mocks.getPresentation.mockResolvedValue(null);
+    await manager._showWindow("ordinary failure", { x: 10, y: 20 });
+    expect(mocks.handleContextError).not.toHaveBeenCalled();
   });
 });
