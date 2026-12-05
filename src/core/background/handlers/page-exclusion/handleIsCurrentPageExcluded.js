@@ -1,7 +1,7 @@
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { storageManager } from '@/shared/storage/core/StorageCore.js';
-import { getUrlExclusionKey } from '@/utils/ui/exclusion.js';
+import { getUrlExclusionKey, isUrlExcluded } from '@/utils/ui/exclusion.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CORE, 'handleIsCurrentPageExcluded');
 /**
@@ -47,22 +47,18 @@ async function isPageExcluded(url) {
         .map(site => site.trim())
         .filter(Boolean)
     }
-    
-    if (!exclusionKey) {
-      return true
-    }
-    
-    // Check if current page is in excluded sites list.
-    // Web URLs use hostname matching, while local files use exact file-path matching.
-    const isExcluded = excludedSites.some(site => 
-      exclusionKey === site ||
-      (urlObj.protocol !== 'file:' && (
-        exclusionKey.endsWith('.' + site) ||
-        site.includes(exclusionKey)
+
+    if (!exclusionKey) return true
+
+    const excludedByExistingPolicy = excludedSites.some(site =>
+      exclusionKey === site
+      || (urlObj.protocol !== 'file:' && (
+        exclusionKey.endsWith('.' + site)
+        || site.includes(exclusionKey)
       ))
     )
-    
-    return isExcluded
+
+    return excludedByExistingPolicy || isUrlExcluded(url, excludedSites)
   } catch {
     // If URL parsing fails, exclude for safety
     return true

@@ -145,6 +145,34 @@ describe('Vue infrastructure frame contract', () => {
     }
   });
 
+  it('does not read a selection after the URL changes during the policy check', async () => {
+    let resolvePolicy
+    isUrlAllowedAsync.mockReturnValueOnce(new Promise(resolve => { resolvePolicy = resolve }))
+    const core = ContentScriptCore();
+    const messageHandler = { registerHandler: vi.fn() };
+    core.messageHandler = messageHandler;
+    await core.registerCoreHandlers();
+    const getSelectedText = new Map(messageHandler.registerHandler.mock.calls)
+      .get(MessageActions.GET_SELECTED_TEXT);
+    const initialUrl = window.location.href;
+    const changedUrl = new URL(initialUrl);
+    changedUrl.pathname = '/changed-during-policy-check';
+    const getSelection = vi.spyOn(window, 'getSelection');
+
+    try {
+      const response = getSelectedText();
+      window.history.pushState({}, '', changedUrl.href);
+      resolvePolicy(true);
+
+      expect(await response).toEqual({ selectedText: '' });
+      expect(isUrlAllowedAsync).toHaveBeenCalledWith(initialUrl);
+      expect(getSelection).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, '', initialUrl);
+      getSelection.mockRestore();
+    }
+  });
+
   it('iframe content core does not expose Vue loading', () => {
     const core = IFrameContentScriptCore();
     expect(core.loadVueApp).toBeUndefined();
