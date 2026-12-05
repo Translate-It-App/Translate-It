@@ -1388,6 +1388,8 @@ A page is classified as a **scanned candidate** when:
 
 `usePdfOcr` owns page OCR recommendation state, processor invocation, cache persistence, and cooperative processor cancellation. It reports lifecycle callbacks to `PdfApp`; it does not retain presentation progress state.
 
+Page OCR is exposed as part of the experimental Page Translation feature. When that feature is disabled, `PdfApp` presents Region as the effective OCR action without changing the saved OCR preference, hides the Page OCR menu action and recommendation highlight, blocks Page OCR requests at the application boundary, and cancels an active Page OCR run. A run invalidated by disabling the feature cannot reopen translated presentation after a rapid re-enable. Committed OCR results and cached data are retained, and Region OCR remains independent.
+
 ```text
 requestOcr()
     ↓

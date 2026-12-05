@@ -1036,6 +1036,30 @@ describe('PdfToolbar', () => {
   })
 
   describe('OCR split button - disabled states', () => {
+    it('hides OCR Page when the experimental feature is disabled while keeping OCR Region available', async () => {
+      const wrapper = mount(PdfToolbar, {
+        props: {
+          pageTranslationEnabled: false,
+          ocrViewModel: {
+            primaryAction: 'region',
+            preferredAction: 'region',
+            language: { code: 'eng', name: 'English', compactLabel: 'EN' },
+            canCancel: false,
+            currentPageContainsOcr: false,
+            hasDocument: true,
+            regionOcrAvailable: true,
+            isPageOcrRecommended: false,
+            installedLanguages: []
+          }
+        }
+      })
+
+      await wrapper.find('.pdf-toolbar__ocr-arrow').trigger('click')
+      const items = wrapper.findAll('.pdf-toolbar__ocr-menu-item')
+      expect(items.some(item => item.text().includes('OCR Page'))).toBe(false)
+      expect(items.some(item => item.text().includes('OCR Region'))).toBe(true)
+    })
+
     it('disables primary when preferred action is region and region is unavailable', async () => {
       const wrapper = mount(PdfToolbar, {
         props: {

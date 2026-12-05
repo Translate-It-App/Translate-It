@@ -254,7 +254,7 @@ describe('usePdfOcr', () => {
 
     await api.requestOcr()
 
-    expect(onOcrComplete).toHaveBeenCalledWith({ pageNumbers: [1, 2] })
+    expect(onOcrComplete).toHaveBeenCalledWith({ pageNumbers: [1, 2], runId: 1 })
     wrapper.unmount()
   })
 
@@ -352,7 +352,7 @@ describe('usePdfOcr', () => {
 
     await api.requestOcr()
 
-    expect(onOcrError).toHaveBeenCalledWith('ocr-failed', { pageNumbers: [1, 2] })
+    expect(onOcrError).toHaveBeenCalledWith('ocr-failed', { pageNumbers: [1, 2], runId: 1 })
     expect(onOcrComplete).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -378,7 +378,7 @@ describe('usePdfOcr', () => {
     await api.requestOcr()
 
     expect(onOcrError).toHaveBeenCalledTimes(1)
-    expect(onOcrError).toHaveBeenCalledWith('ocr-failed', { pageNumbers: [1] })
+    expect(onOcrError).toHaveBeenCalledWith('ocr-failed', { pageNumbers: [1], runId: 1 })
     expect(onOcrComplete).not.toHaveBeenCalled()
     wrapper.unmount()
   })

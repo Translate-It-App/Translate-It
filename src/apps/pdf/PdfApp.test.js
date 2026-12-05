@@ -50,7 +50,6 @@ const settingsStoreMock = vi.hoisted(() => ({
   isInitialized: true,
   settings: { THEME: 'auto', DEBUG_MODE: false, PDF_PAGE_TRANSLATION_ENABLED: true },
   loadSettings: vi.fn(() => Promise.resolve(settingsStoreMock.settings)),
-  getFreshSetting: vi.fn((key) => Promise.resolve(settingsStoreMock.settings[key])),
   updateSettingAndPersist: vi.fn((key, value) => {
     settingsStoreMock.settings[key] = value
     return Promise.resolve(true)
@@ -593,8 +592,6 @@ describe('PdfApp', () => {
     settingsStoreMock.loadSettings.mockReset()
     settingsStoreMock.loadSettings.mockImplementation(() => Promise.resolve(settingsStoreMock.settings))
     settingsStoreMock.updateSettingAndPersist.mockReset()
-    settingsStoreMock.getFreshSetting.mockReset()
-    settingsStoreMock.getFreshSetting.mockImplementation((key) => Promise.resolve(settingsStoreMock.settings[key]))
     settingsStoreMock.updateSettingAndPersist.mockImplementation((key, value) => {
       settingsStoreMock.settings[key] = value
       return Promise.resolve(true)
@@ -665,148 +662,7 @@ describe('PdfApp', () => {
     expect(settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true)
   })
 
-  it('serializes rapid preference toggles and keeps the latest intent after a storage notification', async () => {
-    const firstWrite = createDeferred()
-    const values = []
-    settingsStoreMock.updateSettingAndPersist.mockImplementation((key, value) => {
-      values.push(value)
-      settingsStoreMock.settings[key] = value
-      return values.length === 1 ? firstWrite.promise : Promise.resolve(true)
-    })
-    const wrapper = mount(PdfApp)
-    const toolbar = wrapper.findComponent({ name: 'PdfToolbar' })
-
-    toolbar.vm.$emit('update:pageTranslationEnabled', true)
-    await vi.waitFor(() => expect(values).toEqual([true]))
-    toolbar.vm.$emit('update:pageTranslationEnabled', false)
-    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = true
-    firstWrite.resolve(true)
-    await flushPromises()
-
-    expect(values).toEqual([true, false])
-    expect(settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false)
-  })
-
-  it('uses the last confirmed value when both persistence and fresh storage reads fail', async () => {
-    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
-    settingsStoreMock.getFreshSetting.mockRejectedValue(new Error('storage unavailable'))
-    settingsStoreMock.updateSettingAndPersist.mockImplementationOnce((key, value) => {
-      settingsStoreMock.settings[key] = value
-      return Promise.reject(new Error('storage unavailable'))
-    })
-    const wrapper = mount(PdfApp)
-    wrapper.findComponent({ name: 'PdfToolbar' }).vm.$emit('update:pageTranslationEnabled', true)
-    await flushPromises()
-
-    expect(settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false)
-    expect(pdfAppLoggerMock.warn).toHaveBeenCalledWith(
-      'Failed to persist PDF_PAGE_TRANSLATION_ENABLED:',
-      expect.any(Error)
-    )
-  })
-
-  it('does not roll back a newer intent while an older failure waits for fresh storage', async () => {
-    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
-    const freshRead = createDeferred()
-    const latestWrite = createDeferred()
-    settingsStoreMock.getFreshSetting.mockReturnValueOnce(freshRead.promise)
-    settingsStoreMock.updateSettingAndPersist
-      .mockImplementationOnce((key, value) => {
-        settingsStoreMock.settings[key] = value
-        return Promise.reject(new Error('storage unavailable'))
-      })
-      .mockImplementationOnce((key, value) => {
-        settingsStoreMock.settings[key] = value
-        return latestWrite.promise
-      })
-    const wrapper = mount(PdfApp)
-    mockViewerMode.setContentView('translation')
-    const toolbar = wrapper.findComponent({ name: 'PdfToolbar' })
-
-    toolbar.vm.$emit('update:pageTranslationEnabled', true)
-    await vi.waitFor(() => expect(settingsStoreMock.getFreshSetting).toHaveBeenCalledOnce())
-    toolbar.vm.$emit('update:pageTranslationEnabled', true)
-    freshRead.resolve(false)
-    await vi.waitFor(() => expect(settingsStoreMock.updateSettingAndPersist).toHaveBeenCalledTimes(2))
-
-    expect(toolbar.props('pageTranslationEnabled')).toBe(true)
-    expect(mockViewerMode.contentView.value).toBe('translation')
-    expect(mockViewerController.cancelTranslation).not.toHaveBeenCalled()
-    latestWrite.resolve(true)
-    await flushPromises()
-  })
-
-  it('uses the successful superseded write as the durable baseline after the latest write fails', async () => {
-    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
-    let durableValue = false
-    const firstWrite = createDeferred()
-    settingsStoreMock.getFreshSetting.mockImplementation(async () => durableValue)
-    settingsStoreMock.updateSettingAndPersist
-      .mockImplementationOnce((key, value) => {
-        settingsStoreMock.settings[key] = value
-        return firstWrite.promise.then(() => {
-          durableValue = value
-          return true
-        })
-      })
-      .mockImplementationOnce((key, value) => {
-        settingsStoreMock.settings[key] = value
-        return Promise.reject(new Error('storage unavailable'))
-      })
-    const wrapper = mount(PdfApp)
-    const toolbar = wrapper.findComponent({ name: 'PdfToolbar' })
-
-    toolbar.vm.$emit('update:pageTranslationEnabled', true)
-    await vi.waitFor(() => expect(settingsStoreMock.updateSettingAndPersist).toHaveBeenCalledOnce())
-    toolbar.vm.$emit('update:pageTranslationEnabled', false)
-    firstWrite.resolve()
-    await vi.waitFor(() => expect(settingsStoreMock.getFreshSetting).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED'))
-    await flushPromises()
-
-    expect(durableValue).toBe(true)
-    expect(settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true)
-    expect(wrapper.findComponent({ name: 'PdfToolbar' }).props('pageTranslationEnabled')).toBe(true)
-  })
-
-  it('ignores stale preference notifications while a newer local intent is pending', async () => {
-    const pendingWrite = createDeferred()
-    settingsStoreMock.updateSettingAndPersist.mockImplementation((key, value) => {
-      settingsStoreMock.settings[key] = value
-      return pendingWrite.promise
-    })
-    mockViewerMode.setContentView('translation')
-    const wrapper = mount(PdfApp)
-
-    wrapper.findComponent({ name: 'PdfToolbar' }).vm.$emit('update:pageTranslationEnabled', true)
-    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
-    await flushPromises()
-
-    expect(mockViewerController.cancelTranslation).not.toHaveBeenCalled()
-    expect(mockViewerMode.contentView.value).toBe('translation')
-    expect(wrapper.findComponent({ name: 'PdfToolbar' }).props('pageTranslationEnabled')).toBe(true)
-
-    pendingWrite.resolve(true)
-    await flushPromises()
-  })
-
-  it('updates the rollback baseline from an external preference change while idle', async () => {
-    const wrapper = mount(PdfApp)
-    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
-    await flushPromises()
-
-    settingsStoreMock.getFreshSetting.mockResolvedValue(false)
-    settingsStoreMock.updateSettingAndPersist.mockImplementationOnce((key, value) => {
-      settingsStoreMock.settings[key] = value
-      return Promise.reject(new Error('storage unavailable'))
-    })
-    wrapper.findComponent({ name: 'PdfToolbar' }).vm.$emit('update:pageTranslationEnabled', true)
-    await flushPromises()
-
-    expect(settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false)
-    expect(wrapper.findComponent({ name: 'PdfToolbar' }).props('pageTranslationEnabled')).toBe(false)
-  })
-
-  it('keeps independent page OCR available while page translation is disabled', async () => {
+  it('falls back to Region OCR without changing the preferred action while page translation is disabled', async () => {
     settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
     settingsStoreMock.settings.OCR_PREFERRED_ACTION = 'page'
     mockViewerController.hasTranslationContent.value = true
@@ -814,10 +670,165 @@ describe('PdfApp', () => {
     const wrapper = mount(PdfApp)
     const toolbar = wrapper.findComponent({ name: 'PdfToolbar' })
 
+    expect(toolbar.props('ocrViewModel').preferredAction).toBe('region')
+    expect(toolbar.props('ocrViewModel').regionOcrAvailable).toBe(true)
+    expect(toolbar.props('ocrViewModel').isPageOcrRecommended).toBe(false)
+    expect(settingsStoreMock.settings.OCR_PREFERRED_ACTION).toBe('page')
     toolbar.vm.$emit('primary-click')
-    expect(mockPdfOcr.requestOcr).toHaveBeenCalledOnce()
+    expect(mockPdfOcr.requestOcr).not.toHaveBeenCalled()
     await mockPdfOcrOptions.onOcrComplete({ pageNumbers: [1] })
     expect(mockViewerMode.contentView.value).toBe('original')
+  })
+
+  it('restores the preferred Page OCR action when page translation is re-enabled', async () => {
+    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
+    settingsStoreMock.settings.OCR_PREFERRED_ACTION = 'page'
+    const wrapper = mount(PdfApp)
+    const toolbar = wrapper.findComponent({ name: 'PdfToolbar' })
+    expect(toolbar.props('ocrViewModel').preferredAction).toBe('region')
+    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = true
+    await nextTick()
+    expect(toolbar.props('ocrViewModel').preferredAction).toBe('page')
+    expect(settingsStoreMock.settings.OCR_PREFERRED_ACTION).toBe('page')
+  })
+
+  it('cancels active Page OCR on disable without cancelling Region OCR', async () => {
+    mockRegionOcr.startRegionOcr.mockReturnValue(createMockOperation(new Promise(() => {})))
+    const wrapper = mount(PdfApp)
+    await flushPromises()
+    wrapper.findComponent({ name: 'PdfToolbar' }).vm.$emit('primary-click')
+    mockPdfOcrOptions.onOcrStart()
+    mockPdfOcr.isOcrProcessing.value = true
+    wrapper.findComponent({ name: 'PdfViewer' }).vm.$emit(
+      'region-selection-complete',
+      createPdfRegion({ pageNumber: 1, left: 1, top: 4, right: 3, bottom: 2 })
+    )
+    await flushPromises()
+
+    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
+    expect(mockPdfOcr.cancelOcr).toHaveBeenCalledOnce()
+    expect(mockRegionOcr.cancelRegionOcr).not.toHaveBeenCalled()
+    expect(mockRegionOcr.startRegionOcr).toHaveBeenCalledOnce()
+    expect(activityCompletedMock).not.toHaveBeenCalled()
+    expect(wrapper.find('.operation-status__cancel').exists()).toBe(true)
+
+    await wrapper.find('.operation-status__cancel').trigger('click')
+    expect(mockRegionOcr.cancelRegionOcr).toHaveBeenCalledOnce()
+    expect(activityCompletedMock).toHaveBeenCalledOnce()
+  })
+
+  it('clears Page OCR progress when disabling cancels its owned progress', async () => {
+    settingsStoreMock.settings.OCR_PREFERRED_ACTION = 'page'
+    mockPdfOcr.isOcrProcessing.value = true
+    const wrapper = mount(PdfApp)
+    mockPdfOcrOptions.onOcrStart()
+    await flushPromises()
+
+    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
+    await flushPromises()
+
+    expect(mockPdfOcr.cancelOcr).toHaveBeenCalledOnce()
+    expect(activityCompletedMock).toHaveBeenCalledOnce()
+    expect(wrapper.find('.operation-status__cancel').exists()).toBe(false)
+  })
+
+  it('does not complete Region OCR progress when Page OCR finishes after a reveal wait', async () => {
+    const layoutCommit = createDeferred()
+    mockRegionOcr.startRegionOcr.mockReturnValue(createMockOperation(new Promise(() => {})))
+    mockWaitForInitialLayoutCommit.mockReturnValue(layoutCommit.promise)
+    mockViewerController.hasTranslationContent.value = true
+    mockViewerMode.setContentView('original')
+    const wrapper = mount(PdfApp)
+    await flushPromises()
+
+    wrapper.findComponent({ name: 'PdfToolbar' }).vm.$emit('primary-click')
+    mockPdfOcrOptions.onOcrStart()
+    wrapper.findComponent({ name: 'PdfViewer' }).vm.$emit(
+      'region-selection-complete',
+      createPdfRegion({ pageNumber: 1, left: 1, top: 4, right: 3, bottom: 2 })
+    )
+    await flushPromises()
+
+    const completion = mockPdfOcrOptions.onOcrComplete({ pageNumbers: [1] })
+    await flushPromises()
+    layoutCommit.resolve()
+    await completion
+
+    expect(activityCompletedMock).not.toHaveBeenCalled()
+    expect(wrapper.find('.operation-status__cancel').exists()).toBe(true)
+    await wrapper.find('.operation-status__cancel').trigger('click')
+    expect(mockRegionOcr.cancelRegionOcr).toHaveBeenCalledOnce()
+    expect(activityCompletedMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps consecutive Page OCR progress owned by the newer run across a reveal wait', async () => {
+    const firstLayoutCommit = createDeferred()
+    const secondLayoutCommit = createDeferred()
+    mockWaitForInitialLayoutCommit
+      .mockReturnValueOnce(firstLayoutCommit.promise)
+      .mockReturnValueOnce(secondLayoutCommit.promise)
+    mockViewerController.hasTranslationContent.value = true
+    mockViewerMode.setContentView('original')
+    const wrapper = mount(PdfApp)
+    const toolbar = wrapper.findComponent({ name: 'PdfToolbar' })
+
+    toolbar.vm.$emit('primary-click')
+    mockPdfOcrOptions.onOcrStart({ runId: 1 })
+    const firstCompletion = mockPdfOcrOptions.onOcrComplete({ pageNumbers: [1], runId: 1 })
+    await flushPromises()
+
+    toolbar.vm.$emit('primary-click')
+    mockPdfOcrOptions.onOcrStart({ runId: 2 })
+    mockViewerMode.setContentView('original')
+    const secondCompletion = mockPdfOcrOptions.onOcrComplete({ pageNumbers: [1], runId: 2 })
+    await flushPromises()
+
+    firstLayoutCommit.resolve()
+    await firstCompletion
+    expect(activityCompletedMock).not.toHaveBeenCalled()
+    expect(wrapper.find('.operation-status__cancel').exists()).toBe(true)
+
+    secondLayoutCommit.resolve()
+    await secondCompletion
+
+    expect(activityCompletedMock).toHaveBeenCalledOnce()
+    expect(wrapper.find('.operation-status__cancel').exists()).toBe(false)
+  })
+
+  it('releases the current Page OCR progress when disabled during a reveal wait', async () => {
+    const layoutCommit = createDeferred()
+    mockWaitForInitialLayoutCommit.mockReturnValue(layoutCommit.promise)
+    mockViewerController.hasTranslationContent.value = true
+    mockViewerMode.setContentView('original')
+    const wrapper = mount(PdfApp)
+    wrapper.findComponent({ name: 'PdfToolbar' }).vm.$emit('primary-click')
+    mockPdfOcrOptions.onOcrStart({ runId: 1 })
+    const completion = mockPdfOcrOptions.onOcrComplete({ pageNumbers: [1], runId: 1 })
+    await flushPromises()
+
+    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
+    expect(activityCompletedMock).toHaveBeenCalledOnce()
+    await nextTick()
+    expect(wrapper.find('.operation-status__cancel').exists()).toBe(false)
+
+    layoutCommit.resolve()
+    await completion
+    expect(activityCompletedMock).toHaveBeenCalledOnce()
+  })
+
+  it('does not reveal translated presentation from a Page OCR completion after disable and re-enable', async () => {
+    settingsStoreMock.settings.OCR_PREFERRED_ACTION = 'page'
+    mockViewerController.hasTranslationContent.value = true
+    mockViewerMode.setContentView('original')
+    mount(PdfApp)
+    mockPdfOcrOptions.onOcrStart()
+    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = false
+    settingsStoreMock.settings.PDF_PAGE_TRANSLATION_ENABLED = true
+
+    await mockPdfOcrOptions.onOcrComplete({ pageNumbers: [1] })
+
+    expect(mockViewerMode.contentView.value).toBe('original')
+    expect(mockViewerController.refreshTranslatedPageBlocks).toHaveBeenCalledWith([1])
   })
 
   it('cancels active translation and suppresses late reveal across rapid disable and re-enable', async () => {
@@ -1685,6 +1696,7 @@ describe('PdfApp', () => {
     mount(PdfApp)
     await flushPromises()
 
+    mockPdfOcrOptions.onOcrStart()
     await mockPdfOcrOptions.onOcrComplete({ pageNumbers: [1] })
 
     expect(mockViewerMode.setContentView).toHaveBeenCalledWith('translation')

@@ -123,7 +123,7 @@ PdfApp loads persisted settings before URL Viewer State restoration. If page tra
 - OCR renders when `ocrViewModel` is present.
 - Region execution mode renders when more than one execution mode is available.
 - Export and developer actions render only when their capability and debug conditions apply.
-- Page-translation actions, translated presentation controls, and translation exports require the experimental setting; independent OCR and Language Settings do not.
+- Page-translation actions, translated presentation controls, and translation exports require the experimental setting; OCR Page is conditional on Page Translation being enabled, while OCR Region and OCR language controls remain available.
 
 ## 5. Priority Model
 

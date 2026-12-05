@@ -481,6 +481,7 @@ const showProgressIndicator = computed(() => lifecycleProgressVisible.value)
 const showOperationStatus = computed(() => lifecycleStatusVisible.value)
 
 let activeProgressCancel = null
+let activePageOcrProgressOwner = null
 let cancelActiveRegionOcr = null
 let cancelActiveRegionComparison = null
 let cancelActivePageTranslation = null
@@ -499,31 +500,58 @@ const {
   requestOcr,
   cancelOcr
 } = usePdfOcr({
-  onOcrStart: () => {
+  onOcrStart: ({ runId } = {}) => {
     presentation.present(DomainEvents.ocrStarted())
+    activePageOcrProgressOwner = { runId }
     activeProgressCancel = cancelOcr
   },
-  onOcrComplete: async ({ pageNumbers } = {}) => {
-    activeProgressCancel = null
+  onOcrComplete: async ({ pageNumbers, runId } = {}) => {
+    const progressOwner = getPageOcrProgressOwner(runId)
+    if (activePageOcrGeneration !== pageOcrGeneration || !pageTranslationEnabled.value) {
+      refreshOcrPageData(pageNumbers)
+      completePageOcrProgress(progressOwner)
+      return
+    }
     refreshOcrPageData(pageNumbers)
     if (pageTranslationEnabled.value && hasTranslationContent.value && (
       contentView.value === CONTENT_VIEW.ORIGINAL ||
       contentView.value === CONTENT_VIEW.TRANSLATED_PDF
-    )) await revealTranslation()
-    presentation.present(DomainEvents.activityCompleted())
+    )) {
+      if (progressOwner) progressOwner.presentationPending = true
+      await revealTranslation()
+    }
+    completePageOcrProgress(progressOwner)
   },
   onOcrProgress: ({ current, total } = {}) => {
     presentation.present(DomainEvents.ocrProgressUpdated({ current, total }))
   },
-  onOcrError: (errorCode, { pageNumbers } = {}) => {
-    presentation.present(DomainEvents.activityCompleted())
-    activeProgressCancel = null
+  onOcrError: (errorCode, { pageNumbers, runId } = {}) => {
+    const progressOwner = getPageOcrProgressOwner(runId)
+    if (activePageOcrGeneration !== pageOcrGeneration || !pageTranslationEnabled.value) {
+      refreshOcrPageData(pageNumbers)
+      completePageOcrProgress(progressOwner)
+      return
+    }
+    completePageOcrProgress(progressOwner)
     presentation.present(errorCode === 'model-not-installed'
       ? DomainEvents.ocrLanguageMissing()
       : DomainEvents.ocrFailed())
     refreshOcrPageData(pageNumbers)
   }
 })
+
+function getPageOcrProgressOwner(runId) {
+  const owner = activePageOcrProgressOwner
+  return owner && (runId === undefined || owner.runId === runId) ? owner : null
+}
+
+function completePageOcrProgress(progressOwner = activePageOcrProgressOwner) {
+  if (!progressOwner || activePageOcrProgressOwner !== progressOwner || activeProgressCancel !== cancelOcr) return false
+  activePageOcrProgressOwner = null
+  activeProgressCancel = null
+  presentation.present(DomainEvents.activityCompleted())
+  return true
+}
 
 const { startRegionOcr, cancelRegionOcr } = usePdfRegionOcr({
   onRecognized: handleRegionOcrRecognized
@@ -608,45 +636,7 @@ function onLayoutModeChange(value) {
 
 async function handlePageTranslationEnabledChange(enabled) {
   if (typeof enabled !== 'boolean') return
-  const intent = ++pageTranslationPreferenceIntent
-  pageTranslationPreferenceOverride.value = enabled
-  if (settingsStore.isInitialized) settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = enabled
-
-  const write = pageTranslationPreferenceWriteQueue.catch(() => {}).then(async () => {
-    try {
-      if (!settingsStore.isInitialized) {
-        await settingsStore.loadSettings()
-        persistedPageTranslationPreference = settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED === true
-        if (intent !== pageTranslationPreferenceIntent) return
-      }
-      if (intent !== pageTranslationPreferenceIntent) return
-
-      settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = enabled
-      await settingsStore.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', enabled)
-    } catch (error) {
-      if (intent === pageTranslationPreferenceIntent) {
-        try {
-          const durableValue = await settingsStore.getFreshSetting('PDF_PAGE_TRANSLATION_ENABLED')
-          if (intent !== pageTranslationPreferenceIntent) return
-          if (typeof durableValue === 'boolean') persistedPageTranslationPreference = durableValue
-        } catch {
-          if (intent !== pageTranslationPreferenceIntent) return
-          // Keep the last confirmed durable value when fresh storage is unavailable.
-        }
-        if (intent !== pageTranslationPreferenceIntent) return
-        settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = persistedPageTranslationPreference
-        pageTranslationPreferenceOverride.value = null
-      }
-      throw error
-    }
-    // Every completed write changes durable state, even when a newer intent is queued.
-    persistedPageTranslationPreference = enabled
-    if (intent !== pageTranslationPreferenceIntent) return
-    settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED = enabled
-    pageTranslationPreferenceOverride.value = null
-  })
-  pageTranslationPreferenceWriteQueue = write.catch(() => {})
-  void write.catch(error => {
+  void settingsStore.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', enabled).catch(error => {
     logger.warn('Failed to persist PDF_PAGE_TRANSLATION_ENABLED:', error)
   })
 }
@@ -655,13 +645,10 @@ const isDragOver = ref(false)
 const isOutlineVisible = ref(false)
 
 const settingsStore = useSettingsStore()
-const pageTranslationPreferenceOverride = ref(null)
-const pageTranslationEnabled = computed(() => pageTranslationPreferenceOverride.value
-  ?? settingsStore.settings?.PDF_PAGE_TRANSLATION_ENABLED === true)
+const pageTranslationEnabled = computed(() => settingsStore.settings?.PDF_PAGE_TRANSLATION_ENABLED === true)
 let pageTranslationGeneration = 0
-let pageTranslationPreferenceIntent = 0
-let pageTranslationPreferenceWriteQueue = Promise.resolve()
-let persistedPageTranslationPreference = settingsStore.settings?.PDF_PAGE_TRANSLATION_ENABLED === true
+let pageOcrGeneration = 0
+let activePageOcrGeneration = 0
 const isDebugMode = computed(() => settingsStore.settings?.DEBUG_MODE === true)
 
 let removeThemeMessageListener = null
@@ -672,12 +659,6 @@ let isAlive = true
 watch(() => settingsStore.settings.THEME, (theme) => {
   applyTheme(theme || 'auto')
 }, { immediate: true })
-
-watch(() => settingsStore.settings?.PDF_PAGE_TRANSLATION_ENABLED, (enabled) => {
-  if (pageTranslationPreferenceOverride.value === null && typeof enabled === 'boolean') {
-    persistedPageTranslationPreference = enabled
-  }
-}, { flush: 'sync' })
 
 // Language preloading utility — matches PopupApp/SidepanelApp pattern
 const usePreloadLanguages = async () => {
@@ -700,13 +681,13 @@ function handleExecutionModeChange(mode) {
 
 const toolbarOcrModel = computed(() => {
   const rawAction = settingsStore.settings.OCR_PREFERRED_ACTION
-  const preferredAction = (rawAction === 'page' || rawAction === 'region') ? rawAction : 'region'
+  const preferredAction = rawAction === 'page' && pageTranslationEnabled.value ? 'page' : 'region'
   const langCode = settingsStore.settings.OCR_DEFAULT_LANG || 'eng'
   const langName = SUPPORTED_OCR_LANGUAGES.find(l => l.code === langCode)?.name || langCode.toUpperCase()
   const processing = regionOcrState.value !== REGION_OCR_STATE.IDLE || isOcrProcessing.value
   const ocrState = session?.getCommittedOcrState?.(currentPage.value)
   const hasOcr = (ocrState?.ocrBlocks?.length ?? 0) > 0
-  const shouldRecommendPageOcr = ocrRecommendations.value.includes(currentPage.value)
+  const shouldRecommendPageOcr = pageTranslationEnabled.value && ocrRecommendations.value.includes(currentPage.value)
 
   return {
     primaryAction: processing ? 'cancel' : preferredAction,
@@ -750,7 +731,7 @@ function handleOcrPrimaryClick() {
       if (!model.regionOcrAvailable) return
       beginRegionSelection(REGION_EXECUTION_TARGET.OCR)
     } else {
-      if (!model.hasDocument) return
+      if (!pageTranslationEnabled.value || !model.hasDocument) return
       startPageOcr()
     }
     return
@@ -767,6 +748,8 @@ function handleOcrPrimaryClick() {
 }
 
 function startPageOcr() {
+  if (!pageTranslationEnabled.value) return
+  activePageOcrGeneration = pageOcrGeneration
   requestOcr()
 }
 
@@ -778,6 +761,7 @@ function refreshOcrPageData(pageNumbers) {
 }
 
 function handleOcrSelectAction(action) {
+  if (action === 'page' && !pageTranslationEnabled.value) return
   void settingsStore.updateSettingAndPersist('OCR_PREFERRED_ACTION', action).catch(error => {
     logger.warn('Failed to persist OCR_PREFERRED_ACTION:', error);
   });
@@ -1468,6 +1452,13 @@ function handleCancelTranslation() {
 watch(pageTranslationEnabled, (enabled) => {
   if (enabled) return
   pageTranslationGeneration += 1
+  pageOcrGeneration += 1
+  if (isOcrProcessing.value) {
+    cancelOcr()
+    completePageOcrProgress()
+  } else if (activePageOcrProgressOwner?.presentationPending) {
+    completePageOcrProgress()
+  }
   handleCancelTranslation()
   if (contentView.value !== CONTENT_VIEW.ORIGINAL) {
     onContentViewChange(CONTENT_VIEW.ORIGINAL)
@@ -1525,9 +1516,6 @@ onMounted(async () => {
 
   try {
     await settingsStore.loadSettings()
-    if (pageTranslationPreferenceIntent === 0) {
-      persistedPageTranslationPreference = settingsStore.settings.PDF_PAGE_TRANSLATION_ENABLED === true
-    }
   } catch (error) {
     logger.error('Failed to initialize PDF viewer settings.', error)
   }

@@ -64,7 +64,7 @@ export function usePdfOcr({ onOcrComplete, onOcrStart, onOcrProgress, onOcrError
     let batchErrorCode = null
     let terminalResult = null
 
-    onOcrStart?.()
+    onOcrStart?.({ runId })
 
     try {
       ocrLanguage.value = getCurrentOcrLanguage()
@@ -114,12 +114,12 @@ export function usePdfOcr({ onOcrComplete, onOcrStart, onOcrProgress, onOcrError
     if (runId !== activeRunId) return
 
     if (terminalResult?.type === 'error') {
-      onOcrError?.(terminalResult.errorCode, { pageNumbers: terminalResult.pageNumbers })
+      onOcrError?.(terminalResult.errorCode, { pageNumbers: terminalResult.pageNumbers, runId })
       return
     }
 
     if (terminalResult?.type === 'complete') {
-      onOcrComplete?.({ pageNumbers: terminalResult.pageNumbers })
+      onOcrComplete?.({ pageNumbers: terminalResult.pageNumbers, runId })
     }
   }
 

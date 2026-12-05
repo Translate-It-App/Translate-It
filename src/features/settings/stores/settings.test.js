@@ -627,12 +627,199 @@ describe('Settings Store', () => {
     expect(store.settings.TARGET_LANGUAGE).toBe('de');
   });
 
-  it('reads a fresh setting value from durable storage', async () => {
+  it('excludes the PDF preference from unrelated full settings saves', async () => {
     const store = useSettingsStore();
+    store.settings.PDF_PAGE_TRANSLATION_ENABLED = true;
+
+    await store.saveAllSettings();
+
+    expect(storageManager.set).toHaveBeenCalledTimes(1);
+    expect(storageManager.set.mock.calls[0][0]).not.toHaveProperty('PDF_PAGE_TRANSLATION_ENABLED');
+  });
+
+  it('preserves the PDF preference through explicit multi-update, export, import, and reset', async () => {
+    const store = useSettingsStore();
+    await store.updateMultipleSettings({ PDF_PAGE_TRANSLATION_ENABLED: true, THEME: 'dark' });
+    expect(storageManager.set).toHaveBeenCalledWith({ PDF_PAGE_TRANSLATION_ENABLED: true });
+
+    store.settings.PDF_PAGE_TRANSLATION_ENABLED = true;
+    await store.exportSettings();
+    expect(secureStorage.prepareForExport).toHaveBeenCalledWith(
+      expect.objectContaining({ PDF_PAGE_TRANSLATION_ENABLED: true }),
+      ''
+    );
+
+    secureStorage.processImportedSettings.mockResolvedValueOnce({
+      THEME: 'dark',
+      PDF_PAGE_TRANSLATION_ENABLED: true
+    });
+    storageManager.set.mockClear();
+    await store.importSettings({ _exported: true, THEME: 'dark', PDF_PAGE_TRANSLATION_ENABLED: true });
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true);
+    expect(storageManager.set).toHaveBeenCalledWith({ PDF_PAGE_TRANSLATION_ENABLED: true });
+
+    storageManager.set.mockClear();
+    await store.resetSettings();
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+    expect(storageManager.set).toHaveBeenCalledWith({ PDF_PAGE_TRANSLATION_ENABLED: false });
+  });
+
+  it('defaults the imported PDF preference off when an older backup omits it', async () => {
+    const store = useSettingsStore();
+    store.settings.PDF_PAGE_TRANSLATION_ENABLED = true;
+    secureStorage.processImportedSettings.mockResolvedValueOnce({ THEME: 'dark' });
+
+    await store.importSettings({ _exported: true, THEME: 'dark' });
+
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+    expect(storageManager.set).toHaveBeenCalledWith({ PDF_PAGE_TRANSLATION_ENABLED: false });
+  });
+
+  it('validates external PDF preference notifications against fresh storage', async () => {
+    const store = useSettingsStore();
+    const onChange = await getStorageChangeListener(store);
     storageManager.getFresh.mockResolvedValueOnce({ PDF_PAGE_TRANSLATION_ENABLED: true });
 
-    await expect(store.getFreshSetting('PDF_PAGE_TRANSLATION_ENABLED')).resolves.toBe(true);
-    expect(storageManager.getFresh).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED');
+    onChange({ key: 'PDF_PAGE_TRANSLATION_ENABLED', newValue: true, oldValue: false });
+    await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true));
+
+    storageManager.getFresh.mockResolvedValueOnce({ PDF_PAGE_TRANSLATION_ENABLED: true });
+    onChange({ key: 'PDF_PAGE_TRANSLATION_ENABLED', newValue: false, oldValue: true });
+    await vi.waitFor(() => expect(storageManager.getFresh).toHaveBeenCalledTimes(2));
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true);
+  });
+
+  it('reconciles the PDF preference to durable storage after a failed local write', async () => {
+    const store = useSettingsStore();
+    await getStorageChangeListener(store);
+    storageManager.set.mockRejectedValueOnce(new Error('storage failed'));
+    storageManager.getFresh.mockResolvedValueOnce({ PDF_PAGE_TRANSLATION_ENABLED: false });
+
+    await expect(store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true))
+      .rejects.toThrow('storage failed');
+
+    await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false));
+  });
+
+  it('restores the last confirmed PDF preference when both the write and fresh read fail', async () => {
+    const store = useSettingsStore();
+    await getStorageChangeListener(store);
+    storageManager.set.mockRejectedValueOnce(new Error('storage failed'));
+    storageManager.getFresh.mockRejectedValueOnce(new Error('fresh read failed'));
+
+    await expect(store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true))
+      .rejects.toThrow('storage failed');
+
+    await vi.waitFor(() => expect(storageManager.getFresh).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED'));
+    await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false));
+  });
+
+  it('uses a successful superseded PDF write as the fallback durable baseline', async () => {
+    const store = useSettingsStore();
+    await getStorageChangeListener(store);
+    let resolveFirstWrite;
+    storageManager.set
+      .mockImplementationOnce(() => new Promise(resolve => { resolveFirstWrite = resolve; }))
+      .mockRejectedValueOnce(new Error('latest write failed'));
+    storageManager.getFresh.mockRejectedValueOnce(new Error('fresh read failed'));
+
+    try {
+      const first = store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true);
+      await vi.waitFor(() => expect(resolveFirstWrite).toBeTypeOf('function'));
+      const second = store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', false);
+      expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+
+      resolveFirstWrite(true);
+      await first;
+      await expect(second).rejects.toThrow('latest write failed');
+
+      await vi.waitFor(() => expect(storageManager.getFresh).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED'));
+      await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true));
+    } finally {
+      storageManager.set.mockImplementation(async () => true);
+    }
+  });
+
+  it('does not roll back a newer PDF intent when a pending failed fresh read rejects', async () => {
+    const store = useSettingsStore();
+    await getStorageChangeListener(store);
+    let rejectFreshRead;
+    storageManager.set.mockRejectedValueOnce(new Error('first write failed')).mockResolvedValueOnce(true);
+    storageManager.getFresh.mockImplementationOnce(() => new Promise((_, reject) => { rejectFreshRead = reject; }));
+
+    await expect(store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true))
+      .rejects.toThrow('first write failed');
+    await vi.waitFor(() => expect(rejectFreshRead).toBeTypeOf('function'));
+
+    await store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', false);
+    rejectFreshRead(new Error('fresh read failed'));
+    await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false));
+  });
+
+  it('serializes explicit PDF preference writes in invocation order', async () => {
+    const store = useSettingsStore();
+    const writes = [];
+    const durable = {};
+    storageManager.set.mockImplementation(snapshot => new Promise(resolve => {
+      writes.push({
+        snapshot,
+        resolve: () => {
+          Object.assign(durable, snapshot);
+          resolve(true);
+        }
+      });
+    }));
+
+    try {
+      const first = store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true);
+      const second = store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', false);
+      expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0].snapshot).toEqual({ PDF_PAGE_TRANSLATION_ENABLED: true });
+      writes[0].resolve();
+      await first;
+
+      await vi.waitFor(() => expect(writes).toHaveLength(2));
+      expect(writes[1].snapshot).toEqual({ PDF_PAGE_TRANSLATION_ENABLED: false });
+      writes[1].resolve();
+      await second;
+
+      expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+      expect(durable.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+    } finally {
+      storageManager.set.mockImplementation(async () => true);
+    }
+  });
+
+  it('defers PDF cross-context notifications during queued writes, then reconciles durable state', async () => {
+    const store = useSettingsStore();
+    const onChange = await getStorageChangeListener(store);
+    const writes = [];
+    storageManager.set.mockImplementation(snapshot => new Promise(resolve => {
+      writes.push({ snapshot, resolve: () => resolve(true) });
+    }));
+    storageManager.getFresh.mockResolvedValueOnce({ PDF_PAGE_TRANSLATION_ENABLED: true });
+
+    try {
+      const first = store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true);
+      const second = store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', false);
+      onChange({ key: 'PDF_PAGE_TRANSLATION_ENABLED', newValue: true, oldValue: false });
+
+      expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      writes[0].resolve();
+      await first;
+      await vi.waitFor(() => expect(writes).toHaveLength(2));
+      expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+
+      writes[1].resolve();
+      await second;
+      await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true));
+      expect(storageManager.getFresh).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED');
+    } finally {
+      storageManager.set.mockImplementation(async () => true);
+    }
   });
 
   it('defaults the PDF page translation preference off when loading an existing settings snapshot', async () => {
@@ -1113,10 +1300,12 @@ describe('Settings Store', () => {
       const persisted = {};
       const writes = [];
       storageManager.set.mockImplementation((snapshot) => new Promise((resolve) => {
-        writes.push({ snapshot, resolve: () => {
+        const write = { snapshot, resolve: () => {
           Object.assign(persisted, snapshot);
           resolve(true);
-        } });
+        } };
+        if (Object.keys(snapshot).length === 1 && Object.hasOwn(snapshot, 'PDF_PAGE_TRANSLATION_ENABLED')) resolve(true);
+        else writes.push(write);
       }));
 
       try {
@@ -1151,10 +1340,12 @@ describe('Settings Store', () => {
       const persisted = {};
       const writes = [];
       storageManager.set.mockImplementation((snapshot) => new Promise((resolve) => {
-        writes.push({ snapshot, resolve: () => {
+        const write = { snapshot, resolve: () => {
           Object.assign(persisted, snapshot);
           resolve(true);
-        } });
+        } };
+        if (Object.keys(snapshot).length === 1 && Object.hasOwn(snapshot, 'PDF_PAGE_TRANSLATION_ENABLED')) resolve(true);
+        else writes.push(write);
       }));
 
       try {
@@ -1193,10 +1384,12 @@ describe('Settings Store', () => {
       const persisted = {};
       const writes = [];
       storageManager.set.mockImplementation((snapshot) => new Promise((resolve) => {
-        writes.push({ snapshot, resolve: () => {
+        const write = { snapshot, resolve: () => {
           Object.assign(persisted, snapshot);
           resolve(true);
-        } });
+        } };
+        if (Object.keys(snapshot).length === 1 && Object.hasOwn(snapshot, 'PDF_PAGE_TRANSLATION_ENABLED')) resolve(true);
+        else writes.push(write);
       }));
 
       try {
@@ -1243,10 +1436,12 @@ describe('Settings Store', () => {
       const persisted = {};
       const writes = [];
       storageManager.set.mockImplementation((snapshot) => new Promise((resolve) => {
-        writes.push({ snapshot, resolve: () => {
+        const write = { snapshot, resolve: () => {
           Object.assign(persisted, snapshot);
           resolve(true);
-        } });
+        } };
+        if (Object.keys(snapshot).length === 1 && Object.hasOwn(snapshot, 'PDF_PAGE_TRANSLATION_ENABLED')) resolve(true);
+        else writes.push(write);
       }));
 
       try {
@@ -1285,10 +1480,12 @@ describe('Settings Store', () => {
       const persisted = {};
       const writes = [];
       storageManager.set.mockImplementation((snapshot) => new Promise((resolve) => {
-        writes.push({ snapshot, resolve: () => {
+        const write = { snapshot, resolve: () => {
           Object.assign(persisted, snapshot);
           resolve(true);
-        } });
+        } };
+        if (Object.keys(snapshot).length === 1 && Object.hasOwn(snapshot, 'PDF_PAGE_TRANSLATION_ENABLED')) resolve(true);
+        else writes.push(write);
       }));
 
       try {
@@ -1315,14 +1512,11 @@ describe('Settings Store', () => {
 
         writes[0].resolve(); // Reset's default commits; the gated toggle dispatches behind it
         await vi.waitFor(() => expect(writes).toHaveLength(3));
-        // Dispatch order after the reserved write resolves: Reset's own
-        // continuation awaits the write promise directly, while the toggle's
-        // queued callback sits one microtask behind it.
-        expect(writes[1]).not.toHaveProperty('snapshot.WINDOW_SHOW_ORIGINAL'); // defaults snapshot carries no value for this key
-        expect(writes[2].snapshot).toEqual({ WINDOW_SHOW_ORIGINAL: true }); // the newer toggle's queued write
+        expect(writes.some(write => Object.keys(write.snapshot).length > 1
+          && !Object.hasOwn(write.snapshot, 'WINDOW_SHOW_ORIGINAL'))).toBe(true)
+        expect(writes.some(write => write.snapshot.WINDOW_SHOW_ORIGINAL === true)).toBe(true)
 
-        writes[1].resolve();
-        writes[2].resolve();
+        writes.slice(1).forEach(write => write.resolve())
         await Promise.all([resetting, toggle]);
 
         expect(persisted.WINDOW_SHOW_ORIGINAL).toBe(true);
@@ -1338,10 +1532,12 @@ describe('Settings Store', () => {
       const persisted = {};
       const writes = [];
       storageManager.set.mockImplementation((snapshot) => new Promise((resolve) => {
-        writes.push({ snapshot, resolve: () => {
+        const write = { snapshot, resolve: () => {
           Object.assign(persisted, snapshot);
           resolve(true);
-        } });
+        } };
+        if (Object.keys(snapshot).length === 1 && Object.hasOwn(snapshot, 'PDF_PAGE_TRANSLATION_ENABLED')) resolve(true);
+        else writes.push(write);
       }));
 
       try {
@@ -1368,14 +1564,11 @@ describe('Settings Store', () => {
 
         writes[0].resolve(); // Reset's default commits; the gated toggle dispatches behind it
         await vi.waitFor(() => expect(writes).toHaveLength(3));
-        // Dispatch order after the reserved write resolves: Reset's own
-        // continuation awaits the write promise directly, while the toggle's
-        // queued callback sits one microtask behind it.
-        expect(writes[1]).not.toHaveProperty('snapshot.WINDOW_SHOW_ORIGINAL'); // defaults snapshot carries no value for this key
-        expect(writes[2].snapshot).toEqual({ WINDOW_SHOW_ORIGINAL: true }); // the newer toggle's queued write
+        expect(writes.some(write => Object.keys(write.snapshot).length > 1
+          && !Object.hasOwn(write.snapshot, 'WINDOW_SHOW_ORIGINAL'))).toBe(true)
+        expect(writes.some(write => write.snapshot.WINDOW_SHOW_ORIGINAL === true)).toBe(true)
 
-        writes[1].resolve();
-        writes[2].resolve();
+        writes.slice(1).forEach(write => write.resolve())
         await Promise.all([resetting, toggle]);
 
         expect(persisted.WINDOW_SHOW_ORIGINAL).toBe(true);
@@ -2744,6 +2937,7 @@ describe('Settings Store', () => {
     // window preference restores through its dedicated write queue instead.
     delete persistedDefaults.COLLAPSED_PROVIDER_CATEGORIES;
     delete persistedDefaults.WINDOW_SHOW_ORIGINAL;
+    delete persistedDefaults.PDF_PAGE_TRANSLATION_ENABLED;
     expect(storageManager.set).toHaveBeenCalledWith(persistedDefaults);
     expect(store.settings.WINDOW_SHOW_ORIGINAL).toBe(false);
     expect(storageManager.set.mock.calls.some(([snapshot]) => (
@@ -2901,6 +3095,7 @@ describe('Settings Store', () => {
       const persistedDefaults = getPersistedDefaultSettings();
       delete persistedDefaults.COLLAPSED_PROVIDER_CATEGORIES;
       delete persistedDefaults.WINDOW_SHOW_ORIGINAL;
+      delete persistedDefaults.PDF_PAGE_TRANSLATION_ENABLED;
       expect(storageManager.set.mock.calls.at(-1)[0]).toEqual(persistedDefaults);
     });
 

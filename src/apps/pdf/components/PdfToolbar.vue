@@ -289,6 +289,7 @@
               OCR Region
             </button>
             <button
+              v-if="pageTranslationEnabled"
               class="pdf-toolbar__ocr-menu-item"
               :class="{
                 'pdf-toolbar__ocr-menu-item--selected': ocrViewModel.preferredAction === 'page',
