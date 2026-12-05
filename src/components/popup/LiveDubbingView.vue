@@ -187,6 +187,7 @@
         :start-disabled="targetLanguagePending || hasTranslatedPreferenceWritePending || hasOriginalPreferenceWritePending"
         @busy-change="handleBusyChange"
         @status-resolved="handleControlStatusResolved"
+        @status-settled="emit('status-settled', $event)"
       />
     </section>
   </div>
@@ -234,7 +235,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['busy-change', 'update:targetLanguage'])
+const emit = defineEmits(['busy-change', 'status-resolved', 'status-settled', 'update:targetLanguage'])
 
 const { t, locale } = useUnifiedI18n()
 const settingsStore = useSettingsStore()
@@ -430,6 +431,7 @@ const handleBusyChange = (busy) => {
 
 const handleControlStatusResolved = () => {
   isControlStatusResolved.value = true
+  emit('status-resolved')
 }
 
 /**

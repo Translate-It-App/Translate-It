@@ -9,6 +9,8 @@ This document provides detailed instructions on how to use **Translate It!** and
 ### 1. Basic Setup
 After installation, pin the extension to your browser toolbar for quick and easy access.
 
+To translate text from a page, select it and then click the extension icon. The popup opens with the selected text as its source and translates it with the popup's current languages and provider. Without a selection, on browser pages, or on sites where the extension is disabled, the popup opens as usual.
+
 ### 2. Select Element Mode
 To translate any specific part of a web page, you first need to activate `Element Selection` mode. You can do this using one of the following methods:
 

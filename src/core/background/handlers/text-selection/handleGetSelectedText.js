@@ -41,17 +41,21 @@ export async function handleGetSelectedText(message, sender, sendResponse) {
       });
     } catch (sendError) {
       // Use centralized context error detection
-      if (ExtensionContextManager.isContextError(sendError)) {
+      if (ExtensionContextManager.isPermanentContextInvalidation(sendError)) {
         ExtensionContextManager.handleContextError(sendError, 'text-selection-handler');
-      } else {
-        logger.warn(`Could not get selected text from tab ${targetTabId}:`, sendError);
+        throw new Error('Content script not available');
       }
-      throw new Error('Content script not available');
+      // Pages without a content script (browser pages, restricted URLs, tabs
+      // opened before install) have no selection to report.
+      logger.debug(`Could not get selected text from tab ${targetTabId}:`, sendError);
     }
     
     const selectedText = response?.selectedText || '';
     
-    logger.debug(`[getSelectedText] Selected text retrieved from tab ${targetTabId}: "${selectedText.substring(0, 50)}..."`);
+    logger.debug('[getSelectedText] Selected text retrieved', {
+      tabId: targetTabId,
+      textLength: selectedText.length
+    });
     
     sendResponse({ 
       success: true, 

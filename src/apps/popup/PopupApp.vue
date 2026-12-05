@@ -96,6 +96,7 @@
               :target-language-pending="isLiveDubbingTargetLanguagePending"
               :provider-id="liveDubbingProvider"
               @busy-change="isLiveDubbingBusy = $event"
+              @status-settled="handleLiveDubbingStatusSettled"
               @update:target-language="handleLiveDubbingTargetLanguageChange"
             />
           </div>
@@ -204,6 +205,13 @@ const isLiveDubbingTargetLanguagePending = ref(false)
 const activeView = ref('translate')
 let activeViewPersistenceTail = Promise.resolve()
 const isLiveDubbingSupported = typeof __BROWSER__ !== 'undefined' && __BROWSER__ === 'chrome'
+let resolveLiveDubbingStatus
+const liveDubbingStatusReady = new Promise((resolve) => {
+  resolveLiveDubbingStatus = resolve
+})
+const liveDubbingStatus = ref(isLiveDubbingSupported ? null : 'unsupported')
+const LIVE_DUBBING_STATUS_WAIT_MS = 1000
+if (!isLiveDubbingSupported) resolveLiveDubbingStatus('unsupported')
 const liveDubbingProvider = computed(() => (
   ['gemini', 'openai'].includes(settingsStore.settings?.LIVE_DUBBING_PROVIDER)
     ? settingsStore.settings.LIVE_DUBBING_PROVIDER
@@ -351,9 +359,93 @@ const applyThemeLazy = async (theme) => {
 };
 
 /**
+ * Use the active tab's selected text as the popup source and translate it.
+ * Runs after the popup is shown; leaves it unchanged when the tab has no
+ * selection or cannot report one, or when the user has used the popup
+ * (any pointer, key, input or click event; assistive technology can activate
+ * a button with a click alone) before the reply arrives, even if the popup's
+ * state is back where it started.
+ */
+const USER_INPUT_EVENTS = ['pointerdown', 'keydown', 'input', 'click']
+let selectionListenerGeneration = 0
+const handleLiveDubbingStatusSettled = (status) => {
+  liveDubbingStatus.value = status
+  resolveLiveDubbingStatus(status)
+}
+
+const waitForLiveDubbingStatus = () => {
+  if (liveDubbingStatus.value !== null) return Promise.resolve(liveDubbingStatus.value)
+
+  let timeoutId
+  const timeout = new Promise((resolve) => {
+    timeoutId = tracker.trackTimeout(() => resolve('timed-out'), LIVE_DUBBING_STATUS_WAIT_MS)
+  })
+  return Promise.race([liveDubbingStatusReady, timeout])
+    .finally(() => tracker.clearTimer(timeoutId))
+}
+
+const pickUpPageSelection = async () => {
+  if (isUnmounted) return
+
+  const startSource = translation.sourceText.value
+  const startView = activeView.value
+  let userActed = false
+  const markUserActed = () => { userActed = true }
+  USER_INPUT_EVENTS.forEach((type) => document.addEventListener(type, markUserActed, true))
+  const removeUserInputListeners = () => {
+    USER_INPUT_EVENTS.forEach((type) => document.removeEventListener(type, markUserActed, true))
+  }
+  tracker.trackResource(
+    `popup-selection-input-${++selectionListenerGeneration}`,
+    removeUserInputListeners
+  )
+
+  try {
+    let selectedText = ''
+    try {
+      const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true })
+      if (isUnmounted || !activeTab?.id) return
+      // A selection that arrives seconds after opening would surprise the user.
+      const response = await sendMessage({
+        action: 'getSelectedText',
+        data: { tabId: activeTab.id }
+      }, { timeout: 2000 })
+      if (isUnmounted) return
+      selectedText = response?.data?.selectedText || ''
+    } catch (error) {
+      logger.debug('[PopupApp] Could not read the page selection:', error)
+      return
+    }
+    if (!selectedText) return
+    const dubbingStatus = isLiveDubbingSupported
+      ? await waitForLiveDubbingStatus()
+      : 'unsupported'
+    if (!['idle', 'unavailable', 'unsupported'].includes(dubbingStatus)) return
+    if (isUnmounted) return
+
+    const userTookOver = userActed
+      || translation.sourceText.value !== startSource
+      || activeView.value !== startView
+      || translation.isTranslating?.value
+      || isLiveDubbingBusy.value
+    if (userTookOver) return
+
+    // Show the selection for this opening only; the saved view preference stays as it is.
+    activeView.value = 'translate'
+    translation.sourceText.value = selectedText
+    translation.triggerTranslation(sourceLanguage.value, targetLanguage.value, currentProvider.value)
+      .catch((error) => handleError(error, 'popup-translation'))
+  } finally {
+    removeUserInputListeners()
+  }
+}
+
+/**
  * Main initialization sequence for the popup
  */
 const initialize = async () => {
+  if (isUnmounted) return
+
   try {
     // Step 1: Set localized loading text
     loadingText.value = t('popup_loading') || 'Loading Popup...'
@@ -368,6 +460,7 @@ const initialize = async () => {
         tracker.trackTimeout(() => reject(new Error('Settings loading timeout')), 10000)
       )
     ])
+    if (isUnmounted) return
 
     // Restore only after settings have loaded so the initial rendered view never flickers.
     restoreActiveView()
@@ -379,12 +472,15 @@ const initialize = async () => {
     // Step 4: Apply user's theme preference
     const settings = settingsStore.settings
     await applyThemeLazy(settings.THEME)
+    if (isUnmounted) return
     
     // Step 4: Initialize session provider from global settings
     if (!currentProvider.value) {
       currentProvider.value = settings.TRANSLATION_API
     }
     await translation.initializeSessionState()
+    if (isUnmounted) return
+    void pickUpPageSelection()
 
     // Step 5: Global Event Listeners (e.g., clearing fields from other components)
     tracker.addEventListener(document, 'clear-storage', async (event) => {
@@ -395,6 +491,7 @@ const initialize = async () => {
     logger.debug('[PopupApp] Popup initialized successfully')
 
   } catch (error) {
+    if (isUnmounted) return
     const isSilent = await handleError(error, 'popup-initialization')
     if (!isSilent) {
       hasError.value = true
@@ -404,7 +501,7 @@ const initialize = async () => {
       errorType.value = matchErrorToType(error)
     }
   } finally {
-    isLoading.value = false
+    if (!isUnmounted) isLoading.value = false
   }
 }
 
@@ -449,6 +546,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   isUnmounted = true
+  resolveLiveDubbingStatus('unmounted')
   logger.debug('[PopupApp] Popup unmounting - cleaning up resources')
   
   // Explicitly disconnect lifecycle port

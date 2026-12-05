@@ -362,6 +362,7 @@ describe('LiveDubbingControl', () => {
     const wrapper = await mountAndFlush()
 
     expect(wrapper.emitted('status-resolved')).toEqual([[]])
+    expect(wrapper.emitted('status-settled')).toEqual([['idle']])
 
     runtimeListener({ action: 'LIVE_DUBBING_TERMINAL_OUTCOME', data: {} }, {
       id: 'extension-id', url: 'chrome-extension://extension-id/'
@@ -369,13 +370,62 @@ describe('LiveDubbingControl', () => {
     await flushPromises(wrapper)
 
     expect(wrapper.emitted('status-resolved')).toEqual([[]])
+    expect(wrapper.emitted('status-settled')).toEqual([['idle']])
   })
 
-  it('does not emit status-resolved after the initial status query fails', async () => {
+  it('includes authoritative busy state in the initial status resolution', async () => {
+    sendMessage.mockImplementation(({ action }) => {
+      if (action === 'GET_LIVE_DUBBING_STATUS') {
+        return Promise.resolve({
+          status: { status: 'RUNNING', sessionId: 'active-session', providerId: 'gemini', eventSequence: 1 }
+        })
+      }
+      return Promise.resolve({ status: 'idle' })
+    })
+    const wrapper = await mountAndFlush()
+
+    expect(wrapper.emitted('status-resolved')).toEqual([[]])
+    expect(wrapper.emitted('status-settled')).toEqual([['busy']])
+  })
+
+  it('emits status-resolved after the initial status query fails', async () => {
     sendMessage.mockImplementationOnce(() => Promise.reject(new Error('status unavailable')))
     const wrapper = await mountAndFlush()
 
     expect(wrapper.emitted('status-resolved')).toBeUndefined()
+    expect(wrapper.emitted('status-settled')).toEqual([['unavailable']])
+  })
+
+  it('settles a superseded initial status read without resolving it as idle', async () => {
+    let resolveInitialStatus
+    const initialStatus = new Promise(resolve => { resolveInitialStatus = resolve })
+    let statusReads = 0
+    sendMessage.mockImplementation(({ action }) => {
+      if (action === 'GET_LIVE_DUBBING_STATUS') {
+        statusReads += 1
+        return statusReads === 1
+          ? initialStatus
+          : Promise.resolve({
+            status: { status: 'RUNNING', sessionId: 'active-session', providerId: 'gemini', eventSequence: 1 }
+          })
+      }
+      return Promise.resolve({ status: 'idle' })
+    })
+    const wrapper = await mountAndFlush()
+    expect(statusReads).toBe(1)
+
+    runtimeListener({ action: 'LIVE_DUBBING_TERMINAL_OUTCOME', data: {} }, {
+      id: 'extension-id', url: 'chrome-extension://extension-id/'
+    })
+    await flushPromises(wrapper)
+    resolveInitialStatus({ status: 'idle' })
+    await flushPromises(wrapper)
+    await flushPromises(wrapper)
+
+    expect(statusReads).toBe(2)
+    expect(wrapper.emitted('status-resolved')).toBeUndefined()
+    expect(wrapper.emitted('status-settled')).toEqual([['superseded']])
+    expect(wrapper.emitted('busy-change')).toContainEqual([true])
   })
 
   it('offers cleanup for retained incomplete sessions and blocks start', async () => {
@@ -4026,11 +4076,13 @@ describe('LiveDubbingControl', () => {
 
         // Resolved before the delay — emit fires immediately.
         expect(wrapper.emitted('status-resolved')).toEqual([[]])
+        expect(wrapper.emitted('status-settled')).toEqual([['idle']])
 
         // Advancing the timer must not emit status-resolved a second time.
         vi.advanceTimersByTime(500)
         await flushPromises(wrapper)
         expect(wrapper.emitted('status-resolved')).toEqual([[]])
+        expect(wrapper.emitted('status-settled')).toEqual([['idle']])
       } finally {
         vi.useRealTimers()
       }
