@@ -94,6 +94,7 @@ export const useSettingsStore = defineStore('settings', () => {
   // snapshots never own this preference.
   let pdfPageTranslationEditVersion = 0
   let pdfPageTranslationDurableValue = settings.value.PDF_PAGE_TRANSLATION_ENABLED
+  let pdfPageTranslationDurableVersion = 0
   let pdfPageTranslationWriteQueue = Promise.resolve()
   let pdfPageTranslationPendingWrites = 0
   let pdfPageTranslationSyncQueue = Promise.resolve()
@@ -337,6 +338,7 @@ export const useSettingsStore = defineStore('settings', () => {
       try {
         const windowShowOriginalVersionAtLoadStart = windowShowOriginalEditVersion
         const pdfPageTranslationVersionAtLoadStart = pdfPageTranslationEditVersion
+        const pdfPageTranslationDurableVersionAtLoadStart = pdfPageTranslationDurableVersion
         const stored = await storageManager.get([...Object.keys(getPersistedDefaultSettings()), 'translationHistory'], false);
         const current = settings.value;
 
@@ -361,9 +363,10 @@ export const useSettingsStore = defineStore('settings', () => {
             }
           }
         });
-        if (pdfPageTranslationVersionAtLoadStart === pdfPageTranslationEditVersion
-          && typeof current.PDF_PAGE_TRANSLATION_ENABLED === 'boolean') {
-          pdfPageTranslationDurableValue = current.PDF_PAGE_TRANSLATION_ENABLED
+        if (pdfPageTranslationDurableVersionAtLoadStart === pdfPageTranslationDurableVersion
+          && typeof stored.PDF_PAGE_TRANSLATION_ENABLED === 'boolean') {
+          pdfPageTranslationDurableValue = stored.PDF_PAGE_TRANSLATION_ENABLED
+          pdfPageTranslationDurableVersion += 1
         }
 
         logger.debug('Settings merged from storage');
@@ -530,7 +533,10 @@ export const useSettingsStore = defineStore('settings', () => {
     pdfPageTranslationPendingWrites += 1
     const write = pdfPageTranslationWriteQueue.catch(() => {}).then(async () => {
       const result = await writeFactory()
-      if (result !== false) pdfPageTranslationDurableValue = value
+      if (result !== false) {
+        pdfPageTranslationDurableValue = value
+        pdfPageTranslationDurableVersion += 1
+      }
     })
     pdfPageTranslationWriteQueue = write
     void write.then(
@@ -1260,6 +1266,7 @@ export const useSettingsStore = defineStore('settings', () => {
       if (pdfPageTranslationPendingWrites > 0) return
       if (pdfPageTranslationEditVersion !== intentVersion) return
       pdfPageTranslationDurableValue = notifiedValue
+      pdfPageTranslationDurableVersion += 1
       settings.value.PDF_PAGE_TRANSLATION_ENABLED = notifiedValue
     })
     const settled = operation.catch(() => {})
@@ -1297,6 +1304,7 @@ export const useSettingsStore = defineStore('settings', () => {
         : durable
       if (typeof resolved !== 'boolean') return
       pdfPageTranslationDurableValue = resolved
+      pdfPageTranslationDurableVersion += 1
       if (resolved === settings.value.PDF_PAGE_TRANSLATION_ENABLED) return
       settings.value.PDF_PAGE_TRANSLATION_ENABLED = resolved
     })

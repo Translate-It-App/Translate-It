@@ -627,6 +627,50 @@ describe('Settings Store', () => {
     expect(store.settings.TARGET_LANGUAGE).toBe('de');
   });
 
+  it('initializes the durable PDF baseline during a newer optimistic intent without overwriting it', async () => {
+    let resolveLoad;
+    let rejectWrite;
+    storageManager.get.mockImplementationOnce(() => new Promise(resolve => { resolveLoad = resolve; }));
+    storageManager.set.mockImplementationOnce(() => new Promise((_, reject) => { rejectWrite = reject; }));
+    storageManager.getFresh.mockRejectedValueOnce(new Error('fresh read failed'));
+
+    const store = useSettingsStore();
+    const loading = store.loadSettings();
+    await vi.waitFor(() => expect(resolveLoad).toBeTypeOf('function'));
+    const update = store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', false);
+    await vi.waitFor(() => expect(rejectWrite).toBeTypeOf('function'));
+
+    resolveLoad({ PDF_PAGE_TRANSLATION_ENABLED: true });
+    await loading;
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(false);
+
+    rejectWrite(new Error('write failed'));
+    await expect(update).rejects.toThrow('write failed');
+    await vi.waitFor(() => expect(storageManager.getFresh).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED'));
+    await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true));
+  });
+
+  it('does not let a stale startup read replace a newer confirmed PDF baseline', async () => {
+    let resolveLoad;
+    storageManager.get.mockImplementationOnce(() => new Promise(resolve => { resolveLoad = resolve; }));
+
+    const store = useSettingsStore();
+    const loading = store.loadSettings();
+    await vi.waitFor(() => expect(resolveLoad).toBeTypeOf('function'));
+    await store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', true);
+
+    resolveLoad({ PDF_PAGE_TRANSLATION_ENABLED: false });
+    await loading;
+    expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true);
+
+    storageManager.set.mockRejectedValueOnce(new Error('write failed'));
+    storageManager.getFresh.mockRejectedValueOnce(new Error('fresh read failed'));
+    await expect(store.updateSettingAndPersist('PDF_PAGE_TRANSLATION_ENABLED', false))
+      .rejects.toThrow('write failed');
+    await vi.waitFor(() => expect(storageManager.getFresh).toHaveBeenCalledWith('PDF_PAGE_TRANSLATION_ENABLED'));
+    await vi.waitFor(() => expect(store.settings.PDF_PAGE_TRANSLATION_ENABLED).toBe(true));
+  });
+
   it('excludes the PDF preference from unrelated full settings saves', async () => {
     const store = useSettingsStore();
     store.settings.PDF_PAGE_TRANSLATION_ENABLED = true;
