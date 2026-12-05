@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/shared/logging/logger.js', () => ({
   getScopedLogger: vi.fn(() => ({
@@ -80,11 +80,21 @@ const settlement = (text, onSettle = vi.fn()) => {
 
 describe('PageTranslationBridge persistent ShadowRoot observation', () => {
   const bridges = [];
+  let computedStyleSpy;
+
+  beforeEach(() => {
+    computedStyleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      if (pseudo) return { content: 'none' };
+      return nativeGetComputedStyle(element, pseudo);
+    });
+  });
 
   afterEach(() => {
     bridges.forEach(bridge => bridge.cleanup());
     bridges.length = 0;
     document.body.innerHTML = '';
+    computedStyleSpy.mockRestore();
+    computedStyleSpy = null;
   });
 
   const track = (bridge) => {

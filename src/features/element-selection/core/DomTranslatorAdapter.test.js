@@ -235,6 +235,7 @@ describe('DomTranslatorAdapter', () => {
   });
 
   it('keeps gate-off slotted marker/font writes transactional on V2 ownership failure', async () => {
+    enableFontPolicyStyles();
     shadowDomGate.enabled = false;
     const { getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
     const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
@@ -1274,6 +1275,7 @@ describe('DomTranslatorAdapter', () => {
     });
 
     it('reports PARTIAL_SUCCESS when a direct parent result is stale', async () => {
+      enableFontPolicyStyles();
       const { getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
       injectSelectElementFontStyles();
       const firstParent = document.createElement('span');
@@ -5108,6 +5110,7 @@ describe('DomTranslatorAdapter', () => {
     });
 
     it('rolls back the V3 transaction when ownership publication fails', async () => {
+      enableFontPolicyStyles();
       const { BlockGroupReconstructor } = await import('./BlockGroupReconstructor.js');
       const directionManager = await import('@/utils/dom/DomDirectionManager.js');
       const node = testElement.firstChild;
