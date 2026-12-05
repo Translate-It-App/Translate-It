@@ -2,6 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import projectNaming from '../shared/project-names.cjs';
 
@@ -34,12 +35,29 @@ function getJavaScriptFiles(directory) {
   return files;
 }
 
+function getTestFiles(directory) {
+  const files = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...getTestFiles(entryPath));
+    } else if (entry.isFile() && /\.(?:test|spec)\./i.test(entry.name)) {
+      files.push(entryPath);
+    }
+  }
+  return files;
+}
+
 const failures = [];
 for (const browser of ['chrome', 'firefox']) {
   const buildDir = path.join(rootDir, 'dist', browser, `${artifactPrefix}-v${packageJson.version}`);
   if (!fs.existsSync(buildDir)) {
     failures.push(`${browser}: missing production build directory ${path.relative(rootDir, buildDir)}`);
     continue;
+  }
+
+  for (const filePath of getTestFiles(buildDir)) {
+    failures.push(`${path.relative(rootDir, filePath)}: test/spec file included in production bundle`);
   }
 
   const javaScriptFiles = getJavaScriptFiles(buildDir);
