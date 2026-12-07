@@ -316,6 +316,77 @@ describe('DomTranslatorAdapter', () => {
   it.each([
     ['V2 direct', false],
     ['V3 grouped', true],
+  ])('does not apply final root direction after the selected root becomes slotted during %s', async (_mode, grouped) => {
+    const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+    const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');
+    const { revertSelectElementTranslation } = await import('./DomTranslatorState.js');
+    const realDirectionManager = await vi.importActual('@/utils/dom/DomDirectionManager.js');
+    const directionManager = await import('@/utils/dom/DomDirectionManager.js');
+    if (grouped) getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+    for (const method of [
+      'detectDirectionFromContent',
+      'applyNodeDirection',
+      'captureNodeDirectionState',
+      'captureElementDirectionState',
+      'restoreNodeDirectionState',
+      'applyElementDirection',
+    ]) {
+      directionManager[method].mockImplementation(realDirectionManager[method]);
+    }
+
+    const host = document.createElement('x-selected-host');
+    try {
+      const selectedRoot = document.createElement('span');
+      selectedRoot.style.setProperty('direction', 'ltr', 'important');
+      const source = document.createTextNode('Hello');
+      selectedRoot.append(source);
+      host.append(selectedRoot);
+      document.body.append(host);
+      const originalStyle = selectedRoot.getAttribute('style');
+      const unit = {
+        id: 'slotted-root', blockId: 'g1', text: 'Hello', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['span'],
+        mode: 'standard', node: source, sourceText: 'Hello',
+      };
+      if (grouped) collectBlockGroups.mockReturnValueOnce([unit]);
+      else collectTextNodes.mockReturnValueOnce([{ ...unit, uid: unit.id, role: 'span' }]);
+
+      let callbacks;
+      registerTranslation.mockImplementationOnce((_id, registered) => { callbacks = registered; });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({ success: true, streaming: true });
+
+      const translation = adapter.translateElement(selectedRoot);
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+      callbacks.onStreamUpdate({ success: true, targetLanguage: 'fa', data: [{ t: 'سلام', i: unit.id }] });
+      expect(source.nodeValue).toContain('سلام');
+      expect(selectedRoot.style.getPropertyValue('max-width')).toBe('');
+
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.innerHTML = '<slot></slot>';
+      expect(selectedRoot.assignedSlot).toBe(shadow.querySelector('slot'));
+      callbacks.onStreamEnd({ success: true, targetLanguage: 'fa' });
+
+      await expect(translation).resolves.toMatchObject({ success: true, targetLanguage: 'fa' });
+      expect(source.nodeValue).toContain('سلام');
+      expect(selectedRoot.style.getPropertyValue('max-width')).toBe('');
+      await revertSelectElementTranslation(adapter.currentSessionId);
+      expect(source.nodeValue).toBe('Hello');
+      expect(selectedRoot.getAttribute('style')).toBe(originalStyle);
+      expect(selectedRoot.style.getPropertyValue('max-width')).toBe('');
+    } finally {
+      host.remove();
+      directionManager.detectDirectionFromContent.mockImplementation(() => 'rtl');
+      directionManager.applyNodeDirection.mockImplementation(() => {});
+      directionManager.captureNodeDirectionState.mockImplementation(() => []);
+      directionManager.captureElementDirectionState.mockImplementation(() => null);
+      directionManager.restoreNodeDirectionState.mockImplementation(() => []);
+      directionManager.applyElementDirection.mockImplementation(() => {});
+    }
+  });
+
+  it.each([
+    ['V2 direct', false],
+    ['V3 grouped', true],
   ])('keeps deeply nested assigned light content outside direction/auxiliary ownership in %s', async (_mode, grouped) => {
     const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
     const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');

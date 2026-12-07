@@ -1741,7 +1741,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     
     // Non-streaming fallback already applied translations in _handleDirectResponse
     
-      if (finalTarget && !shadowSpanning) {
+      if (finalTarget && !shadowSpanning && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(element))) {
         const directionSnapshot = DirectionManager.captureElementDirectionState(element);
         DirectionManager.applyElementDirection(element, finalTarget);
         const auxiliaryRecords = createAuxiliaryOwnershipRecords({
