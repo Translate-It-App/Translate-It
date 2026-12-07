@@ -124,6 +124,74 @@ describe('Vue infrastructure frame contract', () => {
     expect(iframeHandler.registerHandler).not.toHaveBeenCalledWith(MessageActions.GET_SELECTED_TEXT, expect.any(Function));
   });
 
+  it('rejects sensitive selected fields but preserves non-sensitive editable selections', async () => {
+    const core = ContentScriptCore();
+    const messageHandler = { registerHandler: vi.fn() };
+    core.messageHandler = messageHandler;
+    await core.registerCoreHandlers();
+    const getSelectedText = new Map(messageHandler.registerHandler.mock.calls)
+      .get(MessageActions.GET_SELECTED_TEXT);
+    const field = document.createElement('div');
+    field.setAttribute('contenteditable', 'true');
+    field.textContent = 'selected editable text';
+    document.body.append(field);
+    const range = document.createRange();
+    range.selectNodeContents(field);
+    const selection = window.getSelection();
+    const stringifySelection = vi.spyOn(selection, 'toString');
+    try {
+      selection.removeAllRanges();
+      selection.addRange(range);
+      expect(await getSelectedText()).toEqual({ selectedText: 'selected editable text' });
+      expect(stringifySelection).toHaveBeenCalledOnce();
+      stringifySelection.mockClear();
+      field.setAttribute('autocomplete', 'section-login New-Password');
+      expect(await getSelectedText()).toEqual({ selectedText: '' });
+      expect(stringifySelection).not.toHaveBeenCalled();
+    } finally {
+      selection.removeAllRanges();
+      field.remove();
+    }
+  });
+
+  it.each(['single', 'multiple'])('rejects a sensitive field in %s page ranges before stringification', async (mode) => {
+    const core = ContentScriptCore();
+    const messageHandler = { registerHandler: vi.fn() };
+    core.messageHandler = messageHandler;
+    await core.registerCoreHandlers();
+    const getSelectedText = new Map(messageHandler.registerHandler.mock.calls)
+      .get(MessageActions.GET_SELECTED_TEXT);
+    const before = document.createTextNode('before');
+    const field = document.createElement('div');
+    field.setAttribute('contenteditable', 'true');
+    field.setAttribute('autocomplete', 'cc-number');
+    field.textContent = 'private';
+    const after = document.createTextNode('after');
+    document.body.append(before, field, after);
+    const range = document.createRange();
+    range.setStart(before, 0);
+    range.setEnd(after, after.length);
+    const ordinary = document.createRange();
+    ordinary.selectNodeContents(before);
+    const ranges = mode === 'multiple' ? [ordinary, range] : [range];
+    const stringify = vi.fn(() => 'private');
+    const getSelection = vi.spyOn(window, 'getSelection').mockReturnValue({
+      anchorNode: before, focusNode: after,
+      rangeCount: ranges.length,
+      getRangeAt: (index) => ranges[index],
+      toString: stringify,
+    });
+    try {
+      expect(await getSelectedText()).toEqual({ selectedText: '' });
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      getSelection.mockRestore();
+      before.remove();
+      field.remove();
+      after.remove();
+    }
+  });
+
   it('does not read the selection unless the page policy allows it', async () => {
     // isUrlAllowedAsync is false for an excluded site, with the extension turned off
     // (isCurrentPageExcluded excludes every page then), and when the policy can't be read.

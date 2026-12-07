@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { isFieldTranslationRequestError } from './translationErrorOwnership.js';
 import { TRANSLATION_TIMEOUT } from './constants.js';
+import { captureFieldTranslationSource } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 
 const mocks = vi.hoisted(() => ({
   safeSendMessage: vi.fn(),
@@ -273,6 +274,198 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
       mocks.clearPendingTranslationData(toastId, ownership);
       return { applied: true, mode: 'replace' };
     });
+  });
+
+  it('does not submit or log a field marked with an approved sensitive token', async () => {
+    target.setAttribute('autocomplete', 'cc-number');
+
+    await expect(translateFieldViaSmartHandler({ text: 'private card number', target }))
+      .resolves.toEqual({ success: false, cancelled: true, reason: 'sensitive-field' });
+
+    expect(mocks.safeSendMessage).not.toHaveBeenCalled();
+    expect(mocks.showStatus).not.toHaveBeenCalled();
+    expect(mocks.beginFieldTranslationRequest).not.toHaveBeenCalled();
+    expect(mocks.releaseFieldTranslationRequest).not.toHaveBeenCalled();
+  });
+
+  it('cancels and cleans an owned request if the field becomes sensitive during setup', async () => {
+    let resolveProvider;
+    mocks.getEffectiveProviderAsync.mockReturnValueOnce(new Promise((resolve) => {
+      resolveProvider = resolve;
+    }));
+    const request = translateFieldViaSmartHandler({ text: 'private value', target });
+    await Promise.resolve();
+    target.setAttribute('autocomplete', 'cc-number');
+    resolveProvider('provider');
+    await expect(request).resolves.toMatchObject({
+      success: false, cancelled: true, reason: 'sensitive-field',
+    });
+
+    expect(mocks.safeSendMessage).not.toHaveBeenCalled();
+    expect(mocks.clearPendingTranslationData).toHaveBeenCalledWith('toast-1', expect.any(Object));
+    expect(mocks.clearPendingNotificationData).toHaveBeenCalledWith('sensitive-field', expect.any(Object));
+    expect(mocks.dismiss).toHaveBeenCalledWith('toast-1');
+    expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(expect.any(String), 'sensitive-field');
+    expect([...mocks.trackerRequests.values()][0].status).toBe('cancelled');
+    expect(mocks.pendingTranslationData.has(target)).toBe(false);
+    expect(mocks.pendingTranslationByToastId.size).toBe(0);
+    expect(mocks.fieldRequestOwners.has(target)).toBe(false);
+    expect(mocks.releaseFieldTranslationRequest).toHaveBeenCalled();
+    expect(mocks.clearTimer).toHaveBeenCalled();
+    expect(mocks.applyTranslationToTextField).not.toHaveBeenCalled();
+  });
+
+  it('cancels an owned CE request if its captured nested scope becomes sensitive during setup', async () => {
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    Object.defineProperty(editor, 'isContentEditable', { configurable: true, value: true });
+    const nested = document.createElement('span');
+    nested.setAttribute('contenteditable', 'true');
+    nested.append(document.createTextNode('private nested source'));
+    editor.append(nested);
+    document.body.append(editor);
+    const source = nested.firstChild;
+    const range = document.createRange();
+    range.setStart(source, 0);
+    range.setEnd(source, source.length);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const snapshot = captureFieldTranslationSource(editor);
+    expect(snapshot.sourceSnapshot.scope).toBe('selection');
+
+    let resolveProvider;
+    mocks.getEffectiveProviderAsync.mockReturnValueOnce(new Promise((resolve) => {
+      resolveProvider = resolve;
+    }));
+    const request = translateFieldViaSmartHandler({
+      text: snapshot.text,
+      target: editor,
+      selectionRange: snapshot.selectionRange,
+      sourceSnapshot: snapshot.sourceSnapshot,
+      toastId: 'toast-1',
+    });
+    await Promise.resolve();
+    nested.setAttribute('autocomplete', 'current-password');
+    resolveProvider('provider');
+
+    await expect(request).resolves.toMatchObject({
+      success: false, cancelled: true, reason: 'sensitive-field',
+    });
+    expect(mocks.safeSendMessage).not.toHaveBeenCalled();
+    expect(mocks.applyTranslationToTextField).not.toHaveBeenCalled();
+    expect(mocks.clearPendingTranslationData).toHaveBeenCalledWith('toast-1', expect.any(Object));
+    expect(mocks.clearPendingNotificationData).toHaveBeenCalledWith('sensitive-field', expect.any(Object));
+    expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(expect.any(String), 'sensitive-field');
+    expect([...mocks.trackerRequests.values()][0].status).toBe('cancelled');
+    editor.remove();
+    selection.removeAllRanges();
+  });
+
+  it('cancels if a captured nested CE scope becomes sensitive while replacement mode is resolving', async () => {
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    Object.defineProperty(editor, 'isContentEditable', { configurable: true, value: true });
+    const nested = document.createElement('span');
+    nested.setAttribute('contenteditable', 'true');
+    nested.append(document.createTextNode('private nested source'));
+    const outside = document.createTextNode(' ordinary text');
+    editor.append(nested, outside);
+    document.body.append(editor);
+    const selection = window.getSelection();
+    const sourceRange = document.createRange();
+    sourceRange.selectNodeContents(nested);
+    selection.removeAllRanges();
+    selection.addRange(sourceRange);
+    const snapshot = captureFieldTranslationSource(editor);
+    expect(snapshot.sourceSnapshot.scope).toBe('selection');
+
+    let markModeStarted;
+    let resolveMode;
+    const modeStarted = new Promise((resolve) => { markModeStarted = resolve; });
+    mocks.determineReplaceMode.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveMode = resolve;
+      markModeStarted();
+    }));
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const clipboardWrite = vi.fn();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardWrite },
+    });
+    const request = translateFieldViaSmartHandler({
+      text: snapshot.text,
+      target: editor,
+      selectionRange: snapshot.selectionRange,
+      sourceSnapshot: snapshot.sourceSnapshot,
+      toastId: 'application-toast',
+    });
+    await modeStarted;
+    nested.setAttribute('autocomplete', 'current-password');
+    const outsideRange = document.createRange();
+    outsideRange.setStart(outside, 0);
+    outsideRange.setEnd(outside, outside.length);
+    selection.removeAllRanges();
+    selection.addRange(outsideRange);
+    resolveMode(true);
+
+    await expect(request).resolves.toMatchObject({
+      success: false, cancelled: true, reason: 'sensitive-field',
+    });
+    expect(mocks.applyTranslation).not.toHaveBeenCalled();
+    expect(clipboardWrite).not.toHaveBeenCalled();
+    expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(expect.any(String), 'sensitive-field');
+    editor.remove();
+    selection.removeAllRanges();
+    if (previousClipboard) Object.defineProperty(navigator, 'clipboard', previousClipboard);
+    else delete navigator.clipboard;
+  });
+
+  it('does not apply a provider result if the field becomes sensitive while awaiting it', async () => {
+    let resolveResponse;
+    let markSendStarted;
+    const sendStarted = new Promise((resolve) => { markSendStarted = resolve; });
+    mocks.safeSendMessage.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveResponse = resolve;
+      markSendStarted();
+    }));
+    const request = translateFieldViaSmartHandler({ text: 'private value', target });
+    await sendStarted;
+    target.setAttribute('autocomplete', 'one-time-code');
+    resolveResponse({ success: true, translatedText: 'translated', originalText: 'private value' });
+    await expect(request).resolves.toMatchObject({
+      success: false, cancelled: true, reason: 'sensitive-field',
+    });
+
+    expect(mocks.applyTranslationToTextField).not.toHaveBeenCalled();
+    expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(expect.any(String), 'sensitive-field');
+    expect(mocks.pendingTranslationData.has(target)).toBe(false);
+  });
+
+  it.each(['setup', 'provider response'])('cleans and terminalizes an owned non-sensitive invalid target during %s', async (phase) => {
+    if (phase === 'setup') {
+      mocks.getEffectiveProviderAsync.mockImplementationOnce(async () => {
+        target.remove();
+        return 'provider';
+      });
+    } else {
+      mocks.safeSendMessage.mockImplementationOnce(async () => {
+        target.remove();
+        return { success: true, translatedText: 'translated', originalText: 'original text' };
+      });
+    }
+
+    await expect(translateFieldViaSmartHandler({ text: 'original text', target }))
+      .resolves.toEqual({ success: false, error: 'No valid target element found' });
+
+    const request = [...mocks.trackerRequests.values()][0];
+    const toastId = request.data.toastId;
+    expect(mocks.dismiss).toHaveBeenCalledWith(toastId);
+    expect(mocks.clearPendingNotificationData).toHaveBeenCalledWith('invalid-target', expect.any(Object));
+    expect(mocks.clearPendingTranslationData).toHaveBeenCalledWith(toastId, expect.any(Object));
+    expect(mocks.tracker.failRequest).toHaveBeenCalledWith(expect.any(String), 'No valid target element found');
+    expect(request.status).toBe('failed');
+    expect(mocks.releaseFieldTranslationRequest).toHaveBeenCalled();
   });
 
   it('notifies the user when an explicit field translation starts after context invalidation', async () => {

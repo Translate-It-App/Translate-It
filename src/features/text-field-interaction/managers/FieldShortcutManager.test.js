@@ -244,6 +244,20 @@ describe('FieldShortcutManager', () => {
       document.body.removeChild(el);
     });
 
+    it('blocks a field shortcut after autocomplete changes to a sensitive token', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'private text';
+      document.body.appendChild(field);
+      field.focus();
+      const event = createShortcutEvent(field);
+
+      expect(await manager.shouldExecute(event)).toBe(true);
+      field.setAttribute('autocomplete', 'new-password');
+      expect(await manager.execute(event)).toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      field.remove();
+    });
+
     it('should return false if event is not shortcut', async () => {
       const event = new KeyboardEvent('keydown', { key: 'a' });
       expect(await manager.shouldExecute(event)).toBe(false);
@@ -670,6 +684,22 @@ describe('FieldShortcutManager', () => {
       const result = await executeFocusedField();
 
       expect(result).toMatchObject({ success: false, error: 'Field application failed' });
+      expect(errorHandler.handle).not.toHaveBeenCalled();
+      el.remove();
+    });
+
+    it('keeps sensitivity cancellation silent and unsuccessful', async () => {
+      const el = document.createElement('textarea');
+      el.value = 'private text';
+      document.body.append(el);
+      el.focus();
+      mockTranslateFieldViaSmartHandler.mockResolvedValueOnce({
+        success: false, cancelled: true, reason: 'sensitive-field',
+      });
+
+      expect(await executeFocusedField()).toMatchObject({
+        success: false, cancelled: true, reason: 'sensitive-field',
+      });
       expect(errorHandler.handle).not.toHaveBeenCalled();
       el.remove();
     });

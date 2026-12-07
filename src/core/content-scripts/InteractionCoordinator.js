@@ -8,8 +8,10 @@ import { shortcutManager } from '@/core/managers/content/shortcuts/ShortcutManag
 import { matchesShortcutEvent, parseShortcut } from '@/core/managers/content/shortcuts/shortcutKeys.js';
 import {
   findTextField,
+  getDeepActiveElement,
   getEventOrigin,
   getOpenShadowRoots,
+  isSensitiveTextSelection,
   isExtensionShadowUiEvent,
   isTextFieldIconEligible
 } from '@/utils/dom/textFieldSelection.js';
@@ -147,6 +149,7 @@ class InteractionCoordinator {
 
   async _handleTextSelection() {
     const selection = window.getSelection();
+    if (isSensitiveTextSelection(selection, getDeepActiveElement())) return;
     if (selection?.toString().trim()) {
       const { loadFeature } = await import('./chunks/lazy-features.js');
       

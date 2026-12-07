@@ -157,6 +157,193 @@ describe('editable selection across open shadow roots', () => {
     email.remove();
   });
 
+  it('does not extract sensitive field selection text', async () => {
+    const { field } = createFixture(2);
+    field.setAttribute('autocomplete', 'section-login CURRENT-PASSWORD');
+    field.focus();
+    const toString = vi.fn(() => field.value);
+    selection = { rangeCount: 0, toString };
+
+    await handler.processSelection();
+
+    expect(toString).not.toHaveBeenCalled();
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+  });
+
+  it('checks both selection endpoints before extracting selection text', async () => {
+    const safe = document.createElement('div');
+    safe.setAttribute('contenteditable', 'true');
+    safe.textContent = 'safe';
+    const sensitive = document.createElement('div');
+    sensitive.setAttribute('contenteditable', 'true');
+    sensitive.setAttribute('autocomplete', 'cc-number');
+    sensitive.textContent = 'private';
+    fixture.append(safe, sensitive);
+    const toString = vi.fn(() => 'mixed range');
+    selection = { anchorNode: safe.firstChild, focusNode: sensitive.firstChild, rangeCount: 0, toString };
+
+    await handler.processSelection();
+
+    expect(toString).not.toHaveBeenCalled();
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+  });
+
+  it('checks an intersected sensitive field before extracting outside-endpoint selection text', async () => {
+    const before = document.createTextNode('before');
+    const sensitive = document.createElement('div');
+    sensitive.setAttribute('contenteditable', 'true');
+    sensitive.setAttribute('autocomplete', 'cc-number');
+    sensitive.textContent = 'private';
+    const after = document.createTextNode('after');
+    fixture.append(before, sensitive, after);
+    const range = document.createRange();
+    range.setStart(before, 0);
+    range.setEnd(after, after.length);
+    const toString = vi.fn(() => 'before private after');
+    selection = {
+      anchorNode: before, focusNode: after, rangeCount: 1,
+      getRangeAt: () => range, toString,
+    };
+
+    await handler.processSelection();
+
+    expect(toString).not.toHaveBeenCalled();
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+  });
+
+  it('passes the field crossed by a page range to delayed actions even after selection moves', async () => {
+    fixture.innerHTML = 'before<span contenteditable="true">private</span>after';
+    const [before, field, after] = fixture.childNodes;
+    const range = document.createRange();
+    range.setStart(before, 0);
+    range.setEnd(after, after.length);
+    selection = {
+      anchorNode: before, focusNode: after, rangeCount: 1,
+      getRangeAt: () => range, toString: () => 'before private after',
+    };
+    await handler.processSelection();
+    const { canSubmitSelection } = handler.selectionManager.processSelection.mock.calls[0][2];
+    expect(canSubmitSelection()).toBe(true);
+
+    selection = null;
+    field.setAttribute('autocomplete', 'cc-number');
+    expect(canSubmitSelection()).toBe(false);
+  });
+
+  it('does not stringify a sensitive press selection when mouseup is outside the field', () => {
+    const { field, page } = createFixture(1);
+    field.setAttribute('autocomplete', 'one-time-code');
+    const toString = vi.fn(() => field.value);
+    selection = { rangeCount: 0, toString };
+    handler.handleMouseDown({ ...trustedMouseDown(), target: field, clientX: 1, clientY: 1 });
+    handler.handleMouseUp({
+      target: page, button: 0, isTrusted: false, shiftKey: false, ctrlKey: false, metaKey: false,
+      clientX: 2, clientY: 2, composedPath: () => [],
+    });
+
+    expect(toString).not.toHaveBeenCalled();
+  });
+
+  it('checks selection endpoints before toolbar-release fallback stringification', () => {
+    const safe = document.createElement('span');
+    safe.setAttribute('contenteditable', 'true');
+    safe.textContent = 'safe';
+    const sensitive = document.createElement('span');
+    sensitive.setAttribute('contenteditable', 'true');
+    sensitive.setAttribute('autocomplete', 'cc-number');
+    sensitive.textContent = 'private';
+    const common = document.createElement('p');
+    common.append(safe, sensitive);
+    fixture.append(common);
+    common.tabIndex = 0;
+    common.focus();
+    const range = document.createRange();
+    range.setStart(safe.firstChild, 0);
+    range.setEnd(sensitive.firstChild, sensitive.firstChild.length);
+    const toString = vi.fn(() => 'mixed selection');
+    selection = {
+      anchorNode: safe.firstChild, focusNode: sensitive.firstChild, rangeCount: 1,
+      getRangeAt: () => range, toString,
+    };
+    handler._lastReleasedPrimaryMouseDown = {
+      interactionId: 1, textFieldOrigin: true, fieldOrigin: safe,
+    };
+    handler._toolbarReleaseCandidate = { interactionId: 1, timestamp: Date.now(), rangeAtRelease: null };
+
+    handler.handleSelectionChange();
+
+    expect(toString).not.toHaveBeenCalled();
+  });
+
+  it('checks click selection endpoints independently before extraction', () => {
+    const safe = document.createElement('span');
+    safe.setAttribute('contenteditable', 'true');
+    const sensitive = document.createElement('span');
+    sensitive.setAttribute('contenteditable', 'true');
+    sensitive.setAttribute('autocomplete', 'new-password');
+    const range = document.createRange();
+    const toString = vi.fn(() => 'private selection');
+    selection = {
+      anchorNode: safe, focusNode: sensitive, rangeCount: 1,
+      getRangeAt: () => range, toString,
+    };
+    handler._lastMouseUpInteractionId = 1;
+    handler.lastMouseUpEvent = { target: safe };
+
+    handler.handleClick({ button: 0, detail: 2, target: safe });
+
+    expect(toString).not.toHaveBeenCalled();
+  });
+
+  it('rechecks selection endpoints after asynchronous restore ownership resolves', async () => {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = 'ordinary';
+    const safe = paragraph.firstChild;
+    const sensitive = document.createElement('input');
+    sensitive.setAttribute('autocomplete', 'one-time-code');
+    fixture.append(paragraph, sensitive);
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    const toString = vi.fn(() => 'ordinary');
+    selection = {
+      anchorNode: safe, focusNode: safe, rangeCount: 1,
+      getRangeAt: () => range, toString,
+    };
+    let resolveInvalidation;
+    const released = {
+      restoreConsumed: false, restoreInProgress: false, selectionInteractionId: 5,
+      invalidationResult: new Promise((resolve) => { resolveInvalidation = resolve; }),
+    };
+    handler._lastReleasedPrimaryMouseDown = released;
+    handler._lastSelectionInteractionId = 5;
+    handler._lastSelectionText = 'ordinary';
+    handler._lastSelectionRange = range.cloneRange();
+    const processing = handler.processSelection();
+    await Promise.resolve();
+    const callsBeforeMutation = toString.mock.calls.length;
+    selection.anchorNode = safe;
+    selection.focusNode = sensitive;
+    resolveInvalidation(null);
+    await processing;
+
+    expect(toString).toHaveBeenCalledTimes(callsBeforeMutation);
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+  });
+
+  it('does not capture continuation text for a sensitive click selection', () => {
+    const safe = document.createElement('span');
+    const sensitive = document.createElement('input');
+    sensitive.setAttribute('autocomplete', 'cc-csc');
+    const toString = vi.fn(() => 'private continuation');
+    selection = { anchorNode: safe, focusNode: sensitive, rangeCount: 0, toString };
+
+    expect(handler.getSelectionContinuationTokenForClick({
+      button: 0, detail: 3, target: safe,
+    })).toBeNull();
+    expect(toString).not.toHaveBeenCalled();
+    expect(handler._selectionContinuationText).toBeNull();
+  });
+
   it.each(['password', 'url', 'tel', 'number', 'date'])(
     'suppresses ordinary page selection while a disallowed input[type="%s"] is focused', (type) => {
       const input = document.createElement('input');

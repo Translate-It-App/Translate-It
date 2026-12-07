@@ -68,6 +68,7 @@ describe('TranslationIcon selection-position event flow', () => {
   let manager;
   let coordinator;
   let iconClickListener;
+  let iconLifecycleListener;
   let originalWindowsManagerInstance;
 
   const createHarness = () => defineComponent({
@@ -86,11 +87,13 @@ describe('TranslationIcon selection-position event flow', () => {
   afterEach(() => {
     wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
     if (iconClickListener) pageEventBus.off(WINDOWS_MANAGER_EVENTS.ICON_CLICKED, iconClickListener);
+    if (iconLifecycleListener) pageEventBus.off(WINDOWS_MANAGER_EVENTS.SHOW_ICON, iconLifecycleListener);
     manager?.cleanupEventListeners();
     coordinator?.cleanup();
     manager = null;
     coordinator = null;
     iconClickListener = null;
+    iconLifecycleListener = null;
     window.pageEventBus = undefined;
     if (originalWindowsManagerInstance === undefined) delete window.windowsManagerInstance;
     else window.windowsManagerInstance = originalWindowsManagerInstance;
@@ -122,6 +125,9 @@ describe('TranslationIcon selection-position event flow', () => {
       isProcessing: false,
       setProcessing: vi.fn(),
       setPendingTranslationWindow: vi.fn(),
+      iconClickContext: null,
+      setIconClickContext(context) { this.iconClickContext = context; },
+      clearIconClickContext() { this.iconClickContext = null; },
     };
     const facade = {
       _isIconToWindowTransition: false,
@@ -140,6 +146,17 @@ describe('TranslationIcon selection-position event flow', () => {
     });
     iconClickListener = (detail) => coordinator._handleIconClickFromVue(detail);
     pageEventBus.on(WINDOWS_MANAGER_EVENTS.ICON_CLICKED, iconClickListener);
+    // DisplayManager._showIcon emits SHOW_ICON, then records the matching click
+    // context in WindowsState. Mirror that production ownership boundary here.
+    iconLifecycleListener = (detail) => state.setIconClickContext({
+      iconId: detail.id,
+      text: detail.text,
+      position: detail.selectionPosition,
+      ...(detail.canSubmitSelection
+        ? { canSubmitSelection: detail.canSubmitSelection }
+        : {}),
+    });
+    pageEventBus.on(WINDOWS_MANAGER_EVENTS.SHOW_ICON, iconLifecycleListener);
 
     const mountIcon = async () => {
       const wrapper = mount(createHarness());

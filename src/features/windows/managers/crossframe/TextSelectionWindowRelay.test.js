@@ -75,6 +75,37 @@ describe('TextSelectionWindowRelay', () => {
       relay.destroy();
     });
 
+    it('drops a guarded request if its source port is missing', () => {
+      const relay = new TextSelectionWindowRelay();
+      const sink = vi.fn();
+      try {
+        relay.setSink(sink);
+        relay._handleMessage(requestMessage({ requiresSourceGuard: true }));
+        expect(sink).not.toHaveBeenCalled();
+      } finally {
+        relay.destroy();
+      }
+    });
+
+    it('releases a guarded request when the sink rejects ownership', () => {
+      const relay = new TextSelectionWindowRelay();
+      const channel = new MessageChannel();
+      let release;
+      relay.setSink((_data, _source, guard) => {
+        release = vi.spyOn(guard, 'release');
+        return false;
+      });
+
+      relay._handleMessage({
+        ...requestMessage({ requiresSourceGuard: true }),
+        ports: [channel.port2],
+      });
+
+      expect(release).toHaveBeenCalledOnce();
+      channel.port1.close();
+      relay.destroy();
+    });
+
     it('buffers a request that arrives before any sink is registered', async () => {
       const relay = new TextSelectionWindowRelay();
       const ensureActive = vi.fn();
@@ -291,6 +322,96 @@ describe('TextSelectionWindowRelay', () => {
       });
       intermediate.destroy();
       top.destroy();
+    });
+
+    it('revalidates the original field through a guarded two-hop request', async () => {
+      const leaf = new TextSelectionWindowRelay();
+      const intermediate = new TextSelectionWindowRelay();
+      const top = new TextSelectionWindowRelay();
+      const field = document.createElement('textarea');
+      intermediate._isTopFrame = false;
+      const child = {};
+      stubIframes([{ contentWindow: child, getBoundingClientRect: () => ({ left: 0, top: 0 }) }]);
+      const sink = vi.fn();
+      top.setSink(sink);
+      let port;
+      try {
+        leaf.postSelectionRequest(requestMessage().data, () => !field.hasAttribute('autocomplete'));
+        const [message, , ports] = parentPostMessage.mock.calls[0];
+        [port] = ports;
+        intermediate._handleMessage({ data: message, ports, source: child });
+        const [forwarded, , forwardedPorts] = parentPostMessage.mock.calls[1];
+        expect(forwardedPorts).toEqual([port]);
+        top._handleMessage({ data: forwarded, ports: forwardedPorts, source: child });
+
+        const canSubmitSelection = sink.mock.calls[0][2];
+        await expect(canSubmitSelection()).resolves.toBe(true);
+        field.setAttribute('autocomplete', 'one-time-code');
+        await expect(canSubmitSelection()).resolves.toBe(false);
+      } finally {
+        port?.close();
+        leaf.destroy();
+        intermediate.destroy();
+        top.destroy();
+      }
+    });
+
+    it('keeps an earlier source guard usable until its owner releases it', async () => {
+      const leaf = new TextSelectionWindowRelay();
+      const top = new TextSelectionWindowRelay();
+      const guards = [];
+      top.setSink((_data, _source, guard) => guards.push(guard));
+      const source = {};
+      let allowed = true;
+
+      leaf.postSelectionRequest(requestMessage({ selectedText: 'A' }).data, () => allowed);
+      const [messageA, , [portA]] = parentPostMessage.mock.calls[0];
+      top._handleMessage({ data: messageA, source, ports: [portA] });
+      const sourcePortA = [...leaf._sourcePorts][0];
+      leaf.postSelectionRequest(requestMessage({ selectedText: 'B' }).data, () => true);
+      const sourcePortB = [...leaf._sourcePorts].find((port) => port !== sourcePortA);
+      const sourcePortBClose = vi.spyOn(sourcePortB, 'close');
+
+      await expect(guards[0]()).resolves.toBe(true);
+      allowed = false;
+      await expect(guards[0]()).resolves.toBe(false);
+
+      const close = vi.spyOn(portA, 'close');
+      const pendingCheck = guards[0]();
+      guards[0].release();
+      guards[0].release();
+      await expect(pendingCheck).resolves.toBe(false);
+      expect(close).toHaveBeenCalledTimes(1);
+      await flushPromises();
+      expect(leaf._sourcePorts).toEqual(new Set([sourcePortB]));
+      leaf.destroy();
+      expect(sourcePortBClose).toHaveBeenCalledTimes(1);
+      top.destroy();
+    });
+
+    it('releases a buffered source guard when a newer request supersedes it', async () => {
+      const leaf = new TextSelectionWindowRelay();
+      const top = new TextSelectionWindowRelay();
+      const activation = deferred();
+      top.setEnsureActive(() => activation.promise);
+      const source = {};
+
+      leaf.postSelectionRequest(requestMessage({ selectedText: 'buffered A' }).data, () => true);
+      const [messageA, , [portA]] = parentPostMessage.mock.calls[0];
+      top._handleMessage({ data: messageA, source, ports: [portA] });
+      const sourcePortA = [...leaf._sourcePorts][0];
+
+      leaf.postSelectionRequest(requestMessage({ selectedText: 'buffered B' }).data, () => true);
+      const [messageB, , [portB]] = parentPostMessage.mock.calls[1];
+      top._handleMessage({ data: messageB, source, ports: [portB] });
+      await flushPromises();
+
+      expect(top._pendingRequest.data.selectedText).toBe('buffered B');
+      expect(leaf._sourcePorts.has(sourcePortA)).toBe(false);
+
+      activation.resolve();
+      top.destroy();
+      leaf.destroy();
     });
 
     it('accumulates nested fragment offsets without inventing selection geometry', () => {

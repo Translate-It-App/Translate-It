@@ -161,6 +161,7 @@ export class FieldShortcutManager {
       this.logger.debug('Cold activation source is missing or belongs to another field');
       return false;
     }
+    if (snapshot.sensitive) return false;
     const text = snapshot.text;
     if (!text) {
       this.logger.debug('No text found in active element');
@@ -223,6 +224,10 @@ export class FieldShortcutManager {
         selectionRange: snapshot.selectionRange,
         sourceSnapshot: snapshot.sourceSnapshot,
       });
+
+      if (translationResult?.cancelled === true && translationResult.reason === 'sensitive-field') {
+        return { success: false, cancelled: true, reason: 'sensitive-field', type: 'ctrl-slash' };
+      }
 
       if (translationResult?.success === false) {
         if (!translationResult.notificationHandled) {

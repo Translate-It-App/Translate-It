@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { WindowsConfig } from "../core/WindowsConfig.js";
 import { DisplayManager } from "./DisplayManager.js";
+import { EventCoordinator } from "../events/EventCoordinator.js";
 import ExtensionContextManager from "@/core/extensionContext.js";
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     showIcon: vi.fn(),
     updateWindow: vi.fn(),
     showMobileSheet: vi.fn(),
+    dismissWindow: vi.fn(),
   },
   messageRouter: {
     _broadcastToAllIframes: vi.fn(),
@@ -102,6 +104,7 @@ const createState = () => ({
   activeWindowId: null,
   initialLoadingWindowId: null,
   originalText: null,
+  activeSelectionSubmission: null,
   provider: "original-provider",
   translationHistory: [],
   historyIndex: -1,
@@ -119,6 +122,22 @@ const createState = () => ({
   }),
   isInitialLoadingWindow: (id = state.activeWindowId) => state.initialLoadingWindowId === id,
   setOriginalText: vi.fn((text) => { state.originalText = text; }),
+  setActiveSelectionSubmission: vi.fn((windowId, text, canSubmitSelection) => {
+    state.activeSelectionSubmission = typeof canSubmitSelection === "function"
+      ? { windowId, text, canSubmitSelection }
+      : null;
+  }),
+  _releaseUnownedSelectionSubmissions: vi.fn((submissions) => {
+    const retained = [
+      state.activeSelectionSubmission?.canSubmitSelection,
+      state.iconClickContext?.canSubmitSelection,
+      ...state.translationHistory.map(({ canSubmitSelection }) => canSubmitSelection),
+    ];
+    submissions.forEach((guard) => {
+      if (guard && !retained.includes(guard)) guard.release?.();
+    });
+  }),
+  setWindowLanguagePair: vi.fn((pair) => { state.windowLanguagePair = pair; }),
   setTranslationCancelled: vi.fn(),
   setPendingTranslationWindow: vi.fn((pending) => { state.pendingTranslationWindow = pending; }),
   setVisible: vi.fn(),
@@ -228,6 +247,36 @@ describe("DisplayManager Selection Window error boundary", () => {
       text: "selected text",
       position: selectionPosition,
     });
+  });
+
+  it("silently discards an ON_CLICK display when its captured source becomes blocked", async () => {
+    const canSubmitSelection = vi.fn(() => false);
+
+    await manager.show("selected text", { x: 10, y: 20 }, { canSubmitSelection });
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(canSubmitSelection).toHaveBeenCalledOnce();
+    expect(mocks.events.showIcon).not.toHaveBeenCalled();
+    expect(mocks.events.showWindow).not.toHaveBeenCalled();
+  });
+
+  it("clears only its own loading window when the final source check blocks", async () => {
+    const canSubmitSelection = vi.fn(() => true);
+    facade._startTranslationProcess.mockResolvedValue({
+      cancelled: true,
+      sourceBlocked: true,
+      _requestId: 1,
+    });
+
+    await manager.show("selected text", { x: 10, y: 20 }, {
+      immediate: true,
+      canSubmitSelection,
+    });
+
+    expect(mocks.events.dismissWindow).toHaveBeenCalledOnce();
+    expect(state.clearInitialLoadingWindow).toHaveBeenCalledWith(
+      mocks.events.dismissWindow.mock.calls[0][0],
+    );
   });
 
   it("notifies when an explicit selection window fails its early context validity check", async () => {
@@ -839,6 +888,19 @@ describe("DisplayManager Selection Window error boundary", () => {
     expect(manager.clickManager.addOutsideClickListener).not.toHaveBeenCalled();
   });
 
+  it("releases a guarded on-click selection when a newer request supersedes it", async () => {
+    const canSubmitSelection = vi.fn(() => true);
+    canSubmitSelection.release = vi.fn();
+
+    await manager.show("pending selection", { x: 10, y: 20 }, { canSubmitSelection });
+    expect(manager._pendingOnClickSelection.guard).toBe(canSubmitSelection);
+
+    await manager.show("replacement selection", { x: 30, y: 40 });
+
+    expect(canSubmitSelection.release).toHaveBeenCalledOnce();
+    expect(manager._pendingOnClickSelection.guard).toBeUndefined();
+  });
+
   it("activates outside-click handling once after the delay", async () => {
     await manager._showWindow("selected text", { x: 10, y: 20 });
     await vi.advanceTimersByTimeAsync(1);
@@ -938,6 +1000,123 @@ describe("DisplayManager Selection Window error boundary", () => {
     expect(facade._historyUpdate).not.toHaveBeenCalled();
   });
 
+  it("restores the previous sensitivity guard after a blocked replacement for retry and settings changes", async () => {
+    const canSubmitOriginalSource = vi.fn(() => true);
+    const canSubmitBlockedReplacement = vi.fn(() => false);
+    state.activeWindowId = "existing-window";
+    state.originalText = "original source";
+    state.provider = "original-provider";
+    state.setProvider.mockImplementation((provider) => { state.provider = provider; });
+    state.windowLanguagePair = { sourceLanguage: "en", targetLanguage: "fr" };
+    state.translationHistory = [{
+      sourceText: "original source",
+      translatedText: "original translation",
+      provider: "original-provider",
+      sourceLanguage: "en",
+      requestedSourceLanguage: "en",
+      detectedSourceLanguage: "en",
+      providerDetectedSourceLanguage: "en",
+      targetLanguage: "fr",
+      requestedTargetLanguage: "fr",
+      mode: "standard",
+    }];
+    state.historyIndex = 0;
+    state.activeSelectionSubmission = {
+      windowId: "existing-window",
+      text: "original source",
+      canSubmitSelection: canSubmitOriginalSource,
+    };
+    facade._startTranslationProcess.mockResolvedValue({
+      sourceBlocked: true,
+      _requestId: 1,
+    });
+
+    await manager._updateExistingWindow("blocked replacement", {
+      canSubmitSelection: canSubmitBlockedReplacement,
+      sourceLanguage: "de",
+      targetLanguage: "it",
+    });
+
+    expect(state.originalText).toBe("original source");
+    expect(state.provider).toBe("original-provider");
+    expect(state.windowLanguagePair).toEqual({ sourceLanguage: "en", targetLanguage: "fr" });
+    expect(state.activeSelectionSubmission).toEqual({
+      windowId: "existing-window",
+      text: "original source",
+      canSubmitSelection: canSubmitOriginalSource,
+    });
+    expect(mocks.events.updateWindow.mock.calls[1]).toEqual([
+      "existing-window",
+      expect.objectContaining({
+        isLoading: false,
+        isStreaming: false,
+        selectedText: "original source",
+        initialTranslatedText: "original translation",
+        sourceLanguage: "en",
+        requestedSourceLanguage: "en",
+        detectedSourceLanguage: "en",
+        providerDetectedSourceLanguage: "en",
+        targetLanguage: "fr",
+        requestedTargetLanguage: "fr",
+        provider: "original-provider",
+        mode: "standard",
+      }),
+    ]);
+
+    facade._startTranslationProcess.mockResolvedValue({
+      translatedText: "translated",
+      provider: "provider",
+      _requestId: 2,
+    });
+    const coordinator = new EventCoordinator(facade, {
+      state,
+      crossFrameManager: { isTopFrame: true },
+      translationHandler,
+      errorHandler,
+      clickManager: {},
+      themeManager: {},
+      positionCalculator: {},
+    });
+
+    await coordinator._handleRetryRequest({ id: "existing-window" });
+    await coordinator._handleChangeProviderRequest({
+      id: "existing-window",
+      provider: "new-provider",
+    });
+    await coordinator._handleLanguagePair({
+      id: "existing-window",
+      text: "original source",
+      sourceLanguage: "de",
+      targetLanguage: "it",
+    });
+
+    expect(facade._startTranslationProcess.mock.calls.slice(-3).map(([, , options]) =>
+      options.canSubmitSelection,
+    )).toEqual([
+      canSubmitOriginalSource,
+      canSubmitOriginalSource,
+      canSubmitOriginalSource,
+    ]);
+  });
+
+  it("dismisses a sensitivity-blocked replacement when no committed view exists", async () => {
+    const blockedGuard = vi.fn(() => false);
+    state.activeWindowId = "failed-window";
+    state.originalText = "failed source";
+    state.translationHistory = [];
+    state.historyIndex = -1;
+    facade._startTranslationProcess.mockResolvedValue({ sourceBlocked: true, _requestId: 1 });
+
+    await manager._updateExistingWindow("blocked replacement", {
+      canSubmitSelection: blockedGuard,
+    });
+
+    expect(facade.dismiss).toHaveBeenCalledOnce();
+    expect(facade.dismiss).toHaveBeenCalledWith(false, false, null, true);
+    expect(mocks.events.updateWindow).toHaveBeenCalledTimes(1);
+    expect(mocks.events.updateWindow.mock.calls[0][1]).toMatchObject({ isLoading: true });
+  });
+
   it("sanitizes mobile sheet error payload without creating a toast", async () => {
     const error = canonicalError(ErrorTypes.NETWORK_ERROR);
     facade._startTranslationProcess.mockRejectedValue(error);
@@ -959,6 +1138,19 @@ describe("DisplayManager Selection Window error boundary", () => {
     });
     expect(errorPayload.error).not.toContain("raw");
     expect(errorHandler.handle).not.toHaveBeenCalled();
+  });
+
+  it("clears rejected mobile selection state before closing the sheet", async () => {
+    facade._startTranslationProcess.mockResolvedValue({ sourceBlocked: true, _requestId: 1 });
+
+    await manager._showMobileSheet("sensitive selection", {
+      canSubmitSelection: vi.fn(() => false),
+    });
+
+    expect(mocks.events.showMobileSheet).toHaveBeenNthCalledWith(2, {
+      isOpen: false,
+      resetSelectionData: true,
+    });
   });
 
   it("passes adapted Error to legacy ErrorHandler without visible UI", async () => {

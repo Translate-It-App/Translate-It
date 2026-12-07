@@ -106,6 +106,7 @@ export class TextFieldIconManager extends ResourceTracker {
 
       // Request-time selection defines the source; no selection preserves full-field behavior.
       const snapshot = captureFieldTranslationSource(element);
+      if (snapshot.sensitive) return;
 
       await translateFieldViaSmartHandler({
         text: snapshot.text,

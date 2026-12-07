@@ -132,6 +132,66 @@ describe('InteractionCoordinator shadow-root text field activation', () => {
     expect(mocks.loadFeature).not.toHaveBeenCalled();
   });
 
+  it('does not stringify or activate an ordinary page selection originating in a sensitive field', async () => {
+    const field = document.createElement('input');
+    field.type = 'text';
+    field.setAttribute('autocomplete', 'current-password');
+    document.body.append(field);
+    field.focus();
+    const toString = vi.fn(() => 'private value');
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      anchorNode: field, focusNode: field, toString,
+    });
+
+    await interactionCoordinator._handleTextSelection();
+
+    expect(toString).not.toHaveBeenCalled();
+    expect(mocks.loadFeature).not.toHaveBeenCalled();
+    field.remove();
+  });
+
+  it('rejects an intersected sensitive field before stringifying outside endpoints', async () => {
+    const before = document.createTextNode('before');
+    const field = document.createElement('div');
+    field.setAttribute('contenteditable', 'true');
+    field.setAttribute('autocomplete', 'cc-number');
+    field.textContent = 'private';
+    const after = document.createTextNode('after');
+    document.body.append(before, field, after);
+    const range = document.createRange();
+    range.setStart(before, 0);
+    range.setEnd(after, after.length);
+    const toString = vi.fn(() => 'before private after');
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      anchorNode: before, focusNode: after, rangeCount: 1,
+      getRangeAt: () => range, toString,
+    });
+
+    await interactionCoordinator._handleTextSelection();
+
+    expect(toString).not.toHaveBeenCalled();
+    expect(mocks.loadFeature).not.toHaveBeenCalled();
+    before.remove();
+    field.remove();
+    after.remove();
+  });
+
+  it('retains ordinary page-selection activation for non-field text', async () => {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = 'ordinary text';
+    document.body.append(paragraph);
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      anchorNode: paragraph.firstChild,
+      focusNode: paragraph.firstChild,
+      toString: () => 'ordinary text',
+    });
+
+    await interactionCoordinator._handleTextSelection();
+
+    expect(mocks.loadFeature).toHaveBeenCalledWith('textSelection');
+    paragraph.remove();
+  });
+
   it('activates for search and plaintext-only editable fields', async () => {
     const search = document.createElement('input');
     search.type = 'search';

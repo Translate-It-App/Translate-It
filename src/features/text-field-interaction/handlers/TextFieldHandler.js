@@ -315,7 +315,7 @@ export class TextFieldHandler extends ResourceTracker {
       const generation = this.focusGeneration;
       this.debounceInputPositionUpdate(() => {
         if (this.isActive && this.focusGeneration === generation &&
-            findTextField(getDeepActiveElement()) === field) {
+            findTextField(getDeepActiveElement()) === field && isTextFieldIconEligible(field)) {
           this.textFieldIconManager?.forceUpdateAllPositions();
         }
       }, 200);
@@ -325,6 +325,7 @@ export class TextFieldHandler extends ResourceTracker {
       this.schedule(() => {
         if (this.isActive && this.focusGeneration === generation &&
             findTextField(getDeepActiveElement()) === field &&
+            isTextFieldIconEligible(field) &&
             this.isFieldEmpty(field)) {
           this.textFieldIconManager?.cleanupElement(field);
         }
@@ -335,7 +336,8 @@ export class TextFieldHandler extends ResourceTracker {
   scheduleFocus(field, generation) {
     this.schedule(async () => {
       if (!this.isActive || this.focusGeneration !== generation ||
-          findTextField(getDeepActiveElement()) !== field || !this.textFieldIconManager) return;
+          findTextField(getDeepActiveElement()) !== field || !isTextFieldIconEligible(field) ||
+          !this.textFieldIconManager) return;
       try {
         await this.textFieldIconManager.processEditableElement(field);
       } catch (error) {

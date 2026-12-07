@@ -126,18 +126,18 @@ export class WindowsManager extends ResourceTracker {
     return this.displayManager.invalidatePendingShows(beforeTimestamp);
   }
 
-  async dismiss(withFadeOut = true, preserveSelection = false, displayRequestVersion = null) {
+  async dismiss(withFadeOut = true, preserveSelection = false, displayRequestVersion = null, force = false) {
     if (displayRequestVersion !== null) {
       if (!this.displayManager.isCurrentShowRequest(displayRequestVersion)) return false;
     } else {
       this.displayManager.invalidatePendingShows();
-      return this.dismissalManager.dismiss(withFadeOut, preserveSelection);
+      return this.dismissalManager.dismiss(withFadeOut, preserveSelection, force);
     }
 
     const previousRequestVersion = this._internalDisplayDismissRequestVersion;
     this._internalDisplayDismissRequestVersion = displayRequestVersion;
     try {
-      return this.dismissalManager.dismiss(withFadeOut, preserveSelection);
+      return this.dismissalManager.dismiss(withFadeOut, preserveSelection, force);
     } finally {
       this._internalDisplayDismissRequestVersion = previousRequestVersion;
     }
@@ -197,6 +197,11 @@ export class WindowsManager extends ResourceTracker {
       }
       translationOptions.isCurrent = isCurrent;
       const result = await this.translationHandler.performTranslation(selectedText, translationOptions);
+      if (result?.sourceBlocked) {
+        return isCurrent() && !this.state.isTranslationCancelled
+          ? { ...result, _requestId: requestId }
+          : null;
+      }
       if (!isCurrent() || this.state.isTranslationCancelled || result?.cancelled) return null;
       if (result?.success === false || typeof result?.translatedText !== 'string' || !result.translatedText.trim()) {
         const error = new Error(ErrorTypes.API_RESPONSE_INVALID);
@@ -237,6 +242,11 @@ export class WindowsManager extends ResourceTracker {
     if (nextIndex < 0 || nextIndex >= this.state.translationHistory.length) return;
     const entry = this.state.navigateHistory(direction);
     if (!entry) return;
+    this.state.setActiveSelectionSubmission?.(
+      id,
+      entry.sourceText,
+      entry.canSubmitSelection,
+    );
     ++this.state.translationGeneration;
     this.translationHandler.cancelAllTranslations?.();
     this.state.setWindowLanguagePair({
@@ -283,9 +293,13 @@ export class WindowsManager extends ResourceTracker {
   // --- Lifecycle & Singleton ---
 
   destroy() {
-    this.displayManager?.cleanup?.();
-    this.cleanup();
-    if (this.eventCoordinator?.cleanup) this.eventCoordinator.cleanup();
+    try {
+      this.displayManager?.cleanup?.();
+      this.cleanup();
+      if (this.eventCoordinator?.cleanup) this.eventCoordinator.cleanup();
+    } finally {
+      this.state?.reset?.();
+    }
     this.eventCoordinator = null;
     this.displayManager = null;
     this.dismissalManager = null;

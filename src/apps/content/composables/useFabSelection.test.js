@@ -73,4 +73,27 @@ describe('useFabSelection', () => {
       window.removeEventListener(SELECTION_EVENTS.GLOBAL_SELECTION_TRIGGER, onTrigger);
     }
   });
+
+  it('preserves the captured submission guard through the delayed FAB trigger', () => {
+    const selection = mountSelection();
+    const canSubmitSelection = vi.fn(() => true);
+    const onTrigger = vi.fn();
+    window.addEventListener(SELECTION_EVENTS.GLOBAL_SELECTION_TRIGGER, onTrigger);
+
+    try {
+      pageEventBus.emit(SELECTION_EVENTS.GLOBAL_SELECTION_CHANGE, {
+        text: 'selected text',
+        position: { x: 10, y: 20 },
+        options: { canSubmitSelection },
+      });
+      selection.triggerTranslation();
+
+      expect(onTrigger.mock.calls[0][0].detail.options).toEqual({
+        immediate: true,
+        canSubmitSelection,
+      });
+    } finally {
+      window.removeEventListener(SELECTION_EVENTS.GLOBAL_SELECTION_TRIGGER, onTrigger);
+    }
+  });
 });

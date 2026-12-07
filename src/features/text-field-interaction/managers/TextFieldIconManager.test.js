@@ -235,6 +235,13 @@ describe('TextFieldIconManager', () => {
       expect(result).toBe(true);
     });
 
+    it('blocks inline icon processing when autocomplete becomes sensitive', async () => {
+      const field = document.createElement('textarea');
+      expect(await manager.shouldProcessTextField(field)).toBe(true);
+      field.setAttribute('autocomplete', 'cc-csc');
+      expect(await manager.shouldProcessTextField(field)).toBe(false);
+    });
+
     it('should return null if extension is disabled', async () => {
       mockSettingsGet.mockImplementation((key) => key === 'EXTENSION_ENABLED' ? false : true);
       

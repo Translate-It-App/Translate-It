@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Translate It — sensitive field test</title>
+<style>body{font:16px system-ui,sans-serif;max-width:850px;margin:32px auto;padding:0 18px;color:#243041}h2{font-size:20px;margin-top:32px}label{display:block;margin:12px 0}input,textarea{display:block;box-sizing:border-box;width:100%;padding:9px;font:inherit}button{padding:8px;margin:6px 0;font:inherit}section{border:1px solid #ccd3db;padding:16px;margin:14px 0;border-radius:8px}code{font-size:14px} [contenteditable]{border:1px solid #aab4c1;padding:10px}iframe{width:100%;height:220px;border:1px solid #aab4c1}</style>
+<h1>Translate It — Sensitive Field Detection</h1>
+<p>Local test fixture. All values are synthetic English text, not actual credentials. Do not enter real personal data or accept browser autofill suggestions.</p>
+<h2>1. Control fields — translation should remain available</h2>
+<section><label>Ordinary textarea<textarea>Translate this sample sentence.</textarea></label><label>Text input with autocomplete off<input type="text" autocomplete="off" value="Translate this sample sentence."></label><label>Unrelated autocomplete token<input type="text" autocomplete="organization" value="Translate this sample sentence."></label></section>
+<h2>2. All 13 sensitive tokens — no field translation</h2>
+<p>All inputs use type=text to exercise the new metadata guard rather than the existing type allowlist.</p><section id="tokens"></section>
+<h2>3. Matched textareas and dynamic metadata</h2>
+<section><label>Ordinary<textarea>Translate this sample sentence.</textarea></label><label>Mixed case and qualified tokens<textarea autocomplete="section-test   CC-NUMBER">Translate this sample sentence.</textarea></label><label>Dynamic field<textarea id="dynamic" autocomplete="off">Translate this sample sentence.</textarea></label><button id="toggle">Toggle autocomplete now</button> <button id="delay">Mark sensitive in 3 seconds and focus field</button><p id="state">Dynamic field: off</p></section>
+<h2>4. Nested open Shadow DOM</h2><section id="shadow"></section>
+<h2>5. Selection spanning a marked editable region</h2><section><p>Ordinary text before.</p><div contenteditable="true" autocomplete="one-time-code">Synthetic private sample text.</div><p>Ordinary text after.</p><p><small>Drag from the first paragraph to the last; the selected interval intersects the marked editable region.</small></p></section>
+<h2>6. Same-origin iframe</h2><iframe title="Field test iframe" id="frame"></iframe>
+<script>
+const sample='Translate this sample sentence.';
+const tokens=['current-password','new-password','one-time-code','cc-name','cc-given-name','cc-additional-name','cc-family-name','cc-number','cc-exp','cc-exp-month','cc-exp-year','cc-csc','cc-type'];
+for(const token of tokens){const label=document.createElement('label');label.textContent=token;const input=document.createElement('input');input.type='text';input.setAttribute('autocomplete',token);input.value=sample;label.append(input);document.getElementById('tokens').append(label);}
+const dynamic=document.getElementById('dynamic');function update(value){dynamic.setAttribute('autocomplete',value);document.getElementById('state').textContent='Dynamic field: '+value;}
+let timer;document.getElementById('toggle').onclick=()=>{clearTimeout(timer);update(dynamic.getAttribute('autocomplete')==='off'?'one-time-code':'off');dynamic.focus();};document.getElementById('delay').onclick=()=>{clearTimeout(timer);update('off');dynamic.focus();document.getElementById('state').textContent='Dynamic field: off — changing in 3 seconds';timer=setTimeout(()=>update('cc-number'),3000);};
+const root=document.getElementById('shadow').attachShadow({mode:'open'});const nested=document.createElement('div');root.append(nested);nested.attachShadow({mode:'open'}).innerHTML='<style>textarea{display:block;box-sizing:border-box;width:100%;padding:9px;margin:8px 0;font:inherit}</style><label>Ordinary nested textarea<textarea>Translate this sample sentence.</textarea></label><label>Marked nested textarea<textarea autocomplete="one-time-code">Translate this sample sentence.</textarea></label>';
+document.getElementById('frame').srcdoc='<meta charset="utf-8"><style>body{font:16px system-ui}textarea{display:block;width:95%;padding:8px;margin:8px 0;font:inherit}</style><label>Ordinary<textarea>Translate this sample sentence.</textarea></label><label>Marked<textarea autocomplete="cc-csc">Translate this sample sentence.</textarea></label>';
+</script></html>

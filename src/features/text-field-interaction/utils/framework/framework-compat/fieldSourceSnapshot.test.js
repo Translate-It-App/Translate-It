@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import {
   captureFieldTranslationSource,
@@ -47,6 +47,27 @@ describe('captureFieldTranslationSource', () => {
         expectedSourceText: 'hello world',
       },
     });
+  });
+
+  it('captures plaintext-only editors with a CE source scope', () => {
+    const el = document.createElement('div');
+    el.setAttribute('contenteditable', 'plaintext-only');
+    el.textContent = 'plain text';
+
+    expect(captureFieldTranslationSource(el)).toMatchObject({
+      text: 'plain text',
+      sourceSnapshot: { scope: 'full', targetKind: 'contenteditable' },
+    });
+  });
+
+  it('blocks a sensitive target before reading its value', () => {
+    const el = document.createElement('textarea');
+    el.setAttribute('autocomplete', 'current-password');
+    const value = vi.fn(() => 'private');
+    Object.defineProperty(el, 'value', { configurable: true, get: value });
+
+    expect(captureFieldTranslationSource(el)).toMatchObject({ text: '', sensitive: true });
+    expect(value).not.toHaveBeenCalled();
   });
 });
 
