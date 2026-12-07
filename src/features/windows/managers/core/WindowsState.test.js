@@ -145,6 +145,22 @@ describe('WindowsState', () => {
     expect(state.historyIndex).toBe(1);
   });
 
+  it('updates the guard on a deduplicated translation without adding history', () => {
+    const firstGuard = () => true;
+    const nextGuard = () => false;
+    const first = state.commitTranslation('same source', {
+      translatedText: 'same result', provider: 'p1',
+    }, { canSubmitSelection: firstGuard });
+
+    const deduplicated = state.commitTranslation('same source', {
+      translatedText: 'same result', provider: 'p1',
+    }, { canSubmitSelection: nextGuard });
+
+    expect(deduplicated).toBe(first);
+    expect(state.translationHistory).toHaveLength(1);
+    expect(deduplicated.canSubmitSelection).toBe(nextGuard);
+  });
+
   it('restores provider, source, languages and mode when navigating history', () => {
     state.commitTranslation('source', {
       translatedText: 'result', provider: 'chosen', requestedSourceLanguage: 'auto', requestedTargetLanguage: 'fa',

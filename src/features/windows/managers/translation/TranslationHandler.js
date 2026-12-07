@@ -47,7 +47,18 @@ export class TranslationHandler {
    * Perform translation request
    */
   async performTranslation(selectedText, options = {}) {
-    const { isCurrent, ...translationOptions } = options;
+    const { isCurrent, canSubmitSelection, ...translationOptions } = options;
+    if (canSubmitSelection) {
+      let result;
+      try {
+        result = canSubmitSelection();
+        if (typeof result !== "boolean") result = await result;
+      } catch {
+        result = false;
+      }
+      if (isCurrent && !isCurrent()) return { cancelled: true };
+      if (result !== true) return { cancelled: true, sourceBlocked: true };
+    }
     // 1. Character Limit Validation
     const selectionMaxChars = settingsManager.get('SELECTION_MAX_CHARS', 5000);
     if (selectedText && selectedText.length > selectionMaxChars) {

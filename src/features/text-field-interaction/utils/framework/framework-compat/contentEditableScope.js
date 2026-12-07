@@ -7,6 +7,7 @@
 
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
+import { isSensitiveTextSelection } from '@/utils/dom/textFieldSelection.js';
 
 // Use scoped cached logger (consistent with selectionUtils.js)
 const logger = getScopedLogger(LOG_COMPONENTS.FRAMEWORK, 'contentEditableScope');
@@ -405,6 +406,7 @@ export function getContentEditableSelection(root) {
       return { invalid: true };
     }
     const range = liveRange;
+    if (isSensitiveContentEditableRange(root, range)) return { sensitive: true };
     const fragment = range.cloneContents();
     const wrapper = document.createElement('div');
     wrapper.appendChild(fragment);
@@ -415,6 +417,39 @@ export function getContentEditableSelection(root) {
   } catch (error) {
     logger.warn('getContentEditableSelection error, refusing scope escalation', error);
     return { invalid: true };
+  }
+}
+
+function isSensitiveContentEditableRange(root, range) {
+  return isSensitiveTextSelection({
+    anchorNode: range.startContainer,
+    focusNode: range.endContainer,
+    rangeCount: 1,
+    getRangeAt: () => range,
+  }, root);
+}
+
+/**
+ * Recheck marked editable descendants within the captured CE scope without
+ * consulting or changing the page's current selection.
+ */
+export function isSensitiveContentEditableScope(root, fieldSource) {
+  if (!root || !fieldSource || fieldSource.targetKind !== 'contenteditable') return false;
+  try {
+    let range;
+    if (fieldSource.scope === 'selection') {
+      range = restoreContentEditableBookmark(root, fieldSource.bookmark);
+      if (!range) return false;
+    } else if (fieldSource.scope === 'full') {
+      range = document.createRange();
+      range.selectNodeContents(root);
+    } else {
+      return false;
+    }
+    return isSensitiveContentEditableRange(root, range);
+  } catch (error) {
+    logger.warn('isSensitiveContentEditableScope error', error);
+    return true;
   }
 }
 
@@ -516,6 +551,7 @@ export function readContentEditableBookmarkText(root, bookmark) {
  */
 export function validateContentEditableSelection(root, fieldSource) {
   if (!root || !fieldSource || !fieldSource.bookmark) return false;
+  if (isSensitiveContentEditableScope(root, fieldSource)) return false;
   const liveText = readContentEditableBookmarkText(root, fieldSource.bookmark);
   if (liveText === null) {
     logger.debug('validateContentEditableSelection: bookmark unresolvable, refusing');
@@ -539,6 +575,7 @@ export function validateContentEditableSelection(root, fieldSource) {
 export function validateContentEditableFull(root, fieldSource) {
   if (!root || !fieldSource || typeof fieldSource.expectedSourceText !== 'string') return false;
   try {
+    if (isSensitiveContentEditableScope(root, fieldSource)) return false;
     if (serializeContentEditableText(root) !== fieldSource.expectedSourceText) {
       logger.debug('validateContentEditableFull: editor text changed, refusing');
       return false;

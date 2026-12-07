@@ -33,7 +33,11 @@ import { determineReplaceMode, applyTranslation } from './executor.js';
 import { TRANSLATION_TIMEOUT, STALE_DATA_THRESHOLD } from './constants.js';
 import { SimpleMarkdown, ExtractionStrategy } from "@/shared/utils/text/markdown.js";
 import { markFieldTranslationRequestError } from './translationErrorOwnership.js';
-import { getFieldSourceScope } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
+import {
+  getFieldSourceScope,
+  isSensitiveFieldSource,
+  validateFieldSourceSnapshot,
+} from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 import { translationRequestTracker } from '@/core/services/translation/TranslationRequestTracker.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.TRANSLATION, 'SmartTranslationService');
@@ -84,6 +88,10 @@ function isValidOwnedTarget(target) {
  * @param {{scope:'selection'|'full',expectedSourceText:string|null}|null} [params.sourceSnapshot] - Request-time scope descriptor
  */
 export async function translateFieldViaSmartHandler({ text, target, selectionRange = null, sourceSnapshot = null, tabId, toastId }) {
+  const fieldSource = getFieldSourceScope(selectionRange, sourceSnapshot);
+  if (isSensitiveFieldSource(target, fieldSource)) {
+    return { success: false, cancelled: true, reason: 'sensitive-field' };
+  }
   if (!isTextFieldIconEligible(target)) {
     return isSensitiveTextField(target)
       ? { success: false, cancelled: true, reason: 'sensitive-field' }
@@ -123,7 +131,7 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     return true;
   };
   const cancelForSensitiveTarget = (requireSensitive = true) => {
-    if (!isCurrent() || (requireSensitive && !isSensitiveTextField(target))) return null;
+    if (!isCurrent() || (requireSensitive && !isSensitiveFieldSource(target, fieldSource))) return null;
     if (currentToastId) localNotificationManager.dismiss(currentToastId);
     clearPendingNotificationData('sensitive-field', ownership);
     clearPendingTranslationData(currentToastId, ownership);
@@ -137,6 +145,15 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     clearPendingNotificationData('invalid-target', ownership);
     clearPendingTranslationData(currentToastId, ownership);
     const error = 'No valid target element found';
+    terminalizeFieldRequest(ownership, 'failed', { error });
+    return { success: false, error };
+  };
+  const failForInvalidSource = () => {
+    if (!isCurrent()) return null;
+    if (currentToastId) localNotificationManager.dismiss(currentToastId);
+    clearPendingNotificationData('invalid-source', ownership);
+    clearPendingTranslationData(currentToastId, ownership);
+    const error = 'Field source changed before translation';
     terminalizeFieldRequest(ownership, 'failed', { error });
     return { success: false, error };
   };
@@ -249,6 +266,8 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     if (!isValidOwnedTarget(target)) {
       return failForInvalidTarget();
     }
+    if (isSensitiveFieldSource(target, fieldSource)) return cancelForSensitiveTarget();
+    if (fieldSource && !validateFieldSourceSnapshot(target, fieldSource)) return failForInvalidSource();
     
     // Race between the message, the timeout, and the abort signal
     let messageResult;
@@ -290,6 +309,7 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     }
 
     if (messageResult && messageResult.success) {
+      if (isSensitiveFieldSource(target, fieldSource)) return cancelForSensitiveTarget();
       if (!isValidOwnedTarget(target)) {
         return failForInvalidTarget();
       }
@@ -303,7 +323,10 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
         ownership
       );
       if (!isCurrent()) return;
-      if (applicationResult?.mode === 'stale') return;
+      if (applicationResult?.mode === 'stale') {
+        if (isSensitiveFieldSource(target, fieldSource)) return cancelForSensitiveTarget();
+        return applicationResult;
+      }
       if (isSuccessfulFieldApplication(applicationResult)) {
         terminalizeFieldRequest(ownership, 'completed', { result: applicationResult });
       } else if (applicationResult?.mode === 'cancelled' && applicationResult.reason === 'sensitive-field') {
@@ -528,6 +551,10 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
       throw new Error('No valid target element found');
     }
 
+    if (isSensitiveFieldSource(target, fieldSource)) {
+      throw Object.assign(new Error('Sensitive field'), { reason: 'sensitive-field' });
+    }
+
     if (!ownership && !isDictionaryMode && (!target || !isEditableElement(target))) {
       target = recoverTargetElement(pendingData);
       if (!target) throw new Error('No valid target element found');
@@ -552,6 +579,9 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
     }
 
     if (isReplaceMode && target && isEditableElement(target)) {
+      if (isSensitiveFieldSource(target, fieldSource)) {
+        throw Object.assign(new Error('Sensitive field'), { reason: 'sensitive-field' });
+      }
       if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
         return { applied: false, mode: 'stale' };
       }
@@ -564,12 +594,16 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
           toastId,
           ownership ? {
             isCurrent: () => isCurrentFieldTranslationRequest(ownership.target, ownership)
-              && isValidOwnedTarget(ownership.target),
+              && isValidOwnedTarget(ownership.target)
+              && !isSensitiveFieldSource(target, fieldSource),
             fieldSource
           } : null
         );
         if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
           return { applied: false, mode: 'stale' };
+        }
+        if (isSensitiveFieldSource(target, fieldSource)) {
+          throw Object.assign(new Error('Sensitive field'), { reason: 'sensitive-field' });
         }
          if (ownership && !isValidOwnedTarget(target)) {
            if (isCurrentFieldTranslationRequest(ownership.target, ownership) && isSensitiveTextField(target)) {
@@ -603,7 +637,10 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
          }
          throw new Error('No valid target element found');
       }
-      await copyToClipboard(cleanTranslatedText, toastId, notifier, ownership, target);
+       if (isSensitiveFieldSource(target, fieldSource)) {
+         throw Object.assign(new Error('Sensitive field'), { reason: 'sensitive-field' });
+       }
+       await copyToClipboard(cleanTranslatedText, toastId, notifier, ownership, target);
       if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
         return { applied: false, mode: 'stale' };
       }

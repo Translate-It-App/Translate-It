@@ -11,6 +11,7 @@ import { COMBINED_SELECTORS } from '@/shared/services/ElementDetectionConfig.js'
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { sendMessage } from '@/shared/messaging/core/UnifiedMessaging.js';
 import {
+  captureSelectionSensitivity,
   findTextField,
   isSensitiveTextField,
   isSensitiveTextSelection,
@@ -585,7 +586,9 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     let restoreOwner = null;
     try {
       const selection = window.getSelection();
-      if (this._isSensitiveSelection(selection)) return;
+      if (isSensitiveTextField(findTextField(getDeepActiveElement()))) return;
+      const isSourceSensitive = captureSelectionSensitivity(selection);
+      if (isSourceSensitive?.()) return;
       const selectedText = selection ? selection.toString().trim() : '';
       const currentRange = selection?.rangeCount && typeof selection.getRangeAt === 'function'
         ? selection.getRangeAt(0)
@@ -739,6 +742,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
         }
       }
 
+      if (isSourceSensitive?.()) return;
       this._startSelectionPreservation(selectionType);
 
       // Process the selection
@@ -771,6 +775,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
         const displayed = await this.selectionManager.processSelection(selectedText, selection, {
           ctrlPressed: this.ctrlKeyPressed,
           shiftPressed: this.shiftKeyPressed,
+          ...(isSourceSensitive ? { canSubmitSelection: () => !isSourceSensitive() } : {}),
           ...(this._lastSelectionInteractionId !== null && (!selectionUnchanged || continuationToken || pendingDisplayRestore)
             ? { selectionInteractionId: this._lastSelectionInteractionId }
             : {}),

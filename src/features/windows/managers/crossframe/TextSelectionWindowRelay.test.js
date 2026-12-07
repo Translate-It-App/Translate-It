@@ -75,6 +75,18 @@ describe('TextSelectionWindowRelay', () => {
       relay.destroy();
     });
 
+    it('drops a guarded request if its source port is missing', () => {
+      const relay = new TextSelectionWindowRelay();
+      const sink = vi.fn();
+      try {
+        relay.setSink(sink);
+        relay._handleMessage(requestMessage({ requiresSourceGuard: true }));
+        expect(sink).not.toHaveBeenCalled();
+      } finally {
+        relay.destroy();
+      }
+    });
+
     it('buffers a request that arrives before any sink is registered', async () => {
       const relay = new TextSelectionWindowRelay();
       const ensureActive = vi.fn();
@@ -291,6 +303,38 @@ describe('TextSelectionWindowRelay', () => {
       });
       intermediate.destroy();
       top.destroy();
+    });
+
+    it('revalidates the original field through a guarded two-hop request', async () => {
+      const leaf = new TextSelectionWindowRelay();
+      const intermediate = new TextSelectionWindowRelay();
+      const top = new TextSelectionWindowRelay();
+      const field = document.createElement('textarea');
+      intermediate._isTopFrame = false;
+      const child = {};
+      stubIframes([{ contentWindow: child, getBoundingClientRect: () => ({ left: 0, top: 0 }) }]);
+      const sink = vi.fn();
+      top.setSink(sink);
+      let port;
+      try {
+        leaf.postSelectionRequest(requestMessage().data, () => !field.hasAttribute('autocomplete'));
+        const [message, , ports] = parentPostMessage.mock.calls[0];
+        [port] = ports;
+        intermediate._handleMessage({ data: message, ports, source: child });
+        const [forwarded, , forwardedPorts] = parentPostMessage.mock.calls[1];
+        expect(forwardedPorts).toEqual([port]);
+        top._handleMessage({ data: forwarded, ports: forwardedPorts, source: child });
+
+        const canSubmitSelection = sink.mock.calls[0][2];
+        await expect(canSubmitSelection()).resolves.toBe(true);
+        field.setAttribute('autocomplete', 'one-time-code');
+        await expect(canSubmitSelection()).resolves.toBe(false);
+      } finally {
+        port?.close();
+        leaf.destroy();
+        intermediate.destroy();
+        top.destroy();
+      }
     });
 
     it('accumulates nested fragment offsets without inventing selection geometry', () => {

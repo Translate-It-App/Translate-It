@@ -56,6 +56,10 @@ import { SELECTION_EVENTS } from "@/features/text-selection/events/SelectionEven
 import { MessageActions } from "@/shared/messaging/core/MessageActions.js";
 import ExtensionContextManager from "@/core/extensionContext.js";
 import PageTranslationStatus from "@/components/shared/PageTranslationStatus.vue";
+import {
+  captureSelectionSensitivity,
+  getDeepActiveElement,
+} from "@/utils/dom/textFieldSelection.js";
 
 const logger = getScopedLogger(LOG_COMPONENTS.MOBILE, "MobileFab");
 const { t } = useUnifiedI18n();
@@ -108,6 +112,7 @@ const pageTranslationStatus = computed(() => {
 const side = ref(null);
 const isSelectionDirty = ref(false);
 const pendingText = ref("");
+const pendingCanSubmitSelection = ref(null);
 
 // Internal variables
 let dragStartX = 0;
@@ -191,6 +196,7 @@ onMounted(async () => {
     (detail) => {
       isSelectionDirty.value = true;
       pendingText.value = detail?.text || "";
+      pendingCanSubmitSelection.value = detail?.options?.canSubmitSelection || null;
       startFabIdleTimer();
     },
   );
@@ -201,6 +207,7 @@ onMounted(async () => {
     () => {
       isSelectionDirty.value = false;
       pendingText.value = "";
+      pendingCanSubmitSelection.value = null;
     },
   );
 
@@ -428,20 +435,63 @@ const onFabDragEnd = async (e) => {
   startFabIdleTimer();
 };
 
-const onMobileFabClick = () => {
+const onMobileFabClick = async () => {
   logger.info("Mobile FAB clicked");
 
   try {
-    const selection = window.getSelection()?.toString().trim() || "";
-    const effectiveSelection = pendingText.value || selection;
+    let effectiveSelection = "";
+    let canSubmitSelection;
+    const capturedPendingText = pendingText.value;
+    const capturedPendingGuard = pendingCanSubmitSelection.value;
+    if (capturedPendingText) {
+      if (capturedPendingGuard) {
+        try {
+          if (!(await capturedPendingGuard())) {
+            if (pendingText.value === capturedPendingText &&
+                pendingCanSubmitSelection.value === capturedPendingGuard) {
+              pendingText.value = "";
+              pendingCanSubmitSelection.value = null;
+              isSelectionDirty.value = false;
+            }
+            return;
+          }
+        } catch {
+          if (pendingText.value === capturedPendingText &&
+              pendingCanSubmitSelection.value === capturedPendingGuard) {
+            pendingText.value = "";
+            pendingCanSubmitSelection.value = null;
+            isSelectionDirty.value = false;
+          }
+          return;
+        }
+      }
+      if (pendingText.value !== capturedPendingText ||
+          pendingCanSubmitSelection.value !== capturedPendingGuard) return;
+      effectiveSelection = capturedPendingText;
+      canSubmitSelection = capturedPendingGuard || undefined;
+    } else {
+      const selection = window.getSelection();
+      const isSensitive = captureSelectionSensitivity(
+        selection,
+        getDeepActiveElement(),
+      );
+      if (isSensitive?.()) return;
+      effectiveSelection = selection?.toString().trim() || "";
+      if (isSensitive) canSubmitSelection = () => !isSensitive();
+    }
     const hasFreshSelection =
       effectiveSelection &&
       (isSelectionDirty.value ||
         effectiveSelection !== mobileStore.selectionData.text);
 
     if (hasFreshSelection) {
-      window.windowsManagerInstance?._showMobileSheet(effectiveSelection);
+      window.windowsManagerInstance?._showMobileSheet(
+        effectiveSelection,
+        canSubmitSelection ? { canSubmitSelection } : {},
+      );
       isSelectionDirty.value = false;
+      pendingText.value = "";
+      pendingCanSubmitSelection.value = null;
     } else {
       mobileStore.openSheet(
         mobileStore.activeView || MOBILE_CONSTANTS.VIEWS.DASHBOARD,

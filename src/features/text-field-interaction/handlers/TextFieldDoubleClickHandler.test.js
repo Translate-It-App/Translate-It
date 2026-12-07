@@ -295,6 +295,23 @@ describe('TextFieldDoubleClickHandler', () => {
       expect(postMessage).not.toHaveBeenCalled();
     });
 
+    it('keeps the original field in the published action after focus moves', async () => {
+      const field = document.createElement('textarea');
+      document.body.append(field);
+      try {
+        field.focus();
+        await handler.showTranslationUI('private value', { x: 1, y: 2 }, field);
+        const { options } = pageEventBus.emit.mock.calls[0][1];
+        expect(options.canSubmitSelection()).toBe(true);
+
+        field.blur();
+        field.setAttribute('autocomplete', 'cc-number');
+        expect(options.canSubmitSelection()).toBe(false);
+      } finally {
+        field.remove();
+      }
+    });
+
     it.each([
       ['enabled', true, false],
       ['disabled', false, false],

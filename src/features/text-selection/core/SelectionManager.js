@@ -1,6 +1,7 @@
 import { getScopedLogger } from "@/shared/logging/logger.js";
 import { LOG_COMPONENTS } from "@/shared/logging/logConstants.js";
 import { WindowsConfig } from "@/features/windows/managers/core/WindowsConfig.js";
+import { getTextSelectionWindowRelay } from "@/features/windows/managers/crossframe/TextSelectionWindowRelay.js";
 import { ExtensionContextManager } from "@/core/extensionContext.js";
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { utilsFactory } from '@/utils/UtilsFactory.js';
@@ -93,6 +94,7 @@ export class SelectionManager extends ResourceTracker {
    * Process text selection and show translation UI
    */
   async processSelection(selectedText, selection, options = {}) {
+    if (options.canSubmitSelection && !options.canSubmitSelection()) return false;
     if (!ExtensionContextManager.isValidSync()) {
       this.logger.debug('Extension context invalid, skipping selection processing');
       return;
@@ -181,6 +183,7 @@ export class SelectionManager extends ResourceTracker {
       this.logger.debug('URL excluded, skipping translation UI display');
       return;
     }
+    if (options.canSubmitSelection && !options.canSubmitSelection()) return false;
 
     const currentTime = Date.now();
 
@@ -639,18 +642,19 @@ export class SelectionManager extends ResourceTracker {
    */
   requestWindowCreationInMainFrame(selectedText, position, options = {}, toolbarPosition = null) {
     try {
+      const { canSubmitSelection, ...relayOptions } = options;
       const message = {
         type: WindowsConfig.CROSS_FRAME.TEXT_SELECTION_WINDOW_REQUEST,
         frameId: this.frameId,
         selectedText: selectedText,
         position: position,
         ...(toolbarPosition ? { toolbarPosition } : {}),
-        options: options, // Pass keyboard state
+        options: relayOptions, // Pass keyboard state, not source-frame references
         timestamp: Date.now()
       };
 
-      if (window.parent !== window) {
-        window.parent.postMessage(message, '*');
+      if (window.parent !== window &&
+          getTextSelectionWindowRelay().postSelectionRequest(message, canSubmitSelection)) {
         this.logger.debug('Text selection window request sent to parent frame');
       }
 

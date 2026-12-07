@@ -161,6 +161,7 @@ export class FieldShortcutManager {
       this.logger.debug('Cold activation source is missing or belongs to another field');
       return false;
     }
+    if (snapshot.sensitive) return false;
     const text = snapshot.text;
     if (!text) {
       this.logger.debug('No text found in active element');

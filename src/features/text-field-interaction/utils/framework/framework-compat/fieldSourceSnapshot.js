@@ -9,7 +9,9 @@ import {
   isValidContentEditableBookmark,
   validateContentEditableSelection,
   validateContentEditableFull,
+  isSensitiveContentEditableScope,
 } from './contentEditableScope.js';
+import { isSensitiveTextField } from '@/utils/dom/textFieldSelection.js';
 
 // Use scoped cached logger (consistent with selectionUtils.js)
 const logger = getScopedLogger(LOG_COMPONENTS.FRAMEWORK, 'fieldSourceSnapshot');
@@ -67,6 +69,18 @@ export const INVALID_FIELD_SCOPE = 'invalid';
 export function captureFieldTranslationSource(element) {
   if (!element) {
     return { text: '', selectionRange: null, sourceSnapshot: null };
+  }
+  const isContentEditable = element.isContentEditable
+    || element.contentEditable === 'true'
+    || element.contentEditable === 'plaintext-only'
+    || element.getAttribute?.('contenteditable') === 'plaintext-only';
+  if (isSensitiveTextField(element)) {
+    return {
+      text: '',
+      selectionRange: null,
+      sourceSnapshot: null,
+      sensitive: true,
+    };
   }
 
   try {
@@ -130,9 +144,12 @@ export function captureFieldTranslationSource(element) {
     // captures the selected text only (canonical newlines) with a serializable
     // root-relative DOM bookmark; otherwise the full canonical visible text
     // (block-structure serialization, NOT raw flattened textContent).
-    if (element.isContentEditable || element.contentEditable === 'true') {
+    if (isContentEditable || ['', 'true'].includes(element.getAttribute?.('contenteditable'))) {
       const contained = getContentEditableSelection(element);
       if (contained) {
+        if (contained.sensitive) {
+          return { text: '', selectionRange: null, sourceSnapshot: { scope: 'invalid', targetKind: 'contenteditable', bookmark: null, expectedSourceText: null }, sensitive: true };
+        }
         if (contained.invalid) {
           return {
             text: '',
@@ -173,6 +190,9 @@ export function captureFieldTranslationSource(element) {
           },
         };
       }
+      if (isSensitiveContentEditableScope(element, { scope: 'full', targetKind: 'contenteditable' })) {
+        return { text: '', selectionRange: null, sourceSnapshot: { scope: 'invalid', targetKind: 'contenteditable', bookmark: null, expectedSourceText: null }, sensitive: true };
+      }
       const fullText = serializeContentEditableText(element);
       logger.debug('captureFieldTranslationSource: contentEditable full canonical text', {
         textLength: fullText.length,
@@ -189,6 +209,18 @@ export function captureFieldTranslationSource(element) {
     return { text: fallbackText, selectionRange: null, sourceSnapshot: null };
   } catch (error) {
     logger.warn('captureFieldTranslationSource error, falling back to legacy read', error);
+    if (isContentEditable) {
+      return {
+        text: '',
+        selectionRange: null,
+        sourceSnapshot: {
+          scope: 'invalid',
+          targetKind: 'contenteditable',
+          bookmark: null,
+          expectedSourceText: null,
+        },
+      };
+    }
     try {
       const fallbackText = element.value ?? element.textContent ?? '';
       return { text: fallbackText, selectionRange: null, sourceSnapshot: null };
@@ -375,6 +407,12 @@ export function validateFieldSourceSnapshot(element, fieldSource) {
     logger.warn('validateFieldSourceSnapshot error, refusing partial replace', error);
     return false;
   }
+}
+
+export function isSensitiveFieldSource(element, fieldSource) {
+  if (isSensitiveTextField(element)) return true;
+  return fieldSource?.targetKind === 'contenteditable'
+    && isSensitiveContentEditableScope(element, fieldSource);
 }
 
 /**

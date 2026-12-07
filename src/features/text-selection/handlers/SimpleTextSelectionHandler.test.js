@@ -211,6 +211,25 @@ describe('editable selection across open shadow roots', () => {
     expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
   });
 
+  it('passes the field crossed by a page range to delayed actions even after selection moves', async () => {
+    fixture.innerHTML = 'before<span contenteditable="true">private</span>after';
+    const [before, field, after] = fixture.childNodes;
+    const range = document.createRange();
+    range.setStart(before, 0);
+    range.setEnd(after, after.length);
+    selection = {
+      anchorNode: before, focusNode: after, rangeCount: 1,
+      getRangeAt: () => range, toString: () => 'before private after',
+    };
+    await handler.processSelection();
+    const { canSubmitSelection } = handler.selectionManager.processSelection.mock.calls[0][2];
+    expect(canSubmitSelection()).toBe(true);
+
+    selection = null;
+    field.setAttribute('autocomplete', 'cc-number');
+    expect(canSubmitSelection()).toBe(false);
+  });
+
   it('does not stringify a sensitive press selection when mouseup is outside the field', () => {
     const { field, page } = createFixture(1);
     field.setAttribute('autocomplete', 'one-time-code');

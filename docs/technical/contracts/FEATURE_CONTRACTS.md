@@ -62,6 +62,7 @@ same logical identity
 Additional invariants:
 
 - **Sensitive editable fields are excluded before source extraction or submission.** The shared field-eligibility check rejects fields whose whitespace-separated `autocomplete` tokens contain (case-insensitively) `current-password`, `new-password`, `one-time-code`, `cc-name`, `cc-given-name`, `cc-additional-name`, `cc-family-name`, `cc-number`, `cc-exp`, `cc-exp-month`, `cc-exp-year`, `cc-csc`, or `cc-type`. Attribute changes are rechecked at asynchronous handoffs and before field translation is sent or applied.
+- **Sensitivity follows the captured source.** Every page selection range is checked before reading text; delayed icon and FAB actions recheck the original fields, including when the window is shown in another frame. Field translation checks nested marked editables within its captured selected or full-field scope, not the current selection. Blocked actions are discarded silently.
 - **This exclusion is metadata-only and limited.** It does not detect sensitive values in unmarked fields and cannot inspect closed Shadow DOM; sites must mark sensitive fields with an approved token for this protection to apply.
 - **No nonblank source may be replaced by blank translated output.** A blank translation result is a failure; the feature keeps the original.
 - **Completed independent units may remain applied after a later failure.** Features process units independently; a later failure does not roll back already-accepted earlier units (see [Partial Success Contract](#13-partial-success-contract)).

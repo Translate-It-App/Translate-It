@@ -165,6 +165,24 @@ describe('TranslationHandler', () => {
     expect(containsFunction(outbound)).toBe(false);
   });
 
+  it('revalidates source submission immediately before sending and strips the guard', async () => {
+    const canSubmitSelection = vi.fn(() => true);
+    sendUnifiedTranslation.mockResolvedValue({
+      success: true, translatedText: 'translated', streaming: false,
+    });
+
+    await handler.performTranslation('hello', { canSubmitSelection });
+
+    expect(canSubmitSelection).toHaveBeenCalledOnce();
+    expect(sendUnifiedTranslation.mock.calls[0][0].data.options)
+      .not.toHaveProperty('canSubmitSelection');
+
+    canSubmitSelection.mockReturnValue(false);
+    await expect(handler.performTranslation('blocked', { canSubmitSelection }))
+      .resolves.toEqual({ cancelled: true, sourceBlocked: true });
+    expect(sendUnifiedTranslation).toHaveBeenCalledOnce();
+  });
+
   it('should handle streaming translation result', async () => {
     const state = { clearInitialLoadingWindow: vi.fn() };
     handler.state = state;

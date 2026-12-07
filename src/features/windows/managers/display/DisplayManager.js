@@ -288,6 +288,15 @@ export class DisplayManager {
 
   async _commitShow(selectedText, position, options, toolbarPosition, selectionTranslationMode, preserveSelection, requestVersion) {
     if (requestVersion !== this._showRequestVersion) return;
+    if (options.canSubmitSelection) {
+      let canSubmit = false;
+      try {
+        canSubmit = await options.canSubmitSelection();
+      } catch {
+        canSubmit = false;
+      }
+      if (requestVersion !== this._showRequestVersion || !canSubmit) return;
+    }
     if (!position && (selectionTranslationMode !== SelectionTranslationMode.ON_CLICK ||
         !Number.isFinite(toolbarPosition?.x) || !Number.isFinite(toolbarPosition?.y))) return;
     const continuationToken = options.selectionContinuationToken;
@@ -325,6 +334,7 @@ export class DisplayManager {
           continuesVisibleIcon ? null : toolbarPosition || position,
           position,
           continuationToken,
+          options.canSubmitSelection,
         );
       } else {
         await this._showWindow(selectedText, position, options);
@@ -347,6 +357,13 @@ export class DisplayManager {
     }
 
     const isInitialLoadingWindow = this.state.isInitialLoadingWindow?.(windowId) === true;
+    const previousOriginalText = this.state.originalText;
+    const previousSelectionSubmission = this.state.activeSelectionSubmission;
+    this.state.setActiveSelectionSubmission?.(
+      windowId,
+      selectedText,
+      options.canSubmitSelection,
+    );
 
     this.logger.info("Updating existing window with new text", {
       windowId,
@@ -382,6 +399,22 @@ export class DisplayManager {
         options,
       );
 
+      if (translationResult?.sourceBlocked &&
+          (!this.facade._isCurrentTranslation ||
+           this.facade._isCurrentTranslation(translationResult._requestId))) {
+        this.state.setOriginalText(previousOriginalText);
+        this.state.setActiveSelectionSubmission?.(
+          previousSelectionSubmission?.windowId,
+          previousSelectionSubmission?.text,
+          previousSelectionSubmission?.canSubmitSelection,
+        );
+        WindowsManagerEvents.updateWindow(windowId, {
+          isLoading: false,
+          isStreaming: false,
+          ...(previousOriginalText ? { selectedText: previousOriginalText } : {}),
+        });
+        return;
+      }
       if (!translationResult || this.state.isTranslationCancelled || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) {
         this.logger.info("Existing window translation cancelled or null");
         return;
@@ -487,6 +520,13 @@ export class DisplayManager {
         options,
       );
 
+      if (translationResult?.sourceBlocked &&
+          (!this.facade._isCurrentTranslation ||
+            this.facade._isCurrentTranslation(translationResult._requestId))) {
+        WindowsManagerEvents.showMobileSheet({ isOpen: false });
+        this.state.setVisible(false);
+        return;
+      }
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) {
         this.logger.info("Mobile translation cancelled");
         return;
@@ -562,7 +602,7 @@ export class DisplayManager {
   /**
    * Show translate icon
    */
-  async _showIcon(selectedText, position, selectionPosition = position, selectionContinuationToken = null) {
+  async _showIcon(selectedText, position, selectionPosition = position, selectionContinuationToken = null, canSubmitSelection = null) {
     if (!ExtensionContextManager.isValidSync()) {
       this.logger.debug("Extension context invalid, cannot create icon");
       return;
@@ -609,6 +649,7 @@ export class DisplayManager {
       text: selectedText,
       position: selectionPosition,
       iconId,
+      ...(canSubmitSelection ? { canSubmitSelection } : {}),
     });
 
     this._clearOutsideClickActivationTimer();
@@ -649,6 +690,11 @@ export class DisplayManager {
     const windowId = `translation-window-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
     this.state.clearTranslationHistory();
+    this.state.setActiveSelectionSubmission?.(
+      windowId,
+      selectedText,
+      options.canSubmitSelection,
+    );
     const requestedSourceLanguage = options.sourceLanguage || "auto";
     const requestedTargetLanguage = options.targetLanguage || settingsManager.get("TARGET_LANGUAGE", "fa");
     this.state.setWindowLanguagePair?.({
@@ -696,6 +742,15 @@ export class DisplayManager {
         options,
       );
 
+      if (translationResult?.sourceBlocked && this.state.activeWindowId === windowId &&
+          (!this.facade._isCurrentTranslation ||
+            this.facade._isCurrentTranslation(translationResult._requestId))) {
+        this.state.clearInitialLoadingWindow?.(windowId);
+        this.state.setVisible(false);
+        this.state.setActiveWindowId(null);
+        WindowsManagerEvents.dismissWindow(windowId);
+        return;
+      }
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) {
         this.logger.info("Translation cancelled by user");
         return;

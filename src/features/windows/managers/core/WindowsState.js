@@ -47,6 +47,7 @@ export class WindowsState {
     this.windowLanguagePair = null;
     this.translationHistory = [];
     this.historyIndex = -1;
+    this.activeSelectionSubmission = null;
     this.translationGeneration = (this.translationGeneration || 0) + 1;
 
     // Click tracking
@@ -107,6 +108,12 @@ export class WindowsState {
     this.translationHistory = [];
     this.historyIndex = -1;
     this.provider = null;
+    this.activeSelectionSubmission = null;
+  }
+
+  setActiveSelectionSubmission(windowId, text, canSubmitSelection) {
+    this.activeSelectionSubmission =
+      typeof canSubmitSelection === 'function' ? { windowId, text, canSubmitSelection } : null;
   }
 
   commitTranslation(sourceText, result, metadata = {}) {
@@ -122,10 +129,14 @@ export class WindowsState {
       providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
       targetLanguage: result.targetLanguage || 'auto',
       mode: result.mode || metadata.mode || null,
+      canSubmitSelection: metadata.canSubmitSelection || null,
     };
     const current = this.translationHistory[this.historyIndex];
     if (current && ['sourceText', 'translatedText', 'provider', 'sourceLanguage', 'requestedSourceLanguage', 'requestedTargetLanguage', 'detectedSourceLanguage', 'providerDetectedSourceLanguage', 'targetLanguage', 'mode']
-      .every(key => current[key] === entry[key])) return current;
+      .every(key => current[key] === entry[key])) {
+      current.canSubmitSelection = entry.canSubmitSelection;
+      return current;
+    }
     this.translationHistory = this.translationHistory.slice(0, this.historyIndex + 1);
     this.translationHistory.push(entry);
     this.historyIndex = this.translationHistory.length - 1;

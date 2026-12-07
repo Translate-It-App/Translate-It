@@ -16,16 +16,44 @@ export function isSensitiveTextField(element) {
 }
 
 export function isSensitiveTextSelection(selection, ...additionalNodes) {
-  const sensitiveNode = (node) => isSensitiveTextField(findTextField(node));
+  return checkSelectionFields(selection, additionalNodes, isSensitiveTextField);
+}
+
+// Keep the original fields when a later UI action outlives the live selection.
+export function captureSelectionSensitivity(selection, ...additionalNodes) {
+  const fields = new Set();
+  const blocked = checkSelectionFields(selection, additionalNodes, (field) => {
+    if (field) fields.add(field);
+    return isSensitiveTextField(field);
+  });
+  if (blocked) return () => true;
+  return fields.size ? () => [...fields].some(isSensitiveTextField) : null;
+}
+
+function checkSelectionFields(selection, additionalNodes, checkField) {
+  const sensitiveNode = (node) => {
+    for (let field = findTextField(node); field;
+      field = findTextField(field.parentElement || field.getRootNode?.()?.host)) {
+      if (checkField(field)) return true;
+    }
+    return false;
+  };
   if ([selection?.anchorNode, selection?.focusNode, ...additionalNodes].some(sensitiveNode)) return true;
   if (!selection?.rangeCount || typeof selection.getRangeAt !== 'function') return false;
 
-  let outerRange;
-  try {
-    outerRange = selection.getRangeAt(0);
-  } catch {
-    return false;
+  for (let index = 0; index < selection.rangeCount; index++) {
+    let range;
+    try {
+      range = selection.getRangeAt(index);
+    } catch {
+      continue;
+    }
+    if (range && isSensitiveSelectionRange(selection, range, sensitiveNode, checkField)) return true;
   }
+  return false;
+}
+
+function isSensitiveSelectionRange(selection, outerRange, sensitiveNode, checkField) {
   if (sensitiveNode(outerRange.commonAncestorContainer)) return true;
 
   const intersects = (range, node) => {
@@ -43,22 +71,49 @@ export function isSensitiveTextSelection(selection, ...additionalNodes) {
       (node.parentNode?.childNodes[range.endOffset] === node ||
         node.parentNode?.childNodes[range.endOffset - 1] === node)
   );
+  const projectBoundary = (node, offset, root, end) => {
+    while (node?.getRootNode && node.getRootNode() !== root) {
+      const boundaryHost = node.getRootNode().host;
+      node = boundaryHost?.parentNode;
+      if (node) offset = Array.prototype.indexOf.call(node.childNodes, boundaryHost) + Number(end);
+    }
+    return node?.getRootNode && [node, offset];
+  };
+  const hostOutsideComposedRange = ({ host }, range) => {
+    // Walk out until the host and both endpoints share a coordinate space.
+    for (let candidate = host; candidate; candidate = candidate.getRootNode().host) {
+      const root = candidate.getRootNode();
+      const start = projectBoundary(range?.startContainer, range?.startOffset, root, false);
+      const end = projectBoundary(range?.endContainer, range?.endOffset, root, true);
+      if (!start || !end) continue;
+      try {
+        const projected = candidate.ownerDocument.createRange();
+        projected.setStart(...start);
+        projected.setEnd(...end);
+        if (projected.collapsed && (start[0] !== end[0] || start[1] !== end[1])) return false;
+        return !intersects(projected, candidate) &&
+          !(projected.collapsed && isBoundaryHost(projected, candidate));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
   const roots = new Set();
   const hasSensitiveInOpenRoots = (root) => {
-    if (root.nodeType === 1 && isSensitiveTextField(root) && findTextField(root) === root) return true;
+    if (root.nodeType === 1 && findTextField(root) === root && checkField(root)) return true;
+    if (root.shadowRoot?.mode === 'open' && hasSensitiveInOpenRoots(root.shadowRoot)) return true;
     const fields = root.querySelectorAll?.('input, textarea, [contenteditable]') || [];
     for (const field of fields) {
-      if (isSensitiveTextField(field) && findTextField(field) === field) return true;
-      if (field.shadowRoot?.mode === 'open' && hasSensitiveInOpenRoots(field.shadowRoot)) return true;
+      if (findTextField(field) === field && checkField(field)) return true;
     }
     const elements = root.querySelectorAll?.('*') || [];
     return [...elements].some((element) => {
       if (element.tagName === 'SLOT' && [...(element.assignedElements?.({ flatten: true }) || [])]
         .some((assigned) => hasSensitiveInOpenRoots(assigned))) return true;
-      return element.shadowRoot?.mode === 'open' && hasSensitiveTextInRoot(element.shadowRoot);
+      return element.shadowRoot?.mode === 'open' && hasSensitiveInOpenRoots(element.shadowRoot);
     });
   };
-  const hasSensitiveTextInRoot = (root) => hasSensitiveInOpenRoots(root);
   const visitRoot = (root, range) => {
     const doc = root.ownerDocument || root;
     const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
@@ -68,7 +123,7 @@ export function isSensitiveTextSelection(selection, ...additionalNodes) {
     let node = root.nodeType === 1 ? root : walker.nextNode();
     while (node) {
       const field = findTextField(node);
-      if (field === node && isSensitiveTextField(node) && intersects(range, node)) return true;
+      if (field === node && intersects(range, node) && checkField(node)) return true;
 
       const shadowRoot = node.shadowRoot;
       if (shadowRoot?.mode === 'open') {
@@ -76,12 +131,12 @@ export function isSensitiveTextSelection(selection, ...additionalNodes) {
         const boundaryHost = isBoundaryHost(range, node);
         if (hostInRange || boundaryHost) {
           roots.add(shadowRoot);
-          const scopedSelection = shadowRoot.getSelection?.();
-          if (scopedSelection && scopedSelection.type === 'Range' &&
-              isSensitiveTextSelection(scopedSelection)) return true;
           // A range from the containing root cannot be intersected against
           // descendants in this shadow root. Refine it with composed ranges.
           if (selection.type === 'Range' && typeof selection.getComposedRanges !== 'function') {
+            const scopedSelection = shadowRoot.getSelection?.();
+            if (scopedSelection && scopedSelection !== selection && scopedSelection.type === 'Range' &&
+                checkSelectionFields(scopedSelection, [], checkField)) return true;
             // shortcut: legacy engines cannot resolve exact shadow intervals; block only this implicated host.
             if (hasSensitiveInOpenRoots(shadowRoot)) return true;
           }
@@ -109,13 +164,11 @@ export function isSensitiveTextSelection(selection, ...additionalNodes) {
           if (!startRoot || !endRoot) continue;
           const localRoots = startRoot === endRoot ? [startRoot] : [...roots];
           for (const root of localRoots) {
-            if (!roots.has(root)) continue;
+            if (!roots.has(root) || hostOutsideComposedRange(root, range)) continue;
             const localRange = root?.ownerDocument?.createRange?.();
             if (!localRange) continue;
-            if (startRoot === root) localRange.setStart(range.startContainer, range.startOffset);
-            else localRange.setStart(root, 0);
-            if (endRoot === root) localRange.setEnd(range.endContainer, range.endOffset);
-            else localRange.setEnd(root, root.childNodes.length);
+            localRange.setStart(...(projectBoundary(range.startContainer, range.startOffset, root, false) || [root, 0]));
+            localRange.setEnd(...(projectBoundary(range.endContainer, range.endOffset, root, true) || [root, root.childNodes.length]));
             unresolvedRoots.delete(root);
             coveredRoots.add(root);
             if (sensitiveNode(localRange.commonAncestorContainer) ||
@@ -133,6 +186,9 @@ export function isSensitiveTextSelection(selection, ...additionalNodes) {
     }
     if (!composedRanges?.length || unresolvedRoots.size) {
       for (const root of unresolvedRoots) {
+        // A multi-range Selection can expose fewer composed ranges than legacy ranges.
+        if (composedRanges?.length >= selection.rangeCount &&
+            composedRanges.every((range) => hostOutsideComposedRange(root, range))) continue;
         if (hasSensitiveInOpenRoots(root)) return true;
       }
     }

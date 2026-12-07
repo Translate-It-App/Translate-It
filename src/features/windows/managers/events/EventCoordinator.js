@@ -14,6 +14,15 @@ import { getTextSelectionWindowRelay } from "../crossframe/TextSelectionWindowRe
 import { getSelectionWindowErrorPresentation } from "../display/SelectionWindowErrorPresenter.js";
 import ExtensionContextManager from "@/core/extensionContext.js";
 
+const isSelectionSubmissionAllowed = async (callback) => {
+  if (typeof callback !== "function") return true;
+  try {
+    return await callback();
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Handles internal Vue events and cross-frame messages
  */
@@ -30,6 +39,7 @@ export class EventCoordinator {
     this.clickManager = dependencies.clickManager;
     this.themeManager = dependencies.themeManager;
     this.positionCalculator = dependencies.positionCalculator; // If needed
+    this._pendingIconClickContext = null;
   }
 
   setup() {
@@ -44,8 +54,8 @@ export class EventCoordinator {
       // the top-frame sink here. Sink replacement is idempotent, so reactivation
       // never duplicates the relay's message listener. The stored reference lets
       // cleanup() release exactly this ownership.
-      this._textSelectionWindowSink = (data, sourceWindow) => {
-        this._handleTextSelectionWindowRequest(data, sourceWindow);
+      this._textSelectionWindowSink = (data, sourceWindow, canSubmitSelection) => {
+        this._handleTextSelectionWindowRequest(data, sourceWindow, canSubmitSelection);
       };
       getTextSelectionWindowRelay().setSink(this._textSelectionWindowSink);
     }
@@ -313,8 +323,9 @@ export class EventCoordinator {
       const translationResult = await this.facade._startTranslationProcess(
         textToTranslate,
         windowId,
-        this._windowLanguageOptions(),
+        { ...this._windowLanguageOptions(), ...this._capturedSelectionOptions(textToTranslate) },
       );
+      if (this._settleBlockedSource(windowId, translationResult)) return;
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) return;
 
       WindowsManagerEvents.updateWindow(windowId, {
@@ -397,8 +408,13 @@ export class EventCoordinator {
       const translationResult = await this.facade._startTranslationProcess(
         textToTranslate,
         windowId,
-        { provider: newProvider, ...this._windowLanguageOptions() },
+        {
+          provider: newProvider,
+          ...this._windowLanguageOptions(),
+          ...this._capturedSelectionOptions(textToTranslate),
+        },
       );
+      if (this._settleBlockedSource(windowId, translationResult)) return;
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) return;
 
       WindowsManagerEvents.updateWindow(windowId, {
@@ -460,6 +476,7 @@ export class EventCoordinator {
     if (this.state.activeWindowId && windowId !== this.state.activeWindowId) return;
     if (!windowId || typeof text !== 'string' || !text.trim()) return;
     if (text === this.state.originalText) return;
+    this.state.setActiveSelectionSubmission?.(windowId, text, null);
     this.state.setOriginalText(text);
     WindowsManagerEvents.updateWindow(windowId, {
       isLoading: true, isError: false, initialTranslatedText: '', selectedText: text,
@@ -517,6 +534,44 @@ export class EventCoordinator {
     } : {};
   }
 
+  _capturedSelectionOptions(text) {
+    const active = this.state.activeSelectionSubmission;
+    return active?.windowId === this.state.activeWindowId &&
+      active.text === text && active.canSubmitSelection
+      ? { canSubmitSelection: active.canSubmitSelection }
+      : {};
+  }
+
+  _settleBlockedSource(windowId, result) {
+    if (!result?.sourceBlocked) return false;
+    if ((this.facade._isCurrentTranslation &&
+          !this.facade._isCurrentTranslation(result._requestId)) ||
+        this.state.activeWindowId !== windowId) return true;
+
+    const entry = this.state.translationHistory?.[this.state.historyIndex];
+    if (entry?.sourceText === this.state.originalText) {
+      this.state.setOriginalText(entry.sourceText);
+      this.state.setProvider(entry.provider);
+      WindowsManagerEvents.updateWindow(windowId, {
+        isLoading: false,
+        isStreaming: false,
+        selectedText: entry.sourceText,
+        initialTranslatedText: entry.translatedText,
+        provider: entry.provider,
+        sourceLanguage: entry.sourceLanguage,
+        requestedSourceLanguage: entry.requestedSourceLanguage,
+        targetLanguage: entry.targetLanguage,
+        requestedTargetLanguage: entry.requestedTargetLanguage,
+      });
+    } else {
+      WindowsManagerEvents.updateWindow(windowId, {
+        isLoading: false,
+        isStreaming: false,
+      });
+    }
+    return true;
+  }
+
   async _handleLanguagePair(detail) {
     const windowId = detail?.id || this.state.activeWindowId;
     const { sourceLanguage, targetLanguage, text } = detail || {};
@@ -534,8 +589,12 @@ export class EventCoordinator {
     });
     try {
       const result = await this.facade._startTranslationProcess(
-        text, windowId, { ...this._windowLanguageOptions() },
+        text, windowId, {
+          ...this._windowLanguageOptions(),
+          ...this._capturedSelectionOptions(text),
+        },
       );
+      if (this._settleBlockedSource(windowId, result)) return;
       if (!result || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(result._requestId))) return;
       WindowsManagerEvents.updateWindow(windowId, {
         isLoading: false, isStreaming: false, isError: false,
@@ -661,9 +720,24 @@ export class EventCoordinator {
   /**
    * Handle icon click
    */
-  _handleIconClick() {
+  async _handleIconClick() {
+    const iconContext = this.state.iconClickContext;
+    if (this._pendingIconClickContext === iconContext && iconContext) return;
+    if (iconContext) this._pendingIconClickContext = iconContext;
+    const canSubmit = iconContext?.canSubmitSelection
+      ? await isSelectionSubmissionAllowed(iconContext.canSubmitSelection)
+      : true;
+    if (this._pendingIconClickContext !== iconContext ||
+        this.state.iconClickContext !== iconContext) return;
+    this._pendingIconClickContext = null;
+    if (!canSubmit) {
+      this.facade.dismissalManager._cleanupIcon(false);
+      this.state.setIconMode(false);
+      if (iconContext.iconId) WindowsManagerEvents.dismissIcon(iconContext.iconId);
+      return;
+    }
     const context = this.clickManager.handleIconClick(
-      this.state.iconClickContext,
+      iconContext,
     );
     if (!context) return;
 
@@ -682,6 +756,7 @@ export class EventCoordinator {
     this.facade.dismissalManager._cleanupIcon(false);
     this.facade.displayManager._showWindow(context.text, context.position, {
       notifyContextInvalidation: true,
+      ...(context.canSubmitSelection ? { canSubmitSelection: context.canSubmitSelection } : {}),
     });
     this.clickManager.completeIconTransition();
 
@@ -698,6 +773,8 @@ export class EventCoordinator {
   async _handleIconClickFromVue(detail) {
     if (!detail || !detail.id) return;
     if (this.state.isProcessing) return;
+    const iconContext = this.state.iconClickContext;
+    if (!iconContext || iconContext.iconId !== detail.id) return;
 
     const now = Date.now();
     if (
@@ -708,8 +785,19 @@ export class EventCoordinator {
       return;
     }
 
-    const { id, text, position } = detail;
+    const { iconId: id, text } = iconContext;
+    const { position } = detail;
+    const sourceGuard = iconContext.canSubmitSelection;
     this.facade._lastProcessedClick = { id, timestamp: now };
+    if (sourceGuard && !(await isSelectionSubmissionAllowed(sourceGuard))) {
+      if (this.state.iconClickContext !== iconContext) return;
+      this.facade._lastProcessedClick = { id, timestamp: now };
+      this.facade.dismissalManager._cleanupIcon(false);
+      this.state.setIconMode(false);
+      WindowsManagerEvents.dismissIcon(id);
+      return;
+    }
+    if (sourceGuard && this.state.iconClickContext !== iconContext) return;
     this.state.setProcessing(true);
 
     if (globalState && typeof globalState === "object") {
@@ -721,6 +809,7 @@ export class EventCoordinator {
     this.clickManager.completeIconTransition();
     const showPromise = this.facade.displayManager._showWindow(text, position, {
       notifyContextInvalidation: true,
+      ...(sourceGuard ? { canSubmitSelection: sourceGuard } : {}),
     });
 
     setTimeout(() => {
@@ -848,7 +937,7 @@ export class EventCoordinator {
    * not a direct child, the raw position is passed through unchanged (legacy
    * behavior preserved).
    */
-  async _handleTextSelectionWindowRequest(data, sourceWindow) {
+  async _handleTextSelectionWindowRequest(data, sourceWindow, canSubmitSelection) {
     if (!this.crossFrameManager.isTopFrame) return;
 
     try {
@@ -858,8 +947,13 @@ export class EventCoordinator {
       const adjustedToolbarPosition = data.toolbarPosition
         ? adjustForDirectChild(sourceWindow, data.toolbarPosition) ?? data.toolbarPosition
         : null;
+      const selectionOptions = { ...data.options };
+      delete selectionOptions.canSubmitSelection;
 
-      await this.facade.show(data.selectedText, adjustedPosition, data.options, adjustedToolbarPosition);
+      await this.facade.show(data.selectedText, adjustedPosition, {
+        ...selectionOptions,
+        ...(canSubmitSelection ? { canSubmitSelection } : {}),
+      }, adjustedToolbarPosition);
     } catch (error) {
       this.logger.warn(
         "Failed to handle text selection window request from iframe:",

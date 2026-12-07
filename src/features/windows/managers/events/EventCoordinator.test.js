@@ -260,6 +260,19 @@ describe("EventCoordinator cross-frame coordinate adjustment", () => {
       { x: 175, y: 335, _isViewportRelative: true, _isAbsolute: false });
   });
 
+  it("threads the relay-owned source guard, not an options-supplied guard", async () => {
+    const canSubmitSelection = vi.fn();
+    const untrustedGuard = vi.fn();
+    await coordinator._handleTextSelectionWindowRequest({
+      position: { x: 1, y: 2 },
+      selectedText: "hello",
+      options: { canSubmitSelection: untrustedGuard },
+    }, sourceWindow, canSubmitSelection);
+
+    expect(facade.show.mock.calls[0][2]).toEqual({ canSubmitSelection });
+    expect(untrustedGuard).not.toHaveBeenCalled();
+  });
+
   it("ignores the request when not running in the top frame", async () => {
     coordinator.crossFrameManager.isTopFrame = false;
 
@@ -342,15 +355,23 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
       setPendingTranslationWindow(pending) { this.shouldPreventDismissal = pending; },
       setProcessing: vi.fn(),
       setIconMode: vi.fn(),
+      iconClickContext: null,
+      translationHistory: [],
+      historyIndex: -1,
     };
     facade = {
       dismiss: vi.fn().mockResolvedValue(undefined),
+      _startTranslationProcess: vi.fn().mockResolvedValue({
+        translatedText: "translation",
+        requestedSourceLanguage: "auto",
+        targetLanguage: "fa",
+      }),
       displayManager: {
         shouldUseMobileUI: vi.fn(() => false),
         invalidatePendingShows: vi.fn(),
         _showWindow: vi.fn().mockResolvedValue(undefined),
       },
-      dismissalManager: { _removeDismissListener: vi.fn() },
+      dismissalManager: { _removeDismissListener: vi.fn(), _cleanupIcon: vi.fn() },
     };
     coordinator = new EventCoordinator(facade, {
       state,
@@ -391,14 +412,14 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
     expect(window.__TRANSLATION_WINDOW_JUST_RESIZED).toBe(true);
   });
 
-  it("opts legacy icon clicks into invalid-context notification", () => {
+  it("opts legacy icon clicks into invalid-context notification", async () => {
     facade.dismissalManager._cleanupIcon = vi.fn();
     coordinator.clickManager.handleIconClick = vi.fn(() => ({
       text: "selected text",
       position: { x: 1, y: 2 },
     }));
 
-    coordinator._handleIconClick();
+    await coordinator._handleIconClick();
 
     expect(facade.displayManager._showWindow).toHaveBeenCalledWith(
       "selected text",
@@ -408,6 +429,7 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
   });
 
   it("opts Vue host icon clicks into invalid-context notification", async () => {
+    state.iconClickContext = { iconId: "icon-1", text: "selected text" };
     await coordinator._handleIconClickFromVue({
       id: "icon-1", text: "selected text", position: { x: 1, y: 2 },
     });
@@ -417,6 +439,95 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
       { x: 1, y: 2 },
       { notifyContextInvalidation: true },
     );
+  });
+
+  it("passes the non-Vue source guard through a matching Vue icon click", async () => {
+    const canSubmitSelection = vi.fn(() => true);
+    state.iconClickContext = {
+      iconId: "icon-1", text: "selected text", canSubmitSelection,
+    };
+
+    await coordinator._handleIconClickFromVue({
+      id: "icon-1", text: "selected text", position: { x: 1, y: 2 },
+    });
+
+    expect(facade.displayManager._showWindow).toHaveBeenCalledWith(
+      "selected text",
+      { x: 1, y: 2 },
+      { notifyContextInvalidation: true, canSubmitSelection },
+    );
+  });
+
+  it("dismisses a blocked Vue icon before creating a loading window", async () => {
+    const canSubmitSelection = vi.fn(() => false);
+    state.iconClickContext = {
+      iconId: "icon-1", text: "selected text", canSubmitSelection,
+    };
+
+    await coordinator._handleIconClickFromVue({
+      id: "icon-1", text: "selected text", position: { x: 1, y: 2 },
+    });
+
+    expect(facade.displayManager._showWindow).not.toHaveBeenCalled();
+    expect(mockShowWindow).not.toHaveBeenCalled();
+  });
+
+  it("rejects a mismatched Vue icon instead of using its unowned text", async () => {
+    state.iconClickContext = {
+      iconId: "current-icon", text: "owned source",
+      canSubmitSelection: vi.fn(),
+    };
+    await coordinator._handleIconClickFromVue({
+      id: "stale-icon", text: "unowned source", position: { x: 4, y: 5 },
+    });
+
+    expect(facade.displayManager._showWindow).not.toHaveBeenCalled();
+  });
+
+  it("reuses a captured guard only while the current history source is unchanged", () => {
+    const canSubmitSelection = vi.fn();
+    state.activeSelectionSubmission = {
+      windowId: "window-1",
+      text: "captured selection",
+      canSubmitSelection,
+    };
+
+    expect(coordinator._capturedSelectionOptions("captured selection"))
+      .toEqual({ canSubmitSelection });
+    expect(coordinator._capturedSelectionOptions("edited source")).toEqual({});
+  });
+
+  it("revalidates a failed initial selection when Retry has no committed history entry", async () => {
+    const canSubmitSelection = vi.fn(() => true);
+    state.originalText = "failed captured selection";
+    state.activeSelectionSubmission = {
+      windowId: "window-1",
+      text: "failed captured selection",
+      canSubmitSelection,
+    };
+    state.translationHistory = [];
+    state.historyIndex = -1;
+
+    await coordinator._handleRetryRequest({ id: "window-1" });
+
+    expect(facade._startTranslationProcess.mock.calls[0][2])
+      .toMatchObject({ canSubmitSelection });
+  });
+
+  it("does not let a stale blocked native icon callback dismiss a replacement icon", async () => {
+    let resolveGuard;
+    const oldContext = {
+      iconId: "old-icon",
+      canSubmitSelection: () => new Promise((resolve) => { resolveGuard = resolve; }),
+    };
+    state.iconClickContext = oldContext;
+    const pending = coordinator._handleIconClick();
+    state.iconClickContext = { iconId: "new-icon" };
+    resolveGuard(false);
+    await pending;
+
+    expect(facade.dismissalManager._cleanupIcon).not.toHaveBeenCalled();
+    expect(state.setIconMode).not.toHaveBeenCalledWith(false);
   });
 
   it("allows cross-frame dismissal of a pinned initial spinner but not a completed pinned window", async () => {
@@ -496,7 +607,7 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
       expect(queuedIconShown).toBe(true);
 
       facade._internalDisplayDismissRequestVersion = null;
-      state.isVisible = true;
+    state.isVisible = true;
       state.shouldPreventDismissal = true;
       await pageEventBus.emit(SELECTION_EVENTS.GLOBAL_SELECTION_CLEAR);
       expect(facade.displayManager.invalidatePendingShows).toHaveBeenCalledTimes(2);
@@ -548,9 +659,10 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
       state.isVisible = false;
       state.isInitialLoadingWindow.mockReturnValue(false);
     });
-    state.isVisible = true;
+      state.isVisible = true;
     state.isPinned = true;
     state.isInitialLoadingWindow.mockReturnValue(true);
+    state.iconClickContext = { iconId: "icon-1", text: "selected text" };
 
     try {
       const iconTransition = coordinator._handleIconClickFromVue({
@@ -588,6 +700,7 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
 
   it("bounds Vue icon transition protection and allows the next independent cross-frame click", async () => {
     vi.useFakeTimers();
+    state.iconClickContext = { iconId: "icon-1", text: "selected text" };
     try {
       await coordinator._handleIconClickFromVue({
         id: "icon-1", text: "selected text", position: { x: 1, y: 2 },
@@ -893,6 +1006,7 @@ describe("EventCoordinator PageEventBus listener ownership", () => {
       isVisible: false,
       isIconMode: false,
       isPinned: false,
+      iconClickContext: null,
       setProcessing: vi.fn((value) => {
         state.isProcessing = value;
       }),
@@ -914,6 +1028,7 @@ describe("EventCoordinator PageEventBus listener ownership", () => {
       },
       dismissalManager: {
         _removeDismissListener: vi.fn(),
+        _cleanupIcon: vi.fn(),
       },
     };
     const coordinator = new EventCoordinator(facade, {
@@ -930,7 +1045,7 @@ describe("EventCoordinator PageEventBus listener ownership", () => {
     });
 
     coordinators.push(coordinator);
-    return { coordinator, facade };
+    return { coordinator, facade, state };
   };
 
   it("unregisters all handlers registered by setup", () => {
@@ -969,6 +1084,7 @@ describe("EventCoordinator PageEventBus listener ownership", () => {
 
     const live = createCoordinator();
     live.coordinator.setup();
+    live.state.iconClickContext = { iconId: "icon-1", text: "hello" };
 
     mockPageEventBus.emit(WINDOWS_MANAGER_EVENTS.ICON_CLICKED, {
       id: "icon-1",

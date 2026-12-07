@@ -447,7 +447,7 @@ export class ClickManager extends ResourceTracker {
   handleIconClick(iconClickContext) {
     if (!iconClickContext) return;
 
-    const { text, position } = iconClickContext;
+    const { text, position, canSubmitSelection } = iconClickContext;
 
     // Immediately remove outside click listener to prevent interference
     this.removeOutsideClickListener();
@@ -457,7 +457,7 @@ export class ClickManager extends ResourceTracker {
 
     this.logger.debug('Icon click handled, transitioning to window', { text: text?.substring(0, 30) });
 
-    return { text, position };
+    return { text, position, canSubmitSelection };
   }
 
   /**

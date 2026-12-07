@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { isFieldTranslationRequestError } from './translationErrorOwnership.js';
 import { TRANSLATION_TIMEOUT } from './constants.js';
+import { captureFieldTranslationSource } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 
 const mocks = vi.hoisted(() => ({
   safeSendMessage: vi.fn(),
@@ -312,6 +313,112 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     expect(mocks.releaseFieldTranslationRequest).toHaveBeenCalled();
     expect(mocks.clearTimer).toHaveBeenCalled();
     expect(mocks.applyTranslationToTextField).not.toHaveBeenCalled();
+  });
+
+  it('cancels an owned CE request if its captured nested scope becomes sensitive during setup', async () => {
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    Object.defineProperty(editor, 'isContentEditable', { configurable: true, value: true });
+    const nested = document.createElement('span');
+    nested.setAttribute('contenteditable', 'true');
+    nested.append(document.createTextNode('private nested source'));
+    editor.append(nested);
+    document.body.append(editor);
+    const source = nested.firstChild;
+    const range = document.createRange();
+    range.setStart(source, 0);
+    range.setEnd(source, source.length);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const snapshot = captureFieldTranslationSource(editor);
+    expect(snapshot.sourceSnapshot.scope).toBe('selection');
+
+    let resolveProvider;
+    mocks.getEffectiveProviderAsync.mockReturnValueOnce(new Promise((resolve) => {
+      resolveProvider = resolve;
+    }));
+    const request = translateFieldViaSmartHandler({
+      text: snapshot.text,
+      target: editor,
+      selectionRange: snapshot.selectionRange,
+      sourceSnapshot: snapshot.sourceSnapshot,
+      toastId: 'toast-1',
+    });
+    await Promise.resolve();
+    nested.setAttribute('autocomplete', 'current-password');
+    resolveProvider('provider');
+
+    await expect(request).resolves.toMatchObject({
+      success: false, cancelled: true, reason: 'sensitive-field',
+    });
+    expect(mocks.safeSendMessage).not.toHaveBeenCalled();
+    expect(mocks.applyTranslationToTextField).not.toHaveBeenCalled();
+    expect(mocks.clearPendingTranslationData).toHaveBeenCalledWith('toast-1', expect.any(Object));
+    expect(mocks.clearPendingNotificationData).toHaveBeenCalledWith('sensitive-field', expect.any(Object));
+    expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(expect.any(String), 'sensitive-field');
+    expect([...mocks.trackerRequests.values()][0].status).toBe('cancelled');
+    editor.remove();
+    selection.removeAllRanges();
+  });
+
+  it('cancels if a captured nested CE scope becomes sensitive while replacement mode is resolving', async () => {
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    Object.defineProperty(editor, 'isContentEditable', { configurable: true, value: true });
+    const nested = document.createElement('span');
+    nested.setAttribute('contenteditable', 'true');
+    nested.append(document.createTextNode('private nested source'));
+    const outside = document.createTextNode(' ordinary text');
+    editor.append(nested, outside);
+    document.body.append(editor);
+    const selection = window.getSelection();
+    const sourceRange = document.createRange();
+    sourceRange.selectNodeContents(nested);
+    selection.removeAllRanges();
+    selection.addRange(sourceRange);
+    const snapshot = captureFieldTranslationSource(editor);
+    expect(snapshot.sourceSnapshot.scope).toBe('selection');
+
+    let markModeStarted;
+    let resolveMode;
+    const modeStarted = new Promise((resolve) => { markModeStarted = resolve; });
+    mocks.determineReplaceMode.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveMode = resolve;
+      markModeStarted();
+    }));
+    const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const clipboardWrite = vi.fn();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardWrite },
+    });
+    const request = translateFieldViaSmartHandler({
+      text: snapshot.text,
+      target: editor,
+      selectionRange: snapshot.selectionRange,
+      sourceSnapshot: snapshot.sourceSnapshot,
+      toastId: 'application-toast',
+    });
+    await modeStarted;
+    nested.setAttribute('autocomplete', 'current-password');
+    const outsideRange = document.createRange();
+    outsideRange.setStart(outside, 0);
+    outsideRange.setEnd(outside, outside.length);
+    selection.removeAllRanges();
+    selection.addRange(outsideRange);
+    resolveMode(true);
+
+    await expect(request).resolves.toMatchObject({
+      success: false, cancelled: true, reason: 'sensitive-field',
+    });
+    expect(mocks.applyTranslation).not.toHaveBeenCalled();
+    expect(clipboardWrite).not.toHaveBeenCalled();
+    expect(mocks.tracker.cancelRequest).toHaveBeenCalledWith(expect.any(String), 'sensitive-field');
+    editor.remove();
+    selection.removeAllRanges();
+    if (previousClipboard) Object.defineProperty(navigator, 'clipboard', previousClipboard);
+    else delete navigator.clipboard;
   });
 
   it('does not apply a provider result if the field becomes sensitive while awaiting it', async () => {

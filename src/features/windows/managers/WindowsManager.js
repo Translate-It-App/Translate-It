@@ -197,6 +197,11 @@ export class WindowsManager extends ResourceTracker {
       }
       translationOptions.isCurrent = isCurrent;
       const result = await this.translationHandler.performTranslation(selectedText, translationOptions);
+      if (result?.sourceBlocked) {
+        return isCurrent() && !this.state.isTranslationCancelled
+          ? { ...result, _requestId: requestId }
+          : null;
+      }
       if (!isCurrent() || this.state.isTranslationCancelled || result?.cancelled) return null;
       if (result?.success === false || typeof result?.translatedText !== 'string' || !result.translatedText.trim()) {
         const error = new Error(ErrorTypes.API_RESPONSE_INVALID);
@@ -237,6 +242,11 @@ export class WindowsManager extends ResourceTracker {
     if (nextIndex < 0 || nextIndex >= this.state.translationHistory.length) return;
     const entry = this.state.navigateHistory(direction);
     if (!entry) return;
+    this.state.setActiveSelectionSubmission?.(
+      id,
+      entry.sourceText,
+      entry.canSubmitSelection,
+    );
     ++this.state.translationGeneration;
     this.translationHandler.cancelAllTranslations?.();
     this.state.setWindowLanguagePair({

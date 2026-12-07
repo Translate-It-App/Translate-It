@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { findTextField, isSensitiveTextField, isTextFieldIconEligible, isSensitiveTextSelection } from './textFieldSelection.js';
+import { captureSelectionSensitivity, findTextField, isSensitiveTextField, isTextFieldIconEligible, isSensitiveTextSelection } from './textFieldSelection.js';
 
 describe('autocomplete sensitivity', () => {
   it('blocks each approved token case-insensitively, including mixed token attributes', () => {
@@ -90,6 +90,54 @@ describe('autocomplete sensitivity', () => {
     field.remove();
     before.remove();
     after.remove();
+  });
+
+  it('checks later ranges, retaining a field between endpoints when the selection moves', () => {
+    const source = document.createElement('div');
+    source.innerHTML = 'before<span contenteditable="true">private</span>after';
+    const [before, field, after] = source.childNodes;
+    const first = document.createRange();
+    first.selectNodeContents(before);
+    const second = document.createRange();
+    second.setStart(before, 0);
+    second.setEnd(after, after.length);
+    const ranges = [first, second];
+    const selection = {
+      anchorNode: before, focusNode: before, rangeCount: 2,
+      getRangeAt: (index) => ranges[index],
+    };
+
+    const isSourceSensitive = captureSelectionSensitivity(selection);
+    expect(isSourceSensitive()).toBe(false);
+    field.setAttribute('autocomplete', 'one-time-code');
+    expect(isSensitiveTextSelection(selection)).toBe(true);
+    ranges.pop();
+    selection.rangeCount = 1;
+    expect(isSensitiveTextSelection(selection)).toBe(false);
+    expect(isSourceSensitive()).toBe(true);
+  });
+
+  it.each(['same root', 'across roots'])('does not block an adjacent shadow host when composed endpoints are %s', (scope) => {
+    const container = document.createElement('main');
+    container.innerHTML = '<section></section><span>plain text</span><div></div>';
+    const [adjacent, ordinary, included] = container.children;
+    adjacent.attachShadow({ mode: 'open' }).innerHTML =
+      '<div contenteditable="true" autocomplete="cc-number">private</div>';
+    const innerText = included.attachShadow({ mode: 'open' }).appendChild(document.createTextNode('also plain'));
+    const text = ordinary.firstChild;
+    const across = scope === 'across roots';
+    const range = document.createRange();
+    range.setStart(container, 1);
+    range.setEnd(container, across ? 3 : 2);
+    expect(range.intersectsNode(adjacent)).toBe(false);
+    const getComposedRanges = vi.fn(() => [{
+      startContainer: text, startOffset: 0,
+      endContainer: across ? innerText : text, endOffset: across ? innerText.length : text.length,
+    }]);
+    const selection = { type: 'Range', rangeCount: 1, getRangeAt: () => range, getComposedRanges };
+
+    expect(isSensitiveTextSelection(selection)).toBe(false);
+    expect(getComposedRanges).toHaveBeenCalled();
   });
 
   it('blocks a legacy retargeted range at an open nested-shadow host', () => {

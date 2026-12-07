@@ -154,7 +154,7 @@ describe('Vue infrastructure frame contract', () => {
     }
   });
 
-  it('rejects a sensitive field inside a page range before selection stringification', async () => {
+  it.each(['single', 'multiple'])('rejects a sensitive field in %s page ranges before stringification', async (mode) => {
     const core = ContentScriptCore();
     const messageHandler = { registerHandler: vi.fn() };
     core.messageHandler = messageHandler;
@@ -171,15 +171,21 @@ describe('Vue infrastructure frame contract', () => {
     const range = document.createRange();
     range.setStart(before, 0);
     range.setEnd(after, after.length);
-    const selection = window.getSelection();
-    const stringify = vi.spyOn(selection, 'toString');
+    const ordinary = document.createRange();
+    ordinary.selectNodeContents(before);
+    const ranges = mode === 'multiple' ? [ordinary, range] : [range];
+    const stringify = vi.fn(() => 'private');
+    const getSelection = vi.spyOn(window, 'getSelection').mockReturnValue({
+      anchorNode: before, focusNode: after,
+      rangeCount: ranges.length,
+      getRangeAt: (index) => ranges[index],
+      toString: stringify,
+    });
     try {
-      selection.removeAllRanges();
-      selection.addRange(range);
       expect(await getSelectedText()).toEqual({ selectedText: '' });
       expect(stringify).not.toHaveBeenCalled();
     } finally {
-      selection.removeAllRanges();
+      getSelection.mockRestore();
       before.remove();
       field.remove();
       after.remove();

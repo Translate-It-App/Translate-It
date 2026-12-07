@@ -29,7 +29,12 @@ import {
   buildMultilineFragment,
 } from './contentEditableScope.js';
 
-import { captureFieldTranslationSource, getFieldSourceScope } from './fieldSourceSnapshot.js';
+import {
+  captureFieldTranslationSource,
+  getFieldSourceScope,
+  isSensitiveFieldSource,
+  validateFieldSourceSnapshot,
+} from './fieldSourceSnapshot.js';
 
 // jsdom does not reflect contenteditable IDL attributes; stub the flag the way
 // real browsers expose it on every CE fixture.
@@ -169,6 +174,41 @@ describe('CE capture', () => {
     });
 
     document.body.removeChild(el);
+  });
+
+  it('blocks marked nested editable text before selected or full extraction', () => {
+    const selectedEditor = makeCE('<p>safe <span contenteditable autocomplete="current-password">secret</span></p>');
+    const secret = selectedEditor.querySelector('span').firstChild;
+    setLiveSelection(secret, 0, secret, secret.length);
+    const selected = captureFieldTranslationSource(selectedEditor);
+    expect(selected).toMatchObject({ text: '', sensitive: true });
+
+    const fullEditor = makeCE('<p>safe</p><span contenteditable autocomplete="current-password">secret</span>');
+    window.getSelection().removeAllRanges();
+    const full = captureFieldTranslationSource(fullEditor);
+    expect(full).toMatchObject({ text: '', sensitive: true });
+    document.body.innerHTML = '';
+  });
+
+  it('revalidates only the captured CE source scope when sensitivity changes', () => {
+    const editor = makeCE('<p>before <span contenteditable="true">source</span> after</p>');
+    const source = editor.querySelector('span');
+    const text = source.firstChild;
+    setLiveSelection(text, 0, text, text.length);
+    const snapshot = captureFieldTranslationSource(editor);
+    expect(snapshot.sourceSnapshot.scope).toBe('selection');
+
+    source.setAttribute('autocomplete', 'current-password');
+    const fieldSource = getFieldSourceScope(snapshot.selectionRange, snapshot.sourceSnapshot);
+    // Moving the live selection outside the captured range must not change the
+    // source being checked.
+    const outside = editor.querySelector('p').firstChild;
+    setLiveSelection(outside, 0, outside, 2);
+    expect(isSensitiveFieldSource(editor, fieldSource)).toBe(true);
+    expect(validateFieldSourceSnapshot(editor, fieldSource)).toBe(false);
+    expect(resolveScopedContentEditable(editor, { fieldSource })).toEqual({ refused: true, restored: false });
+    expect(window.getSelection().anchorNode).toBe(outside);
+    document.body.innerHTML = '';
   });
 
   it('captures multiline selections spanning blocks with newlines', () => {

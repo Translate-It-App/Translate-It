@@ -3,7 +3,8 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
-import { findTextField, getDeepActiveElement, getEventOrigin, isExtensionShadowUiEvent, isSensitiveTextField, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
+import { captureSelectionSensitivity, findTextField, getDeepActiveElement, getEventOrigin, isExtensionShadowUiEvent, isSensitiveTextField, isSensitiveTextSelection, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
+import { getTextSelectionWindowRelay } from '@/features/windows/managers/crossframe/TextSelectionWindowRelay.js';
 import { IFRAME_CONFIG, POSITION_CONFIG, ConfigUtils } from '../config/TextFieldConfig.js';
 import IframePositionCalculator from '../utils/IframePositionCalculator.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
@@ -375,20 +376,21 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
         !isTextFieldIconEligible(textField)) return false;
 
     const activeElement = getDeepActiveElement();
+    const selection = window.getSelection();
+    if (isSensitiveTextSelection(selection, textField)) return false;
     if (textField.tagName === 'INPUT' || textField.tagName === 'TEXTAREA') {
       if (activeElement !== textField) return false;
       const { start, end, text } = owner.selection || {};
       if (start !== null && start !== undefined &&
           (textField.selectionStart !== start || textField.selectionEnd !== end ||
            textField.value.slice(start, end) !== text)) return false;
-      if (!this.isSelectionOwnedByField(window.getSelection(), textField)) return false;
+      if (!this.isSelectionOwnedByField(selection, textField)) return false;
     } else {
       const focusedField = findTextField(activeElement);
       // A nested editable can share an editing host, but not across a non-editable boundary.
       let field = textField;
       while (field && field !== focusedField) field = findTextField(field.parentElement);
       if (!field) return false;
-      const selection = window.getSelection();
       const snapshot = owner.selection;
       if (snapshot && selection && (selection.anchorNode !== snapshot.anchorNode ||
           selection.anchorOffset !== snapshot.anchorOffset || selection.focusNode !== snapshot.focusNode ||
@@ -399,6 +401,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
   }
 
   captureFieldSelection(textField) {
+    if (isSensitiveTextField(textField)) return null;
     if (textField.tagName === 'INPUT' || textField.tagName === 'TEXTAREA') {
       const { selectionStart: start, selectionEnd: end, value } = textField;
       return start !== null && end !== null && start !== end
@@ -406,6 +409,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
         : null;
     }
     const selection = window.getSelection();
+    if (isSensitiveTextSelection(selection, textField)) return null;
     return selection?.anchorNode && selection.toString().trim()
       ? {
           anchorNode: selection.anchorNode,
@@ -534,6 +538,10 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
 
     // Get current selection for reference
     const selection = window.getSelection();
+    if (isSensitiveTextSelection(selection, textField)) {
+      this._clearFieldTypingState();
+      return;
+    }
     const selectedText = selection ? selection.toString().trim() : '';
 
     this.typingDetection = {
@@ -638,13 +646,16 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     try {
       if (!this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) return;
       owner.selection ??= this.captureFieldSelection(actualTextField);
+      const isSourceSensitive = captureSelectionSensitivity(window.getSelection(), actualTextField);
+      if (isSourceSensitive?.()) return;
 
       this.lastClickedElement = target;
 
       // Get selected text
       const selectedText = await this.getSelectedTextFromField(actualTextField);
 
-      if (!this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) return;
+      if (isSourceSensitive?.() ||
+          !this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) return;
       if (!selectedText || !selectedText.trim()) {
         logger.debug('No text selected in text field');
         return;
@@ -672,7 +683,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
 
       // Show translation UI
       if (!this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) return;
-      await this.showTranslationUI(selectedText, position, actualTextField);
+      await this.showTranslationUI(selectedText, position, actualTextField, isSourceSensitive);
     } catch (error) {
       logger.error('Error processing text field double-click:', error);
     }
@@ -683,6 +694,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
    */
   async getSelectedTextFromField(element) {
     try {
+      if (isSensitiveTextField(element)) return null;
       // For regular input/textarea elements
       if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') {
         const start = element.selectionStart;
@@ -695,9 +707,9 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
 
       // For contenteditable and professional editors
       const selection = window.getSelection();
-      if (selection && selection.toString().trim()) {
-        return selection.toString().trim();
-      }
+      if (isSensitiveTextSelection(selection, element)) return null;
+      const selectedText = selection?.toString().trim();
+      if (selectedText) return selectedText;
 
       // Fallback: use site-specific detection
       return await this.detectTextUsingSiteHandler(element);
@@ -842,8 +854,10 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
   /**
    * Show translation UI using the same pattern as TextSelection system
    */
-  async showTranslationUI(selectedText, position, actualTextField = null) {
-    if (isSensitiveTextField(actualTextField)) return;
+  async showTranslationUI(selectedText, position, actualTextField = null,
+    isSourceSensitive = captureSelectionSensitivity(null, actualTextField)) {
+    if (isSourceSensitive?.()) return;
+    const canSubmitSelection = isSourceSensitive ? () => !isSourceSensitive() : undefined;
     // 1. Emit global selection event (Coordinator Pattern)
     // This allows FAB or other modules to react to text field selections
     const selectionTranslationMode = settingsManager.get('selectionTranslationMode', SelectionTranslationMode.ON_CLICK);
@@ -854,7 +868,8 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       options: {
         ctrlPressed: true, // Always treat as pressed for double-click in text fields
         shiftPressed: false,
-        isTextField: true
+        isTextField: true,
+        ...(canSubmitSelection ? { canSubmitSelection } : {})
       },
       context: {
         isTextField: true,
@@ -865,14 +880,15 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     // Only handle cross-frame relaying if we are in an iframe
     // because the local PageEventBus won't reach the main frame's WindowsManager.
     if (window !== window.top) {
-      this.requestWindowCreationInMainFrame(selectedText, position, actualTextField);
+      this.requestWindowCreationInMainFrame(selectedText, position, actualTextField, canSubmitSelection);
     }
   }
 
   /**
    * Request window creation in main frame
    */
-  requestWindowCreationInMainFrame(selectedText, position, actualTextField = null) {
+  requestWindowCreationInMainFrame(selectedText, position, actualTextField = null,
+    canSubmitSelection = actualTextField ? () => !isSensitiveTextField(actualTextField) : undefined) {
     if (isSensitiveTextField(actualTextField)) return;
     try {
       const message = {
@@ -889,8 +905,8 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
         } : null
       };
 
-      if (window.parent !== window) {
-        window.parent.postMessage(message, '*');
+      if (window.parent !== window &&
+          getTextSelectionWindowRelay().postSelectionRequest(message, canSubmitSelection)) {
         logger.info('Text field translation window request sent to parent frame', {
           frameId: message.frameId,
           textLength: selectedText.length

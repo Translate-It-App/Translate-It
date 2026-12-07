@@ -43,7 +43,10 @@ export default function useFabSelection(options = {}) {
       hasSelection: true,
       text: detail.text,
       position: detail.position,
-      mode: detail.mode || SelectionTranslationMode.ON_CLICK
+      mode: detail.mode || SelectionTranslationMode.ON_CLICK,
+      ...(detail.options?.canSubmitSelection
+        ? { canSubmitSelection: detail.options.canSubmitSelection }
+        : {})
     };
 
     // Callback for UI effects (like waking up the FAB/starting timers)
@@ -72,7 +75,10 @@ export default function useFabSelection(options = {}) {
       text: pendingSelection.value.text,
       position: pendingSelection.value.position,
       options: {
-        immediate: true // Ensure window shows immediately regardless of selection mode
+        immediate: true, // Ensure window shows immediately regardless of selection mode
+        ...(pendingSelection.value.canSubmitSelection
+          ? { canSubmitSelection: pendingSelection.value.canSubmitSelection }
+          : {})
       }
     });
 
