@@ -147,6 +147,37 @@ describe('editable selection across open shadow roots', () => {
     expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
   });
 
+  it('keeps email inputs recognized as fields while excluding them from page selection', () => {
+    const email = document.createElement('input');
+    email.type = 'email';
+    fixture.append(email);
+    email.focus();
+
+    expect(handler.isSelectionInTextField()).toBe(true);
+    email.remove();
+  });
+
+  it.each(['password', 'url', 'tel', 'number', 'date'])(
+    'suppresses ordinary page selection while a disallowed input[type="%s"] is focused', (type) => {
+      const input = document.createElement('input');
+      input.type = type;
+      fixture.append(input);
+      input.focus();
+
+      expect(handler.isSelectionInTextField()).toBe(true);
+      input.remove();
+    });
+
+  it('keeps search inputs recognized for page selection suppression', () => {
+    const search = document.createElement('input');
+    search.type = 'search';
+    fixture.append(search);
+    search.focus();
+
+    expect(handler.isSelectionInTextField()).toBe(true);
+    search.remove();
+  });
+
   it.each(['before', 'after'])('excludes a field drag when selectionchange fires %s mouseup', async (order) => {
     const { field, page } = createFixture(2);
     page.focus();

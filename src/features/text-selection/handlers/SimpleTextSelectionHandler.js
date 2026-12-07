@@ -922,7 +922,8 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
    */
   isSelectionInTextField() {
     try {
-      if (findTextField(getDeepActiveElement())) return true;
+      const activeElement = getDeepActiveElement();
+      if (findTextField(activeElement)) return true;
       const selection = window.getSelection();
       if (!selection || !selection.rangeCount || typeof selection.getRangeAt !== 'function') return false;
 

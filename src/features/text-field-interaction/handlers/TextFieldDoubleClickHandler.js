@@ -3,7 +3,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
-import { findTextField, getDeepActiveElement, getEventOrigin, isExtensionShadowUiEvent } from '@/utils/dom/textFieldSelection.js';
+import { findTextField, getDeepActiveElement, getEventOrigin, isExtensionShadowUiEvent, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
 import { IFRAME_CONFIG, POSITION_CONFIG, ConfigUtils } from '../config/TextFieldConfig.js';
 import IframePositionCalculator from '../utils/IframePositionCalculator.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
@@ -116,6 +116,8 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       return true;
 
     } catch (error) {
+      this._removeInteractionListeners();
+      this.cleanup();
       const handler = ErrorHandler.getInstance();
       handler.handle(error, {
         type: ErrorTypes.SERVICE,
@@ -127,6 +129,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
   }
 
   async deactivate() {
+    this._removeInteractionListeners();
     if (!this.isActive) {
       logger.debug('TextFieldDoubleClickHandler not active');
       return true;
@@ -154,7 +157,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       // Cleanup position calculator
       this.positionCalculator.cleanup();
 
-      // ResourceTracker will handle event listener cleanup
+      // ResourceTracker handles the remaining event listener cleanup.
       this.cleanup();
 
       this.isActive = false;
@@ -177,6 +180,11 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
         return false;
       }
     }
+  }
+
+  _removeInteractionListeners() {
+    document.removeEventListener('pointerdown', this.handleInteractionStart, { capture: true });
+    document.removeEventListener('focusin', this.handleInteractionStart, { capture: true });
   }
 
   setupDoubleClickListeners() {
@@ -289,8 +297,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     const target = getEventOrigin(event);
     if (isExtensionShadowUiEvent(event, target)) return;
     const actualTextField = findTextField(target);
-    if (target !== event.target && actualTextField?.tagName === 'INPUT' &&
-        actualTextField.type?.toLowerCase() === 'password') return;
+    if (!isTextFieldIconEligible(target)) return;
     const isTextField = !!actualTextField;
     const fieldWasConnected = !!actualTextField?.isConnected;
     const coordinates = { clientX: event.clientX, clientY: event.clientY };
@@ -364,7 +371,8 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
 
   isDoubleClickOwnerValid(owner, textField, fieldWasConnected) {
     if (!this.isActive || this.pendingDoubleClickOwner !== owner ||
-        (fieldWasConnected && !textField.isConnected)) return false;
+        (fieldWasConnected && !textField.isConnected) ||
+        !isTextFieldIconEligible(textField)) return false;
 
     const activeElement = getDeepActiveElement();
     if (textField.tagName === 'INPUT' || textField.tagName === 'TEXTAREA') {
@@ -423,18 +431,17 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       const range = selection.rangeCount ? selection.getRangeAt?.(0) : null;
       const start = range?.startContainer ?? selection.anchorNode;
       const end = range?.endContainer ?? selection.focusNode;
-      if (withinField(start) && withinField(end)) return true;
       if (!start && !end && isNative) return true;
 
       const shadowRoots = [];
       for (let root = textField.getRootNode(); root.host; root = root.host.getRootNode()) shadowRoots.push(root);
-      if (!shadowRoots.length) return false;
-
-      const composedRanges = selection.getComposedRanges?.({ shadowRoots });
+      const composedRanges = shadowRoots.length ? selection.getComposedRanges?.({ shadowRoots }) : null;
       if (composedRanges?.length) {
-        return composedRanges.some(({ startContainer, endContainer }) =>
+        return composedRanges.every(({ startContainer, endContainer }) =>
           withinField(startContainer) && withinField(endContainer));
       }
+      if (withinField(start) && withinField(end)) return true;
+      if (!shadowRoots.length) return false;
       // Without composed ranges, only native offsets can confirm an opaque host selection.
       const isFieldBoundary = (node) => withinField(node) || shadowRoots.some(root => root.host === node);
       return isNative && isFieldBoundary(start) && isFieldBoundary(end);

@@ -44,3 +44,17 @@ export function findTextField(node) {
   }
   return null;
 }
+
+export function isTextFieldIconEligible(node) {
+  const isEligibleInput = (input) =>
+    INPUT_TYPES.DOUBLE_CLICK_ICON_ELIGIBLE.includes((input.type || '').toLowerCase());
+  if (node?.nodeType === 1 && node.tagName === 'INPUT') {
+    return isEligibleInput(node);
+  }
+  const field = findTextField(node);
+  if (!field) return false;
+  if (field.tagName === 'INPUT') return isEligibleInput(field);
+  const contentEditable = (field.getAttribute('contenteditable') ?? field.contentEditable ?? '').toLowerCase();
+  return field.tagName === 'TEXTAREA' || field.isContentEditable === true ||
+    ['true', 'plaintext-only'].includes(contentEditable);
+}
