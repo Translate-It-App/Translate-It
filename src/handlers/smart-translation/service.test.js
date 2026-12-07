@@ -807,6 +807,55 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     expect(mocks.pendingTranslationData.get(target)).toBeUndefined();
   });
 
+  it('preserves a clipboard failure notification after the two-second dismissal window', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectWrite;
+      const writeText = vi.fn(() => new Promise((_, reject) => { rejectWrite = reject; }));
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      mocks.getTranslationString.mockResolvedValue('Clipboard failed');
+      mocks.determineReplaceMode.mockResolvedValue(false);
+      const ownership = { target, data: { target, mode: 'field' } };
+      mocks.fieldRequestOwners.set(target, ownership);
+      const notifier = { update: mocks.update, dismiss: mocks.dismiss };
+
+      const application = applyTranslationToTextField(
+        'translated text',
+        'original text',
+        'field',
+        'delayed-copy-toast',
+        null,
+        notifier,
+        ownership
+      );
+
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2001);
+      rejectWrite(new Error('clipboard write failed'));
+
+      await expect(application).resolves.toMatchObject({
+        applied: false,
+        mode: 'error',
+        error: 'clipboard write failed',
+        notificationHandled: true,
+      });
+      expect(mocks.update).toHaveBeenCalledTimes(1);
+      expect(mocks.update).toHaveBeenCalledWith(
+        'delayed-copy-toast',
+        'Clipboard failed',
+        { type: 'error', duration: 4000 }
+      );
+      expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+      expect(mocks.clearPendingTranslationData).toHaveBeenCalledWith('delayed-copy-toast', ownership);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not start clipboard write after ownership is lost', async () => {
     let current = false;
     const writeText = vi.fn().mockResolvedValue(undefined);

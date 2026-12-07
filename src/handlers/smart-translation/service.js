@@ -575,7 +575,7 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
       pendingTranslationByToastId.get(toastId).processing = false;
     }
     if (!ownership || isCurrentFieldTranslationRequest(ownership.target, ownership)) {
-      if (toastId) notifier.dismiss(toastId);
+      if (toastId && !error.notificationHandled) notifier.dismiss(toastId);
       clearPendingTranslationData(toastId, ownership);
     }
     throw error;
