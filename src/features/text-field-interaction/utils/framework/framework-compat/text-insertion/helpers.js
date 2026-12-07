@@ -23,7 +23,6 @@ export async function verifyTextInsertion(element, expectedText, initialContent 
         // multiline insertions unverifiable (false negative → needless retry).
         serializeContentEditableText(element)
       : element.value;
-
     // بررسی که متن جدید اضافه شده یا تغییری رخ داده
     const hasNewText = currentText && currentText.includes(expectedText);
     const contentChanged = currentText !== initialContent;

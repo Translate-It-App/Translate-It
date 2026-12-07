@@ -54,6 +54,11 @@ function setLiveSelection(startNode, startOffset, endNode, endOffset) {
 
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
+  vi.restoreAllMocks();
+  const selection = window.getSelection();
+  for (const key of ['getComposedRanges', 'getRangeAt', 'isCollapsed', 'rangeCount']) {
+    if (Object.prototype.hasOwnProperty.call(selection, key)) delete selection[key];
+  }
 });
 
 describe('serializeContentEditableText', () => {
@@ -180,7 +185,7 @@ describe('CE capture', () => {
     document.body.removeChild(el);
   });
 
-  it('rejects outside-target selections to full scope', () => {
+  it('uses full scope for an ordinary selection entirely outside the target', () => {
     const target = makeCE('<p>target text</p>');
     const outsider = makeCE('<p>outside text</p>');
     const outsideText = outsider.querySelector('p').firstChild;
@@ -194,12 +199,173 @@ describe('CE capture', () => {
     document.body.innerHTML = '';
   });
 
+  it('rejects an outside-to-outside range that spans the target editor', () => {
+    const target = makeCE('<p>target text</p>');
+    const before = document.createTextNode('before');
+    const after = document.createTextNode('after');
+    document.body.insertBefore(before, target);
+    document.body.append(after);
+    setLiveSelection(before, 0, after, after.length);
+
+    const snapshot = captureFieldTranslationSource(target);
+
+    expect(snapshot.sourceSnapshot.scope).toBe('invalid');
+    expect(snapshot.text).toBe('');
+    document.body.innerHTML = '';
+  });
+
+  it('rejects an outside-to-outside range enclosing the target editor', () => {
+    const parent = document.createElement('section');
+    const target = makeCE('<p>target text</p>');
+    parent.append(target);
+    document.body.append(parent);
+    const range = document.createRange();
+    range.selectNodeContents(parent);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const snapshot = captureFieldTranslationSource(target);
+
+    expect(snapshot.sourceSnapshot.scope).toBe('invalid');
+    expect(snapshot.text).toBe('');
+    document.body.innerHTML = '';
+  });
+
+  it('rejects parent-container endpoints surrounding an ancestor shadow host', () => {
+    const parent = document.createElement('section');
+    const host = document.createElement('div');
+    parent.append(host);
+    document.body.append(parent);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const target = makeCE('<p>target text</p>');
+    shadow.append(target);
+    const range = document.createRange();
+    range.selectNodeContents(parent);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const snapshot = captureFieldTranslationSource(target);
+
+    expect(snapshot.sourceSnapshot.scope).toBe('invalid');
+    expect(snapshot.text).toBe('');
+    document.body.innerHTML = '';
+  });
+
+  it('fails closed when a non-collapsed outside selection has no resolvable range', () => {
+    const target = makeCE('<p>target text</p>');
+    const outsider = makeCE('<p>outside text</p>');
+    const outsideText = outsider.querySelector('p').firstChild;
+    setLiveSelection(outsideText, 0, outsideText, 7);
+    Object.defineProperty(window.getSelection(), 'rangeCount', { configurable: true, value: 0 });
+
+    const snapshot = captureFieldTranslationSource(target);
+
+    expect(snapshot.sourceSnapshot.scope).toBe('invalid');
+    expect(snapshot.text).toBe('');
+    document.body.innerHTML = '';
+  });
+
+  it('uses full scope when an unrelated selection is inside another open shadow root', () => {
+    const target = makeCE('<p>target text</p>');
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    const outsideText = root.appendChild(document.createTextNode('outside text'));
+    setLiveSelection(outsideText, 0, outsideText, 7);
+
+    const snapshot = captureFieldTranslationSource(target);
+
+    expect(snapshot.sourceSnapshot.scope).toBe('full');
+    expect(snapshot.text).toBe('target text');
+    document.body.innerHTML = '';
+  });
+
+  it('rejects a selection that crosses the target boundary', () => {
+    const target = makeCE('<p>target text</p>');
+    const outsider = makeCE('<p>outside text</p>');
+    const targetText = target.querySelector('p').firstChild;
+    const outsideText = outsider.querySelector('p').firstChild;
+    setLiveSelection(targetText, 0, outsideText, 7);
+
+    const snapshot = captureFieldTranslationSource(target);
+
+    expect(snapshot.sourceSnapshot.scope).toBe('invalid');
+    expect(snapshot.text).toBe('');
+    document.body.innerHTML = '';
+  });
+
   it('treats collapsed selections as full scope', () => {
     const el = makeCE('<p>hello</p>');
     const textNode = el.querySelector('p').firstChild;
     setLiveSelection(textNode, 2, textNode, 2);
     expect(captureFieldTranslationSource(el).sourceSnapshot.scope).toBe('full');
 
+    document.body.removeChild(el);
+  });
+
+  it('captures and bookmarks selected text in nested open shadow roots', () => {
+    const el = makeCE('');
+    const outer = el.attachShadow({ mode: 'open' });
+    const nestedHost = document.createElement('section');
+    outer.appendChild(nestedHost);
+    const inner = nestedHost.attachShadow({ mode: 'open' });
+    const text = document.createTextNode('before selected after');
+    inner.appendChild(text);
+    const range = document.createRange();
+    range.setStart(text, 7);
+    range.setEnd(text, 15);
+    const selection = window.getSelection();
+    Object.defineProperty(selection, 'isCollapsed', { configurable: true, value: false });
+    selection.getComposedRanges = vi.fn(({ shadowRoots }) => {
+      expect(shadowRoots).toEqual([outer, inner]);
+      return [{ startContainer: text, startOffset: 7, endContainer: text, endOffset: 15 }];
+    });
+    selection.getRangeAt = vi.fn(() => range);
+    const snapshot = captureFieldTranslationSource(el);
+
+    expect(snapshot.text).toBe('selected');
+    expect(snapshot.sourceSnapshot.scope).toBe('selection');
+    expect(isValidContentEditableBookmark(snapshot.sourceSnapshot.bookmark)).toBe(true);
+    expect(JSON.parse(JSON.stringify(snapshot))).toEqual(snapshot);
+    expect(restoreContentEditableBookmark(el, snapshot.sourceSnapshot.bookmark)?.toString()).toBe('selected');
+    document.body.removeChild(el);
+  });
+
+  it('refuses retargeted or unbookmarkable shadow selections instead of full scope', () => {
+    const el = makeCE('whole field');
+    const shadow = el.attachShadow({ mode: 'open' });
+    const text = document.createTextNode('shadow selection');
+    shadow.appendChild(text);
+    const selection = window.getSelection();
+    Object.defineProperty(selection, 'isCollapsed', { configurable: true, value: false });
+    selection.getRangeAt = vi.fn(() => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range;
+    });
+    selection.getComposedRanges = vi.fn(() => [{
+      startContainer: el,
+      startOffset: 0,
+      endContainer: el,
+      endOffset: 1,
+    }]);
+    const retargeted = captureFieldTranslationSource(el);
+    expect(retargeted.sourceSnapshot.scope).toBe('invalid');
+    expect(retargeted.text).toBe('');
+    expect(resolveScopedContentEditable(el, {
+      fieldSource: getFieldSourceScope(null, retargeted.sourceSnapshot),
+    }).refused).toBe(true);
+
+    selection.getComposedRanges = vi.fn(() => [{
+      startContainer: document.createTextNode('detached'),
+      startOffset: 0,
+      endContainer: document.createTextNode('detached'),
+      endOffset: 2,
+    }]);
+    const unmappable = captureFieldTranslationSource(el);
+    expect(unmappable.sourceSnapshot.scope).toBe('invalid');
+    expect(unmappable.text).toBe('');
     document.body.removeChild(el);
   });
 

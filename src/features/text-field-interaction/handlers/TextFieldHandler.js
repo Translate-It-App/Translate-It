@@ -6,7 +6,9 @@ import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import ElementDetectionService from '@/shared/services/ElementDetectionService.js';
-import { INPUT_TYPES } from '@/shared/constants/detection.js';
+import { getDeepActiveElement, getEventOrigin, getOpenShadowRoots, findTextField, isExtensionShadowUiEvent, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
+import { state } from '@/shared/config/config.js';
+import { UI_HOST_IDS } from '@/shared/constants/ui.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.TEXT_FIELD_INTERACTION, 'TextFieldHandler');
 
@@ -41,6 +43,13 @@ export class TextFieldHandler extends ResourceTracker {
 
     // Element detection service
     this.elementDetection = ElementDetectionService;
+    this.eventDisposers = [];
+    this.shadowRootListeners = new Map();
+    this.shadowRootObserver = null;
+    this.handledEvents = new WeakSet();
+    this.pendingTimers = new Set();
+    this.inputPositionTimer = null;
+    this.focusGeneration = 0;
   }
 
   async activate() {
@@ -72,10 +81,15 @@ export class TextFieldHandler extends ResourceTracker {
       // We just need to null our reference when we're deactivated
 
       this.isActive = true;
+      this.reconcileFocusedField();
       logger.info('TextFieldHandler activated successfully');
       return true;
 
     } catch (error) {
+      this.isActive = false;
+      this.clearPendingTimers();
+      this.removeOwnedListeners();
+      this.textFieldIconManager?.cancelPendingOperations?.();
       const handler = ErrorHandler.getInstance();
       handler.handle(error, {
         type: ErrorTypes.SERVICE,
@@ -95,6 +109,12 @@ export class TextFieldHandler extends ResourceTracker {
     try {
       logger.debug('Deactivating TextFieldHandler');
 
+      this.isActive = false;
+      this.focusGeneration++;
+      this.clearPendingTimers();
+      this.removeOwnedListeners();
+      this.textFieldIconManager?.cancelPendingOperations?.();
+
       // For singleton TextFieldIconManager, we don't destroy it but just clear our reference
       // The singleton will be destroyed when the feature is globally disabled
       this.textFieldIconManager = null;
@@ -107,13 +127,16 @@ export class TextFieldHandler extends ResourceTracker {
       // ResourceTracker will handle cleanup
       this.cleanup();
 
-      this.isActive = false;
       logger.info('TextFieldHandler deactivated successfully');
       return true;
 
     } catch (error) {
       logger.error('Error deactivating TextFieldHandler:', error);
       try {
+        this.isActive = false;
+        this.clearPendingTimers();
+        this.removeOwnedListeners();
+        this.textFieldIconManager?.cancelPendingOperations?.();
         this.textFieldIconManager = null;
         this.doubleClickHandler = null;
         this.cleanup();
@@ -138,128 +161,19 @@ export class TextFieldHandler extends ResourceTracker {
 
   setupTextFieldListeners() {
     try {
-      // Focus handler - show icon when text field is focused
-      this.focusHandler = async (event) => {
-        if (!this.isActive) return;
-
-        const element = event.target;
-        if (this.isEditableElement(element)) {
-          // Text field focused - logged at TRACE level for detailed debugging
-          // logger.trace('Text field focused:', element.tagName, element.type || 'contenteditable');
-
-          // Add icon with a small delay
-          setTimeout(async () => {
-            if (document.activeElement === element && this.textFieldIconManager) {
-              try {
-                if (this.textFieldIconManager) {
-                  await this.textFieldIconManager.processEditableElement(element);
-                }
-              } catch (error) {
-                const handler = ErrorHandler.getInstance();
-                await handler.handle(error, {
-                  context: 'TextFieldHandler-focus',
-                  showToast: false,
-                  showInUI: false
-                });
-              }
-            }
-          }, 100);
-        }
-      };
-
-      // Blur handler - hide icon when text field loses focus
-      this.blurHandler = async (event) => {
-        if (!this.isActive) return;
-
-        const element = event.target;
-        if (this.isEditableElement(element)) {
-          // Text field blurred - logged at TRACE level for detailed debugging
-          // logger.trace('Text field blurred:', element.tagName);
-
-          // Reduced delay for faster response while still allowing proper focus tracking
-          // Use microtask for faster response while maintaining execution order
-          Promise.resolve().then(() => {
-            // Check if focus moved to a translation-related element before cleanup
-            const activeElement = document.activeElement;
-            const isTranslationElement = activeElement && (
-              this.elementDetection.isUIElement(activeElement) ||
-              (this.textFieldIconManager?.state && this.textFieldIconManager.state.preventTextFieldIconCreation)
-            );
-
-            if (document.activeElement !== element &&
-                this.textFieldIconManager &&
-                !isTranslationElement) {
-              this.textFieldIconManager.cleanupElement(element);
-            } else if (isTranslationElement) {
-              logger.debug('Focus moved to translation element, skipping cleanup');
-            }
-          });
-        }
-      };
-
-      // Input handler - update icon position on content changes
-      this.inputHandler = async (event) => {
-        if (!this.isActive) return;
-
-        const element = event.target;
-        if (this.textFieldIconManager && this.isEditableElement(element)) {
-          clearTimeout(this.positionUpdateTimeout);
-          this.positionUpdateTimeout = setTimeout(() => {
-            if (document.activeElement === element && this.textFieldIconManager) {
-              // Position updates handled internally by manager
-            }
-          }, 200);
-        }
-      };
-
-      // Keydown handler - detect Enter key for form submission
-      this.keydownHandler = (event) => {
-        if (!this.isActive) return;
-
-        const element = event.target;
-        if (!this.isEditableElement(element)) return;
-
-        // Detect Enter key without Ctrl/Shift (typically for submission)
-        if (event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
-          // Short delay to check if field was actually submitted/cleared
-          setTimeout(() => {
-            if (this.isFieldEmpty(element) && this.textFieldIconManager) {
-              this.textFieldIconManager.cleanupElement(element);
-              logger.debug('Translation icon hidden: field cleared after Enter');
-            }
-          }, 150);
-        }
-      };
-
-      // Register event listeners
-      this.addEventListener(document, 'focusin', this.focusHandler, { capture: true, critical: true });
-      this.addEventListener(document, 'focusout', this.blurHandler, { capture: true, critical: true });
-      this.addEventListener(document, 'input', this.inputHandler, { capture: true, critical: true });
-      this.addEventListener(document, 'keydown', this.keydownHandler, { capture: true, critical: true });
-
-      // Listen for resize and scroll events
-      this.addEventListener(window, 'resize', () => {
+      this.focusHandler = (event) => this.handleDOMEvent(event, 'focusin');
+      this.blurHandler = (event) => this.handleDOMEvent(event, 'focusout');
+      this.inputHandler = (event) => this.handleDOMEvent(event, 'input');
+      this.keydownHandler = (event) => this.handleDOMEvent(event, 'keydown');
+      this.addOwnedListener(document, 'focusin', this.focusHandler, true);
+      this.addOwnedListener(document, 'focusout', this.blurHandler, true);
+      this.addOwnedListener(document, 'input', this.inputHandler, true);
+      this.addOwnedListener(document, 'keydown', this.keydownHandler, true);
+      this.addOwnedListener(window, 'resize', () => {
         if (this.textFieldIconManager) {
           this.textFieldIconManager.forceUpdateAllPositions();
         }
-      }, { critical: true });
-
-      // Disabled scroll handler to keep icon fixed during scroll
-      // this.addEventListener(document, 'scroll', () => {
-      //   if (this.textFieldIconManager) {
-      //     clearTimeout(this.scrollUpdateTimeout);
-      //     this.scrollUpdateTimeout = setTimeout(() => {
-      //       if (this.textFieldIconManager) {
-      //         this.textFieldIconManager.forceUpdateAllPositions();
-      //       }
-      //     }, 100);
-      //   }
-      // }, { passive: true, critical: true });
-
-      // Track timeout for cleanup
-      this.trackResource('position-update-timeout', () => {
-        clearTimeout(this.positionUpdateTimeout);
-      });
+      }, false);
 
       logger.debug('Text field listeners setup complete');
 
@@ -268,30 +182,195 @@ export class TextFieldHandler extends ResourceTracker {
     }
   }
 
+  addOwnedListener(target, type, handler, capture) {
+    target.addEventListener(type, handler, capture);
+    this.eventDisposers.push(() => target.removeEventListener(type, handler, capture));
+  }
+
+  observeOpenRoots(event) {
+    for (const root of getOpenShadowRoots(event)) {
+      if (this.shadowRootListeners.has(root)) continue;
+      const listeners = [
+        ['focusin', this.focusHandler],
+        ['focusout', this.blurHandler],
+        ['input', this.inputHandler],
+        ['keydown', this.keydownHandler]
+      ];
+      const disposers = listeners.map(([type, handler]) => {
+        root.addEventListener(type, handler, true);
+        return () => root.removeEventListener(type, handler, true);
+      });
+      this.shadowRootListeners.set(root, disposers);
+      const dispose = () => {
+        for (const dispose of disposers) dispose();
+        this.shadowRootListeners.delete(root);
+      };
+      this.shadowRootListeners.get(root).dispose = dispose;
+      this.eventDisposers.push(dispose);
+      if (!this.shadowRootObserver) {
+        this.shadowRootObserver = new MutationObserver(() => {
+          for (const [knownRoot, ownedDisposers] of this.shadowRootListeners) {
+            if (!knownRoot.host.isConnected) {
+              ownedDisposers.dispose();
+              const index = this.eventDisposers.indexOf(ownedDisposers.dispose);
+              if (index !== -1) this.eventDisposers.splice(index, 1);
+            }
+          }
+          if (!this.shadowRootListeners.size) {
+            this.shadowRootObserver.disconnect();
+            this.shadowRootObserver = null;
+          }
+        });
+        this.shadowRootObserver.observe(document, { childList: true, subtree: true });
+      }
+      this.shadowRootObserver.observe(root, { childList: true, subtree: true });
+    }
+  }
+
+  removeOwnedListeners() {
+    this.shadowRootObserver?.disconnect();
+    this.shadowRootObserver = null;
+    for (const dispose of this.eventDisposers.splice(0).reverse()) dispose();
+    this.shadowRootListeners.clear();
+  }
+
+  schedule(callback, delay) {
+    const timer = setTimeout(() => {
+      this.pendingTimers.delete(timer);
+      callback();
+    }, delay);
+    this.pendingTimers.add(timer);
+    return timer;
+  }
+
+  clearPendingTimers() {
+    for (const timer of this.pendingTimers) clearTimeout(timer);
+    this.pendingTimers.clear();
+    this.inputPositionTimer = null;
+  }
+
+  clearInputPositionTimer() {
+    if (this.inputPositionTimer === null) return;
+    clearTimeout(this.inputPositionTimer);
+    this.pendingTimers.delete(this.inputPositionTimer);
+    this.inputPositionTimer = null;
+  }
+
+  debounceInputPositionUpdate(callback, delay) {
+    this.clearInputPositionTimer();
+    this.inputPositionTimer = this.schedule(() => {
+      this.inputPositionTimer = null;
+      callback();
+    }, delay);
+  }
+
+  isExtensionUiElement(element) {
+    for (let node = element; node; node = node.parentNode || node.host) {
+      if (node.id === UI_HOST_IDS.MAIN || node.id === UI_HOST_IDS.IFRAME ||
+          node.classList?.contains('AIWritingCompanion-translation-icon-extension')) return true;
+    }
+    return false;
+  }
+
+  isTranslationUiFocused(element) {
+    return !!element && (state?.preventTextFieldIconCreation === true ||
+      element === state?.activeTranslateIcon ||
+      this.isExtensionUiElement(element) ||
+      this.elementDetection.isUIElement(element));
+  }
+
+  observeElementRoots(element) {
+    let node = element?.assignedSlot || element;
+    let root = node?.getRootNode?.();
+    while (root?.host && root.mode === 'open') {
+      this.observeOpenRoots({ composedPath: () => [node, root, root.host] });
+      node = root.host;
+      root = node.getRootNode?.();
+    }
+  }
+
+  fieldFromEvent(event) {
+    const origin = getEventOrigin(event);
+    return { origin, field: findTextField(origin) };
+  }
+
+  handleDOMEvent(event, type) {
+    if (!this.isActive) return;
+    const origin = getEventOrigin(event);
+    if (isExtensionShadowUiEvent(event, origin)) return;
+    this.observeOpenRoots(event);
+    if (this.handledEvents.has(event)) return;
+    this.handledEvents.add(event);
+
+    const { field } = this.fieldFromEvent(event);
+    if (type === 'focusin') {
+      this.clearInputPositionTimer();
+      this.focusGeneration++;
+      if (field && isTextFieldIconEligible(origin)) this.scheduleFocus(field, this.focusGeneration);
+    } else if (type === 'focusout') {
+      this.clearInputPositionTimer();
+      this.focusGeneration++;
+      if (field) this.scheduleBlurCleanup(field);
+    } else if (type === 'input' && field && isTextFieldIconEligible(origin)) {
+      const generation = this.focusGeneration;
+      this.debounceInputPositionUpdate(() => {
+        if (this.isActive && this.focusGeneration === generation &&
+            findTextField(getDeepActiveElement()) === field) {
+          this.textFieldIconManager?.forceUpdateAllPositions();
+        }
+      }, 200);
+    } else if (type === 'keydown' && field && isTextFieldIconEligible(origin) &&
+        event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
+      const generation = this.focusGeneration;
+      this.schedule(() => {
+        if (this.isActive && this.focusGeneration === generation &&
+            findTextField(getDeepActiveElement()) === field &&
+            this.isFieldEmpty(field)) {
+          this.textFieldIconManager?.cleanupElement(field);
+        }
+      }, 150);
+    }
+  }
+
+  scheduleFocus(field, generation) {
+    this.schedule(async () => {
+      if (!this.isActive || this.focusGeneration !== generation ||
+          findTextField(getDeepActiveElement()) !== field || !this.textFieldIconManager) return;
+      try {
+        await this.textFieldIconManager.processEditableElement(field);
+      } catch (error) {
+        const handler = ErrorHandler.getInstance();
+        await handler.handle(error, {
+          context: 'TextFieldHandler-focus',
+          showToast: false,
+          showInUI: false
+        });
+      }
+    }, 100);
+  }
+
+  scheduleBlurCleanup(field) {
+    Promise.resolve().then(() => {
+      const activeElement = getDeepActiveElement();
+      const activeField = findTextField(activeElement);
+      if (activeField === field || this.isTranslationUiFocused(activeElement)) return;
+      if (this.isActive) this.textFieldIconManager?.cleanupElement(field);
+    });
+  }
+
+  reconcileFocusedField() {
+    const activeElement = getDeepActiveElement();
+    if (!activeElement || this.isExtensionUiElement(activeElement) ||
+        !isTextFieldIconEligible(activeElement)) return;
+    this.observeElementRoots(activeElement);
+    this.scheduleFocus(findTextField(activeElement), this.focusGeneration);
+  }
+
   /**
    * Check if element is editable (shared with double-click handler)
    */
   isEditableElement(element) {
-    if (!element) return false;
-
-    // Standard input fields
-    if (element.tagName === 'INPUT') {
-      const type = (element.type || '').toLowerCase();
-      // Use all text field types that should be detected for icon management
-      return INPUT_TYPES.ALL_TEXT_FIELDS.includes(type);
-    }
-
-    // Textarea
-    if (element.tagName === 'TEXTAREA') {
-      return true;
-    }
-
-    // Contenteditable elements
-    if (element.contentEditable === 'true') {
-      return true;
-    }
-
-    return false;
+    return isTextFieldIconEligible(element);
   }
 
   /**
@@ -307,7 +386,8 @@ export class TextFieldHandler extends ResourceTracker {
       return value.trim() === '';
     }
 
-    if (element.contentEditable === 'true') {
+    if (element.isContentEditable === true ||
+        ['true', 'plaintext-only'].includes((element.contentEditable || '').toLowerCase())) {
       const textContent = element.textContent || '';
       return textContent.trim() === '';
     }
@@ -345,10 +425,11 @@ export class TextFieldHandler extends ResourceTracker {
   async addIconToCurrentField() {
     if (!this.isActive || !this.textFieldIconManager) return false;
 
-    const activeElement = document.activeElement;
+    const activeElement = getDeepActiveElement();
     if (this.isEditableElement(activeElement)) {
+      const field = findTextField(activeElement);
       if (this.textFieldIconManager) {
-        await this.textFieldIconManager.processEditableElement(activeElement);
+        await this.textFieldIconManager.processEditableElement(field);
         return true;
       }
     }
@@ -362,7 +443,7 @@ export class TextFieldHandler extends ResourceTracker {
       activeIcons: this.getActiveIconsCount(),
       iconManagerAvailable: !!this.textFieldIconManager,
       doubleClickHandlerActive: this.doubleClickHandler?.isActive || false,
-      currentFocusIsEditable: this.isEditableElement(document.activeElement),
+      currentFocusIsEditable: this.isEditableElement(getDeepActiveElement()),
       doubleClickStatus: this.doubleClickHandler?.getStatus() || null
     };
   }

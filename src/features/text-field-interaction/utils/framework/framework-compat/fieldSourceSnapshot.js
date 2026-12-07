@@ -133,6 +133,18 @@ export function captureFieldTranslationSource(element) {
     if (element.isContentEditable || element.contentEditable === 'true') {
       const contained = getContentEditableSelection(element);
       if (contained) {
+        if (contained.invalid) {
+          return {
+            text: '',
+            selectionRange: null,
+            sourceSnapshot: {
+              scope: 'invalid',
+              targetKind: 'contenteditable',
+              bookmark: null,
+              expectedSourceText: null,
+            },
+          };
+        }
         const bookmark = bookmarkContentEditableRange(element, contained.range);
         if (bookmark) {
           logger.debug('captureFieldTranslationSource: contentEditable selection captured', {
@@ -149,7 +161,17 @@ export function captureFieldTranslationSource(element) {
             },
           };
         }
-        logger.debug('captureFieldTranslationSource: selection unmappable, using full canonical text');
+        logger.debug('captureFieldTranslationSource: selection unmappable, refusing full-scope escalation');
+        return {
+          text: '',
+          selectionRange: null,
+          sourceSnapshot: {
+            scope: 'invalid',
+            targetKind: 'contenteditable',
+            bookmark: null,
+            expectedSourceText: null,
+          },
+        };
       }
       const fullText = serializeContentEditableText(element);
       logger.debug('captureFieldTranslationSource: contentEditable full canonical text', {

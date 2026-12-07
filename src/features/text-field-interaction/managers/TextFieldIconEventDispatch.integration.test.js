@@ -159,6 +159,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
   let executeFromEvent;
   let executeTranslation;
   const apps = [];
+  const targets = [];
 
   function withSetup(composable) {
     let result;
@@ -184,6 +185,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
 
   afterEach(() => {
     apps.splice(0).forEach(app => app.unmount());
+    targets.splice(0).forEach(target => target.remove());
     executeFromEvent?.mockRestore();
     executeTranslation?.mockRestore();
     TextFieldIconManager.resetInstance();
@@ -191,7 +193,15 @@ describe('TextFieldIconManager event dispatch characterization', () => {
 
   function registerIcon(id) {
     const targetElement = document.createElement('textarea');
+    targetElement.value = 'page content';
+    document.body.appendChild(targetElement);
+    targets.push(targetElement);
     manager.activeIcons.set(targetElement, { id, targetElement });
+  }
+
+  async function waitForTranslation() {
+    await vi.waitFor(() => expect(executeTranslation).toHaveBeenCalledTimes(1));
+    await executeTranslation.mock.results[0].value;
   }
 
   it('characterizes Vue text-field producer dispatch count', async () => {
@@ -200,7 +210,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     icon.initialize(pageEventBus);
 
     icon.handleIconClick('icon-vue');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(executeFromEvent).toHaveBeenCalledTimes(1);
     expect(executeFromEvent).toHaveBeenNthCalledWith(1, { id: 'icon-vue' });
@@ -213,7 +223,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     const icon = withSetup(() => useContentAppTextFieldIcons({ addEventListener: vi.fn() }));
 
     icon.onIconClick('icon-content-app');
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(executeFromEvent).toHaveBeenCalledTimes(1);
     expect(executeFromEvent).toHaveBeenNthCalledWith(1, { id: 'icon-content-app' });
@@ -221,12 +231,37 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts only connected add-field-icon targets owned by this document', () => {
+    const previousPageEventBus = window.pageEventBus;
+    window.pageEventBus = {};
+    const listeners = new Map();
+    const icon = withSetup(() => useContentAppTextFieldIcons({
+      addEventListener: (_target, event, handler) => listeners.set(event, handler),
+    }));
+    const addFieldIcon = listeners.get('add-field-icon');
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowTarget = document.createElement('textarea');
+    shadow.appendChild(shadowTarget);
+    document.body.appendChild(host);
+    const detachedTarget = document.createElement('textarea');
+    const otherDocumentTarget = document.implementation.createHTMLDocument().createElement('textarea');
+
+    addFieldIcon({ id: 'shadow', targetElement: shadowTarget });
+    addFieldIcon({ id: 'detached', targetElement: detachedTarget });
+    addFieldIcon({ id: 'other-document', targetElement: otherDocumentTarget });
+
+    expect(icon.activeIcons.value.map(({ id }) => id)).toEqual(['shadow']);
+    host.remove();
+    window.pageEventBus = previousPageEventBus;
+  });
+
   it('characterizes direct window dispatch through PageEventBus listener', async () => {
     const detail = { id: 'icon-raw-window', source: 'external' };
     registerIcon(detail.id);
 
     window.dispatchEvent(new CustomEvent('text-field-icon-clicked', { detail }));
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(executeFromEvent).toHaveBeenCalledTimes(1);
     expect(executeFromEvent).toHaveBeenNthCalledWith(1, detail);
@@ -242,7 +277,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     registerIcon('icon-reinitialized');
 
     pageEventBus.emit('text-field-icon-clicked', { id: 'icon-reinitialized' });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(executeFromEvent).toHaveBeenCalledTimes(1);
     expect(executeTranslation).toHaveBeenCalledTimes(1);
@@ -260,7 +295,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
 
     registerIcon('icon-after-cleanup');
     pageEventBus.emit('text-field-icon-clicked', { id: 'icon-after-cleanup' });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(executeFromEvent).toHaveBeenCalledTimes(1);
     expect(executeTranslation).toHaveBeenCalledTimes(1);
@@ -271,6 +306,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     const targetElement = document.createElement('textarea');
     targetElement.value = 'hello';
     document.body.appendChild(targetElement);
+    targetElement.focus();
 
     vi.spyOn(manager, 'shouldProcessTextField').mockResolvedValue(true);
     vi.spyOn(manager, 'applyPlatformFiltering').mockResolvedValue(true);
@@ -279,7 +315,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     expect(icon?.id).toBeDefined();
 
     pageEventBus.emit('text-field-icon-clicked', { id: icon.id });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(executeFromEvent).toHaveBeenCalledTimes(1);
     expect(executeTranslation).toHaveBeenCalledTimes(1);
@@ -297,7 +333,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
 
     registerIcon('icon-after-blur');
     pageEventBus.emit('text-field-icon-clicked', { id: 'icon-after-blur' });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledTimes(1);
     targetElement.remove();
@@ -326,7 +362,7 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     registerIcon('icon-recreated');
 
     pageEventBus.emit('text-field-icon-clicked', { id: 'icon-recreated' });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await waitForTranslation();
 
     expect(oldExecuteFromEvent).not.toHaveBeenCalled();
     expect(executeFromEvent).toHaveBeenCalledTimes(1);

@@ -92,6 +92,7 @@ export class ElementAttachment extends ResourceTracker {
 
     this.logger.debug('Detaching ElementAttachment for icon:', this.iconId);
 
+    this.removeScrollListeners();
     // Cleanup will be handled by ResourceTracker.cleanup()
     super.cleanup();
     
@@ -185,6 +186,12 @@ export class ElementAttachment extends ResourceTracker {
 
     // Also listen to document scroll for better coverage
     this.addEventListener(document, 'scroll', scrollHandler, { passive: true });
+
+    // Scroll does not cross shadow boundaries; listen on only roots in the target's composed ancestry.
+    this._shadowScrollRoots = this._getTargetShadowRoots();
+    this._shadowScrollRoots.forEach((root) => {
+      root.addEventListener('scroll', scrollHandler, { capture: true, passive: true });
+    });
   }
 
   /**
@@ -194,8 +201,37 @@ export class ElementAttachment extends ResourceTracker {
     if (this._scrollHandler) {
       window.removeEventListener('scroll', this._scrollHandler, { passive: true });
       document.removeEventListener('scroll', this._scrollHandler, { passive: true });
+      this._shadowScrollRoots?.forEach((root) => {
+        root.removeEventListener('scroll', this._scrollHandler, { capture: true });
+      });
+      this._shadowScrollRoots = [];
       this._scrollHandler = null;
     }
+  }
+
+  _getTargetShadowRoots() {
+    const roots = new Set();
+    const visited = new Set();
+    let node = this.targetElement;
+    while (node && !visited.has(node)) {
+      visited.add(node);
+      if (node.assignedSlot) {
+        node = node.assignedSlot;
+        continue;
+      }
+      if (node.parentElement) {
+        node = node.parentElement;
+        continue;
+      }
+      const root = node.getRootNode?.();
+      if (root?.host && root.mode === 'open') {
+        roots.add(root);
+        node = root.host;
+      } else {
+        node = null;
+      }
+    }
+    return [...roots];
   }
 
 

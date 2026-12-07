@@ -10,12 +10,20 @@ import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { isCancellationError } from "@/shared/error-management/ErrorMatcher.js";
 import ExtensionContextManager from '@/core/extensionContext.js';
 import { settingsManager } from '@/shared/managers/SettingsManager.js';
-import { INPUT_TYPES } from '@/shared/constants/detection.js';
 import { translateFieldViaSmartHandler } from '@/handlers/smartTranslationIntegration.js';
 import { captureFieldTranslationSource } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 import { isFieldTranslationRequestError } from '@/handlers/smart-translation/translationErrorOwnership.js';
 import { getFieldTranslationErrorPresentation } from '@/features/text-field-interaction/utils/FieldTranslationErrorPresenter.js';
 import { matchesShortcutEvent, parseShortcut } from '@/core/managers/content/shortcuts/shortcutKeys.js';
+import {
+  findTextField,
+  getDeepActiveElement,
+  getEventOrigin,
+  isExtensionShadowUiEvent,
+  isTextFieldIconEligible,
+} from '@/utils/dom/textFieldSelection.js';
+
+const SHORTCUT_EVENT_CONTEXT = Symbol.for('translate-it.shortcut-event-context');
 
 export class FieldShortcutManager {
   constructor() {
@@ -26,6 +34,7 @@ export class FieldShortcutManager {
     this.initialized = false;
     this.currentShortcut = null;
     this.parsedShortcut = null;
+    this.pendingRequests = new WeakMap();
 
     // Initialize logger
     this.logger = getScopedLogger(LOG_COMPONENTS.TEXT_FIELD_INTERACTION, 'FieldShortcutManager');
@@ -84,6 +93,25 @@ export class FieldShortcutManager {
    * @returns {Promise<boolean>} Whether to execute the shortcut
    */
   async shouldExecute(event) {
+    this.pendingRequests.delete(event);
+    const eventContext = event?.[SHORTCUT_EVENT_CONTEXT];
+    let path = null;
+    if (!eventContext) {
+      try {
+        path = typeof event?.composedPath === 'function' ? event.composedPath() : null;
+      } catch {
+        // A dispatched event may no longer expose its composed path.
+      }
+    }
+    const origin = eventContext ? eventContext.origin : getEventOrigin(event, path || []);
+    const hasUsablePath = eventContext?.hasUsablePath ?? (Array.isArray(path) && path.length > 0);
+    const originatedInExtensionUi = eventContext?.originatedInExtensionUi
+      ?? isExtensionShadowUiEvent(event, origin);
+    if (originatedInExtensionUi) {
+      this.pendingRequests.set(event, { event, originatedInExtensionUi });
+      return false;
+    }
+
     // Only execute on configured shortcut combination
     if (!this.isShortcutEvent(event)) {
       return false;
@@ -109,21 +137,42 @@ export class FieldShortcutManager {
       return false;
     }
 
-    // Check if active element is editable
-    const activeElement = document.activeElement;
-    if (!this.isEditableElement(activeElement)) {
+    // The event origin, rather than the focus after lazy loading, owns this request.
+    const activeElement = getDeepActiveElement();
+    const eventTarget = origin;
+    if (
+      (!hasUsablePath && eventTarget !== activeElement) ||
+      !isTextFieldIconEligible(eventTarget)
+    ) {
+      this.logger.debug('Active element is not an eligible text field');
+      return false;
+    }
+    const target = findTextField(eventTarget);
+    if (!this.isEditableElement(target) || findTextField(activeElement) !== target) {
       this.logger.debug('Active element is not editable');
       return false;
     }
 
     // Extract text from active element (request-time selection defines source)
-    const snapshot = captureFieldTranslationSource(activeElement);
+    const snapshot = eventContext?.coldActivation
+      ? eventContext.target === target ? eventContext.snapshot : null
+      : captureFieldTranslationSource(target);
+    if (!snapshot) {
+      this.logger.debug('Cold activation source is missing or belongs to another field');
+      return false;
+    }
     const text = snapshot.text;
     if (!text) {
       this.logger.debug('No text found in active element');
       return false;
     }
 
+    this.pendingRequests.set(event, {
+      target,
+      snapshot,
+      event,
+      originatedInExtensionUi,
+    });
     this.logger.debug('All conditions met, ready to execute');
     return true;
   }
@@ -133,16 +182,29 @@ export class FieldShortcutManager {
    * @param {KeyboardEvent} event - Keyboard event
    * @returns {Promise<Object>} Execution result
    */
-  async execute() {
+  async execute(event) {
     this.logger.debug('Executing field shortcut');
 
     try {
-      // Get active element
-      const activeElement = document.activeElement;
+      const request = event && this.pendingRequests.get(event);
+      if (request) this.pendingRequests.delete(event);
+      if (!request || request.event !== event) {
+        return { success: false, error: 'Shortcut request missing', type: 'ctrl-slash' };
+      }
 
-      // Extract text from active element (request-time selection defines source;
-      // no selection preserves existing full-field behavior)
-      const snapshot = captureFieldTranslationSource(activeElement);
+      const activeElement = getDeepActiveElement();
+      const target = request.target;
+      if (
+        request.originatedInExtensionUi ||
+        !isTextFieldIconEligible(activeElement) ||
+        !this.isEditableElement(target) ||
+        findTextField(activeElement) !== target
+      ) {
+        return { success: false, error: 'Focused field changed', type: 'ctrl-slash' };
+      }
+
+      // A validated request retains its request-time selection and source.
+      const snapshot = request.snapshot;
       const text = snapshot.text;
 
       if (!text) {
@@ -153,11 +215,11 @@ export class FieldShortcutManager {
           type: 'ctrl-slash'
         };
       }
-      this.logger.debug(`Translating field text: "${text.substring(0, 50)}..."`);
+      this.logger.debug('Translating field text');
 
       await translateFieldViaSmartHandler({
         text: snapshot.text,
-        target: activeElement,
+        target,
         selectionRange: snapshot.selectionRange,
         sourceSnapshot: snapshot.sourceSnapshot,
       });
@@ -167,7 +229,7 @@ export class FieldShortcutManager {
         success: true,
         type: 'ctrl-slash',
         textLength: text.length,
-        target: activeElement.tagName
+        target: target.tagName
       };
 
     } catch (error) {
@@ -227,23 +289,7 @@ export class FieldShortcutManager {
    * @returns {boolean} Whether element is editable
    */
   isEditableElement(element) {
-    if (!element) return false;
-
-    if (element.tagName === 'INPUT') {
-      const type = (element.type || '').toLowerCase();
-      // Use all text field types including financial, datetime, and control inputs
-      return INPUT_TYPES.ALL_TEXT_FIELDS.includes(type);
-    }
-
-    if (element.tagName === 'TEXTAREA') {
-      return true;
-    }
-
-    if (element.contentEditable === 'true') {
-      return true;
-    }
-
-    return false;
+    return isTextFieldIconEligible(element);
   }
 
   /**
@@ -326,6 +372,7 @@ export class FieldShortcutManager {
 
     this.featureManager = null;
     this.initialized = false;
+    this.pendingRequests = new WeakMap();
 
     this.logger.debug('Cleaned up');
   }

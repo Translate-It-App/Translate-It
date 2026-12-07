@@ -151,7 +151,7 @@ export function buildMultilineFragment(text) {
  * Child-index path of a node relative to a root element.
  * @param {Node} root - Editor root (path base, serializable anchor)
  * @param {Node} node - Target node
- * @returns {number[]|null} Index path, or null when node is outside/detached
+ * @returns {Array<number|'shadow'>|null} Index path (with 'shadow' crossing markers), or null when node is outside/detached
  */
 export function nodePathFromRoot(root, node) {
   if (!root || !node) return null;
@@ -162,6 +162,11 @@ export function nodePathFromRoot(root, node) {
     if (!parent) return null;
     path.unshift(Array.prototype.indexOf.call(parent.childNodes, current));
     current = parent;
+    if (current.nodeType === 11 && current.host) {
+      if (!current.host.shadowRoot || current.host.shadowRoot !== current) return null;
+      path.unshift('shadow');
+      current = current.host;
+    }
   }
   return current === root ? path : null;
 }
@@ -169,13 +174,18 @@ export function nodePathFromRoot(root, node) {
 /**
  * Resolve a child-index path back to a live node (no text search, no relocation).
  * @param {Node} root - Editor root
- * @param {number[]} path - Index path
+ * @param {Array<number|'shadow'>} path - Index path
  * @returns {Node|null} Live node, or null when the structure no longer matches
  */
 export function resolveNodePath(root, path) {
   if (!root || !Array.isArray(path)) return null;
   let current = root;
   for (const index of path) {
+    if (index === 'shadow') {
+      if (!current.shadowRoot) return null;
+      current = current.shadowRoot;
+      continue;
+    }
     if (!current || !current.childNodes
       || typeof index !== 'number' || !Number.isInteger(index)
       || index < 0 || index >= current.childNodes.length) {
@@ -220,7 +230,7 @@ function lineageLenOf(node) {
  *
  * @param {Node} root - Editor root (scope boundary)
  * @param {Node} node - Target node
- * @returns {{path:number[],lineage:Array<{tag:string,len:number}>}|null} Path plus lineage, or null when unmappable
+ * @returns {{path:Array<number|'shadow'>,lineage:Array<{tag:string,len:number}>}|null} Path plus lineage, or null when unmappable
  */
 export function lineageFromRoot(root, node) {
   try {
@@ -230,6 +240,12 @@ export function lineageFromRoot(root, node) {
     const lineage = [{ tag: lineageTagOf(root), len: lineageLenOf(root) }];
     let current = root;
     for (const index of path) {
+      if (index === 'shadow') {
+        current = current.shadowRoot;
+        if (!current) return null;
+        lineage.push({ tag: lineageTagOf(current), len: lineageLenOf(current) });
+        continue;
+      }
       if (!current.childNodes || index >= current.childNodes.length) return null;
       current = current.childNodes[index];
       lineage.push({ tag: lineageTagOf(current), len: lineageLenOf(current) });
@@ -248,7 +264,7 @@ export function lineageFromRoot(root, node) {
  * index, or terminal-node mismatch fails closed (no text-search relocation).
  *
  * @param {Node} root - Editor root (scope boundary)
- * @param {number[]} path - Child-index path to resolve
+ * @param {Array<number|'shadow'>} path - Child-index path with optional shadow crossing markers
  * @param {Array<{tag:string,len:number}>|null} lineage - Structural facts, or null for legacy shape
  * @returns {Node|null} Live container, or null when the structure drifted
  */
@@ -269,6 +285,11 @@ function resolveEndpointWithLineage(root, path, lineage) {
     if (!levelMatches(current, lineage[0])) return null;
     for (let depth = 0; depth < path.length; depth++) {
       const index = path[depth];
+      if (index === 'shadow') {
+        current = current.shadowRoot;
+        if (!current || !levelMatches(current, lineage[depth + 1])) return null;
+        continue;
+      }
       if (!Number.isInteger(index) || index < 0
         || !current.childNodes || index >= current.childNodes.length) {
         return null;
@@ -294,7 +315,7 @@ export function isValidContentEditableBookmark(bookmark) {
   if (!bookmark || typeof bookmark !== 'object') return false;
   const { startPath, startOffset, endPath, endOffset } = bookmark;
   const validPath = (path) => Array.isArray(path)
-    && path.every((index) => typeof index === 'number' && Number.isInteger(index) && index >= 0);
+    && path.every((index) => index === 'shadow' || (typeof index === 'number' && Number.isInteger(index) && index >= 0));
   const validOffset = (offset) => typeof offset === 'number' && Number.isInteger(offset) && offset >= 0;
   const validLineage = (lineage, path) => lineage == null
     || (Array.isArray(lineage) && lineage.length === (path?.length ?? -1) + 1
@@ -313,20 +334,77 @@ export function isValidContentEditableBookmark(bookmark) {
  * callers must extract paths/text synchronously.
  *
  * @param {HTMLElement} root - Editor root element
- * @returns {{range: Range, text: string}|null} Cloned range + canonical selected text, or null
+ * @returns {{range: Range, text: string}|{invalid:true}|null} Cloned range + canonical selected text, invalid for an unresolvable non-collapsed selection, or null when no range is selected
  */
 export function getContentEditableSelection(root) {
   try {
     if (!root || typeof window === 'undefined') return null;
     const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
-    const liveRange = selection.getRangeAt(0);
-    // Containment: both endpoints must live inside the target editor.
-    if (!root.contains(liveRange.startContainer) || !root.contains(liveRange.endContainer)) {
-      logger.debug('getContentEditableSelection: selection outside target, using full scope');
-      return null;
+    if (!selection || selection.isCollapsed) return null;
+    const openRoots = [];
+    const ancestorShadowHosts = [];
+    let ancestor = root;
+    while (ancestor) {
+      const shadowRoot = ancestor.getRootNode?.();
+      if (!shadowRoot?.host || shadowRoot.mode !== 'open') break;
+      openRoots.unshift(shadowRoot);
+      ancestorShadowHosts.unshift(shadowRoot.host);
+      ancestor = shadowRoot.host;
     }
-    const range = liveRange.cloneRange();
+    const discoverRoots = (node) => {
+      if (node.shadowRoot?.mode === 'open') {
+        if (!openRoots.includes(node.shadowRoot)) openRoots.push(node.shadowRoot);
+        discoverRoots(node.shadowRoot);
+      }
+      node.childNodes?.forEach(discoverRoots);
+    };
+    discoverRoots(root);
+    let liveRange = null;
+    if (typeof selection.getComposedRanges === 'function' && openRoots.length) {
+      const composed = selection.getComposedRanges({ shadowRoots: openRoots });
+      const selected = composed?.[0];
+      if (selected) {
+        const range = document.createRange();
+        range.setStart(selected.startContainer, selected.startOffset);
+        range.setEnd(selected.endContainer, selected.endOffset);
+        liveRange = range;
+      }
+    }
+    if (!liveRange && selection.rangeCount) liveRange = selection.getRangeAt(0).cloneRange();
+    const composedContains = (node) => {
+      let current = node;
+      while (current) {
+        if (current === root) return true;
+        if (current.parentNode) current = current.parentNode;
+        else if (current.nodeType === 11 && current.host?.shadowRoot === current) current = current.host;
+        else return false;
+      }
+      return false;
+    };
+    const definitelyOutside = (node) => !!node
+      && node.ownerDocument === root.ownerDocument
+      && (typeof node.isConnected === 'boolean'
+        ? node.isConnected
+        : node.getRootNode?.()?.ownerDocument === root.ownerDocument)
+      && !composedContains(node);
+    const bothDefinitelyOutside = (start, end) =>
+      definitelyOutside(start) && definitelyOutside(end);
+    // Missing shadowRoots retarget composed endpoints to their host; that is
+    // not a usable selected range and must not degrade to full-field capture.
+    const retargeted = openRoots.some((shadowRoot) =>
+      liveRange?.startContainer === shadowRoot.host || liveRange?.endContainer === shadowRoot.host);
+    if (!liveRange) {
+      return { invalid: true };
+    }
+    if (retargeted) return { invalid: true };
+    if (!composedContains(liveRange.startContainer) || !composedContains(liveRange.endContainer)) {
+      if (bothDefinitelyOutside(liveRange.startContainer, liveRange.endContainer)
+          && !liveRange.intersectsNode(root)
+          && !ancestorShadowHosts.some((host) => liveRange.intersectsNode(host))) return null;
+      logger.debug('getContentEditableSelection: selection outside or unresolved');
+      return { invalid: true };
+    }
+    const range = liveRange;
     const fragment = range.cloneContents();
     const wrapper = document.createElement('div');
     wrapper.appendChild(fragment);
@@ -335,8 +413,8 @@ export function getContentEditableSelection(root) {
     // empty source with caller validation declining to translate is fine.
     return { range, text: serializeContentEditableText(wrapper) };
   } catch (error) {
-    logger.warn('getContentEditableSelection error, using full scope', error);
-    return null;
+    logger.warn('getContentEditableSelection error, refusing scope escalation', error);
+    return { invalid: true };
   }
 }
 

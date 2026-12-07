@@ -135,6 +135,7 @@ vi.mock('@/shared/error-management/ErrorHandler.js', () => ({
 vi.mock('@/shared/constants/detection.js', () => ({
   INPUT_TYPES: {
     ALL_TEXT_FIELDS: ['text', 'search', 'tel', 'url', 'email', 'password', 'number'],
+    DOUBLE_CLICK_ICON_ELIGIBLE: ['text', 'search'],
   },
 }));
 
@@ -192,6 +193,10 @@ function createEvent(key = '/', modifiers = {}) {
   });
 }
 
+function dispatchFieldEvent(target, event) {
+  target.dispatchEvent(event);
+}
+
 describe('Ctrl+/ dispatch characterization', () => {
   let coordinator;
   let handler;
@@ -242,7 +247,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     const stopPropagation = vi.spyOn(event, 'stopPropagation');
     const stopImmediatePropagation = vi.spyOn(event, 'stopImmediatePropagation');
 
-    document.dispatchEvent(event);
+    dispatchFieldEvent(textarea, event);
     await nextTask();
     await nextTask();
 
@@ -259,10 +264,10 @@ describe('Ctrl+/ dispatch characterization', () => {
   it('scales one canonical execution per separate physical Ctrl+/ event', async () => {
     await activateShortcutWiring();
 
-    document.dispatchEvent(createEvent());
+    dispatchFieldEvent(textarea, createEvent());
     await nextTask();
     await nextTask();
-    document.dispatchEvent(createEvent());
+    dispatchFieldEvent(textarea, createEvent());
     await nextTask();
     await nextTask();
 
@@ -274,7 +279,7 @@ describe('Ctrl+/ dispatch characterization', () => {
   it('does not start Field translation for unrelated keydown', async () => {
     await activateShortcutWiring();
 
-    document.dispatchEvent(createEvent('a'));
+    dispatchFieldEvent(textarea, createEvent('a'));
     await nextTask();
     await nextTask();
 
@@ -290,10 +295,10 @@ describe('Ctrl+/ dispatch characterization', () => {
     const firstEscape = createEvent('Escape');
     const secondEscape = createEvent('Escape');
 
-    document.dispatchEvent(createEvent());
-    document.dispatchEvent(firstEscape);
+    dispatchFieldEvent(textarea, createEvent());
+    dispatchFieldEvent(textarea, firstEscape);
     await nextTask();
-    document.dispatchEvent(secondEscape);
+    dispatchFieldEvent(textarea, secondEscape);
     await nextTask();
 
     expect(mocks.translateFieldViaSmartHandler).not.toHaveBeenCalled();
@@ -327,13 +332,13 @@ describe('Ctrl+/ dispatch characterization', () => {
 
     const revertExecute = vi.spyOn(shortcutManager.revertShortcut, 'execute').mockResolvedValue({ success: true });
 
-    document.dispatchEvent(createEvent('Escape'));
+    dispatchFieldEvent(textarea, createEvent('Escape'));
     await nextTask();
-    document.dispatchEvent(createEvent('Escape'));
+    dispatchFieldEvent(textarea, createEvent('Escape'));
     await nextTask();
     await vi.waitFor(() => expect(revertExecute).toHaveBeenCalledTimes(1));
 
-    document.dispatchEvent(createEvent());
+    dispatchFieldEvent(textarea, createEvent());
     await nextTask();
     await nextTask();
 
@@ -380,7 +385,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     });
     await coordinator.initialize();
 
-    document.dispatchEvent(createEvent());
+    dispatchFieldEvent(textarea, createEvent());
     await nextTask();
     await nextTask();
 
@@ -398,7 +403,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     });
     await coordinator.initialize();
 
-    document.dispatchEvent(createEvent('t', { ctrlKey: false, altKey: true }));
+    dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true }));
     await nextTask();
     await nextTask();
 
@@ -411,7 +416,7 @@ describe('Ctrl+/ dispatch characterization', () => {
   it('does not load shortcut feature for an unrelated key before lazy initialization', async () => {
     await coordinator.initialize();
 
-    document.dispatchEvent(createEvent('a'));
+    dispatchFieldEvent(textarea, createEvent('a'));
     await nextTask();
 
     expect(mocks.loadFeature).not.toHaveBeenCalled();
@@ -422,7 +427,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     changeSetting('TEXT_FIELD_SHORTCUT', 'Alt+T');
     await coordinator.initialize();
 
-    document.dispatchEvent(createEvent('t', { ctrlKey: false, altKey: true, repeat: true }));
+    dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true, repeat: true }));
     await nextTask();
 
     expect(mocks.loadFeature).not.toHaveBeenCalled();
@@ -440,9 +445,9 @@ describe('Ctrl+/ dispatch characterization', () => {
     expect(shortcutManager.shortcuts.has('escape')).toBe(true);
     expect(shortcutManager.shortcuts.has('a')).toBe(false);
 
-    document.dispatchEvent(createEvent());
-    document.dispatchEvent(createEvent('t', { ctrlKey: false, altKey: true, repeat: true }));
-    document.dispatchEvent(createEvent('t', { ctrlKey: false, altKey: true }));
+    dispatchFieldEvent(textarea, createEvent());
+    dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true, repeat: true }));
+    dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true }));
     await nextTask();
     await nextTask();
 
@@ -469,7 +474,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     expect(shortcutManager.shortcuts.has('Ctrl+/')).toBe(false);
     expect(shortcutManager.shortcuts.get('Alt+t')).toBe(fieldShortcut);
 
-    document.dispatchEvent(createEvent('t', { ctrlKey: false, altKey: true }));
+    dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true }));
     await nextTask();
     await nextTask();
 
@@ -522,8 +527,8 @@ describe('Ctrl+/ dispatch characterization', () => {
     changeSetting('TEXT_FIELD_SHORTCUT', 'Cmd+Shift+T');
     await activateShortcutWiring();
 
-    document.dispatchEvent(createEvent('t', { ctrlKey: true, shiftKey: true }));
-    document.dispatchEvent(createEvent('t', { metaKey: true, shiftKey: true }));
+    dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: true, shiftKey: true }));
+    dispatchFieldEvent(textarea, createEvent('t', { metaKey: true, shiftKey: true }));
     await nextTask();
     await nextTask();
 

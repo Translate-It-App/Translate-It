@@ -14,6 +14,15 @@ export function getEventOrigin(event, composedPath = null) {
   return path?.[0] || event?.target || null;
 }
 
+export function getOpenShadowRoots(event) {
+  if (typeof event?.composedPath !== 'function') return [];
+  try {
+    return [...new Set(event.composedPath().filter((node) => node?.host && node.mode === 'open'))];
+  } catch {
+    return [];
+  }
+}
+
 export function isExtensionShadowUiEvent(event, origin) {
   if (!origin || origin === event?.target || typeof event?.composedPath !== 'function') return false;
   try {

@@ -64,7 +64,7 @@ export function useContentAppTextFieldIcons(tracker) {
     // Listen for TextFieldIcon registration
     tracker.addEventListener(pageEventBus, 'add-field-icon', (detail) => {
       // SECURITY/DUPLICATION FIX: Only handle the icon if it's meant for this specific frame.
-      const isForThisFrame = detail.targetElement && document.contains(detail.targetElement);
+      const isForThisFrame = detail.targetElement?.ownerDocument === document && detail.targetElement.isConnected;
       
       if (!isForThisFrame) {
         logger.debug('Field icon requested, but target element is not in this frame. Skipping.');
