@@ -16,7 +16,7 @@ vi.mock('@/shared/logging/logConstants.js', () => ({
 
 import { smartTextReplacement } from './index.js';
 import { captureFieldTranslationSource, getFieldSourceScope } from './fieldSourceSnapshot.js';
-import { serializeContentEditableText, resolveScopedContentEditable } from './contentEditableScope.js';
+import { serializeContentEditableText } from './contentEditableScope.js';
 
 function makeCE(html) {
   const el = document.createElement('div');
@@ -236,13 +236,18 @@ describe('smartTextReplacement contentEditable scope', () => {
     document.body.removeChild(field);
   });
 
-  it('captures and replaces only a shadow-DOM selection after the live selection moves', async () => {
+  it('replaces the captured selection in an editor nested in open shadow roots', async () => {
+    const outerHost = document.createElement('div');
+    const outerShadow = outerHost.attachShadow({ mode: 'open' });
+    const innerHost = document.createElement('div');
+    const innerShadow = innerHost.attachShadow({ mode: 'open' });
     const field = makeCE('');
-    const shadow = field.attachShadow({ mode: 'open' });
-    const text = document.createTextNode('before selected after');
-    shadow.appendChild(text);
+    const text = document.createTextNode('before selected after ');
     const elsewhere = document.createTextNode('elsewhere');
-    field.appendChild(elsewhere);
+    field.append(text, elsewhere);
+    innerShadow.appendChild(field);
+    outerShadow.appendChild(innerHost);
+    document.body.appendChild(outerHost);
     const range = document.createRange();
     range.setStart(text, 7);
     range.setEnd(text, 15);
@@ -255,33 +260,33 @@ describe('smartTextReplacement contentEditable scope', () => {
       getRangeAt() { return liveRange; },
       toString() { return liveRange?.toString() ?? ''; },
       getComposedRanges: vi.fn(({ shadowRoots }) => {
-        expect(shadowRoots).toEqual([shadow]);
+        expect(shadowRoots).toEqual([outerShadow, innerShadow]);
         return [{ startContainer: text, startOffset: 7, endContainer: text, endOffset: 15 }];
       }),
     };
     vi.spyOn(window, 'getSelection').mockReturnValue(selection);
-    const snapshot = captureFieldTranslationSource(field);
-    const fieldSource = getFieldSourceScope(null, snapshot.sourceSnapshot);
-    expect(snapshot.text).toBe('selected');
+    try {
+      const snapshot = captureFieldTranslationSource(field);
+      const fieldSource = getFieldSourceScope(null, snapshot.sourceSnapshot);
+      expect(snapshot.text).toBe('selected');
 
-    // The browser selection may move while translation is pending.
-    const moved = document.createRange();
-    moved.setStart(elsewhere, 0);
-    moved.collapse(true);
-    liveRange = moved;
-    const result = resolveScopedContentEditable(field, {
-      isCurrent: () => true,
-      fieldSource,
-    });
+      // The browser selection may move while translation is pending.
+      const moved = document.createRange();
+      moved.setStart(elsewhere, 0);
+      moved.collapse(true);
+      liveRange = moved;
+      const result = await smartTextReplacement(field, 'translated', null, null, true, {
+        isCurrent: () => true,
+        fieldSource,
+      });
 
-    expect(result).toEqual({ refused: false, restored: true });
-    const replacementRange = selection.getRangeAt(0);
-    replacementRange.deleteContents();
-    replacementRange.insertNode(document.createTextNode('translated'));
-    expect(shadow.textContent).toBe('before translated after');
-    expect(elsewhere.textContent).toBe('elsewhere');
-    vi.restoreAllMocks();
-    document.body.removeChild(field);
+      expect(field.textContent).toBe('before translated after elsewhere');
+      expect(elsewhere.textContent).toBe('elsewhere');
+      expect(result).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      outerHost.remove();
+    }
   });
 
   it('applies a full CE replace and preserves multiline structure both directions', async () => {

@@ -231,6 +231,31 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts only connected add-field-icon targets owned by this document', () => {
+    const previousPageEventBus = window.pageEventBus;
+    window.pageEventBus = {};
+    const listeners = new Map();
+    const icon = withSetup(() => useContentAppTextFieldIcons({
+      addEventListener: (_target, event, handler) => listeners.set(event, handler),
+    }));
+    const addFieldIcon = listeners.get('add-field-icon');
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowTarget = document.createElement('textarea');
+    shadow.appendChild(shadowTarget);
+    document.body.appendChild(host);
+    const detachedTarget = document.createElement('textarea');
+    const otherDocumentTarget = document.implementation.createHTMLDocument().createElement('textarea');
+
+    addFieldIcon({ id: 'shadow', targetElement: shadowTarget });
+    addFieldIcon({ id: 'detached', targetElement: detachedTarget });
+    addFieldIcon({ id: 'other-document', targetElement: otherDocumentTarget });
+
+    expect(icon.activeIcons.value.map(({ id }) => id)).toEqual(['shadow']);
+    host.remove();
+    window.pageEventBus = previousPageEventBus;
+  });
+
   it('characterizes direct window dispatch through PageEventBus listener', async () => {
     const detail = { id: 'icon-raw-window', source: 'external' };
     registerIcon(detail.id);
