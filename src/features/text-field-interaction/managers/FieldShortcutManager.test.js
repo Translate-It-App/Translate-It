@@ -656,6 +656,46 @@ describe('FieldShortcutManager', () => {
       document.body.removeChild(el);
     });
 
+    it('reports failed field application without duplicating its notification', async () => {
+      const el = document.createElement('textarea');
+      el.value = 'hello';
+      document.body.append(el);
+      el.focus();
+      mockTranslateFieldViaSmartHandler.mockResolvedValueOnce({
+        success: false,
+        error: 'Field application failed',
+        notificationHandled: true,
+      });
+
+      const result = await executeFocusedField();
+
+      expect(result).toMatchObject({ success: false, error: 'Field application failed' });
+      expect(errorHandler.handle).not.toHaveBeenCalled();
+      el.remove();
+    });
+
+    it('notifies once when field application failure has no existing notification', async () => {
+      const el = document.createElement('textarea');
+      el.value = 'hello';
+      document.body.append(el);
+      el.focus();
+      mockTranslateFieldViaSmartHandler.mockResolvedValueOnce({
+        success: false,
+        error: 'Field application failed',
+        notificationHandled: false,
+      });
+
+      const result = await executeFocusedField();
+
+      expect(result).toMatchObject({ success: false, error: 'Field application failed' });
+      expect(errorHandler.handle).toHaveBeenCalledTimes(1);
+      expect(errorHandler.handle).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Field application failed' }),
+        expect.objectContaining({ context: 'ctrl-slash-shortcut', showToast: true })
+      );
+      el.remove();
+    });
+
     it('sends only the selected substring with its request-time range (selection scope)', async () => {
       const el = document.createElement('textarea');
       el.value = 'Hello سلام world';

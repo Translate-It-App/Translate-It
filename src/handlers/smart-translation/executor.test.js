@@ -83,4 +83,38 @@ describe('applyTranslation canonical Field scope', () => {
 
     document.body.removeChild(field);
   });
+
+  it('does not invoke a strategy when the owned target disconnects during loading', async () => {
+    const field = document.createElement('textarea');
+    field.value = 'hello';
+    document.body.append(field);
+    let resolveStrategy;
+    const loader = vi.spyOn(strategyLoaders, 'DefaultStrategy').mockImplementation(() => (
+      new Promise((resolve) => { resolveStrategy = resolve; })
+    ));
+
+    try {
+      const application = applyTranslation('translated', null, 'default', null, field, null, {
+        isCurrent: () => field.isConnected,
+        fieldSource: {
+          scope: 'full',
+          targetKind: 'native',
+          range: null,
+          bookmark: null,
+          expectedSourceText: 'hello',
+        },
+      });
+      await vi.waitFor(() => expect(resolveStrategy).toBeTypeOf('function'));
+      field.remove();
+      resolveStrategy({ default: class {
+        async updateElement(...args) { strategyCalls.push(args); return true; }
+      } });
+
+      await expect(application).resolves.toMatchObject({ applied: false, mode: 'stale' });
+      expect(strategyCalls).toHaveLength(0);
+    } finally {
+      loader.mockRestore();
+      field.remove();
+    }
+  });
 });

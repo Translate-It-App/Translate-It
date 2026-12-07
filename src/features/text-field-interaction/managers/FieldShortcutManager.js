@@ -217,12 +217,30 @@ export class FieldShortcutManager {
       }
       this.logger.debug('Translating field text');
 
-      await translateFieldViaSmartHandler({
+      const translationResult = await translateFieldViaSmartHandler({
         text: snapshot.text,
         target,
         selectionRange: snapshot.selectionRange,
         sourceSnapshot: snapshot.sourceSnapshot,
       });
+
+      if (translationResult?.success === false) {
+        if (!translationResult.notificationHandled) {
+          await ErrorHandler.getInstance().handle(
+            new Error(translationResult.error || 'Field application failed'),
+            {
+              type: ErrorTypes.TRANSLATION_FAILED,
+              context: 'ctrl-slash-shortcut',
+              showToast: true,
+            }
+          );
+        }
+        return {
+          success: false,
+          error: translationResult.error || 'Translation failed',
+          type: 'ctrl-slash',
+        };
+      }
 
       this.logger.debug('Translation completed successfully');
       return {
