@@ -5,6 +5,9 @@
 
 // HTML Input Types for text field detection
 export const INPUT_TYPES = {
+  // Input types eligible for double-click translation icons
+  DOUBLE_CLICK_ICON_ELIGIBLE: ['text', 'search'],
+
   // Standard text input types
   TEXT_FIELD: ['text', 'email', 'password', 'search', 'url', 'tel', 'number'],
 

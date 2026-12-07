@@ -80,6 +80,10 @@ vi.mock('@/core/memory/ResourceTracker.js', () => ({
 // 2. Import after mocks
 import { TextFieldDoubleClickHandler } from './TextFieldDoubleClickHandler.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
+import { getActiveSelectionIconOnTextfieldsAsync } from '@/shared/config/config.js';
+import { UI_HOST_IDS } from '@/shared/constants/ui.js';
+import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
+import { findTextField, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
 
 describe('TextFieldDoubleClickHandler', () => {
   let handler;
@@ -126,6 +130,32 @@ describe('TextFieldDoubleClickHandler', () => {
     expect(handler.positionCalculator.cleanup).toHaveBeenCalled();
   });
 
+  it('removes interaction capture listeners over repeated activation cycles', async () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    await handler.activate();
+    await handler.deactivate();
+    await handler.activate();
+    await handler.deactivate();
+
+    for (const event of ['pointerdown', 'focusin']) {
+      expect(addSpy.mock.calls.filter(([name]) => name === event)).toHaveLength(2);
+      expect(removeSpy.mock.calls.filter(([name, , options]) => name === event && options?.capture)).toHaveLength(4);
+    }
+  });
+
+  it('removes interaction capture listeners when activation fails after registering them', async () => {
+    vi.spyOn(ErrorHandler, 'getInstance').mockReturnValue({ handle: vi.fn() });
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+    handler.positionCalculator.setupMouseTracking.mockImplementation(() => {
+      throw new Error('setup failed');
+    });
+
+    await expect(handler.activate()).resolves.toBe(false);
+    expect(removeSpy).toHaveBeenCalledWith('pointerdown', handler.handleInteractionStart, { capture: true });
+    expect(removeSpy).toHaveBeenCalledWith('focusin', handler.handleInteractionStart, { capture: true });
+  });
+
   describe('isTextField', () => {
     it('should identify textarea as text field', () => {
       const el = document.createElement('textarea');
@@ -145,6 +175,65 @@ describe('TextFieldDoubleClickHandler', () => {
       parent.appendChild(child);
       expect(handler.isTextField(child)).toBe(true);
     });
+
+    it.each(['text', 'search', 'email', 'password', 'url', 'tel', 'number', 'date'])(
+      'keeps input[type="%s"] recognized while applying the icon allowlist', (type) => {
+        const field = document.createElement('input');
+        field.type = type;
+        expect(handler.isTextField(field)).toBe(true);
+        expect(isTextFieldIconEligible(field)).toBe(['text', 'search'].includes(type));
+      });
+
+    it.each(['light DOM', 'nested open Shadow DOM'])('applies icon eligibility in %s', (scope) => {
+      const host = document.body.appendChild(document.createElement('div'));
+      let root = host;
+      if (scope === 'nested open Shadow DOM') {
+        root = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'))
+          .attachShadow({ mode: 'open' });
+      }
+      const fields = ['text', 'search', 'email', 'password', 'url', 'tel', 'number', 'date'].map((type) => {
+        const input = document.createElement('input');
+        input.type = type;
+        root.append(input);
+        return input;
+      });
+      const textarea = root.appendChild(document.createElement('textarea'));
+      const plaintext = root.appendChild(document.createElement('div'));
+      plaintext.setAttribute('contenteditable', 'plaintext-only');
+
+      try {
+        expect(fields.every((field) => handler.isTextField(field))).toBe(true);
+        expect(fields.map(isTextFieldIconEligible)).toEqual([
+          true, true, false, false, false, false, false, false,
+        ]);
+        expect(isTextFieldIconEligible(textarea)).toBe(true);
+        expect(isTextFieldIconEligible(plaintext)).toBe(true);
+      } finally {
+        host.remove();
+      }
+    });
+
+    it.each(['light DOM', 'nested open Shadow DOM'])(
+      'rejects a checkbox nested in contenteditable in %s while recognizing its ancestor', (scope) => {
+        const host = document.body.appendChild(document.createElement('div'));
+        let root = host;
+        if (scope === 'nested open Shadow DOM') {
+          root = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'))
+            .attachShadow({ mode: 'open' });
+        }
+        const editor = root.appendChild(document.createElement('div'));
+        editor.setAttribute('contenteditable', 'true');
+        const input = editor.appendChild(document.createElement('input'));
+        input.type = 'checkbox';
+
+        try {
+          expect(findTextField(input)).toBe(editor);
+          expect(handler.isTextField(input)).toBe(true);
+          expect(isTextFieldIconEligible(input)).toBe(false);
+        } finally {
+          host.remove();
+        }
+      });
   });
 
   describe('Double Click Processing', () => {
@@ -152,42 +241,414 @@ describe('TextFieldDoubleClickHandler', () => {
       await handler.activate();
     });
 
+    it.each([
+      ['enabled', true, false],
+      ['disabled', false, false],
+      ['field removed during delay', true, true],
+    ])('handles a composed double-click with %s', async (_label, enabled, removeDuringDelay) => {
+      getActiveSelectionIconOnTextfieldsAsync.mockResolvedValueOnce(enabled);
+      const host = document.body.appendChild(document.createElement('div'));
+      const innerHost = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+      const field = innerHost.attachShadow({ mode: 'open' }).appendChild(document.createElement('textarea'));
+      field.value = 'field selection';
+      field.focus();
+      field.setSelectionRange(0, 5);
+      const event = new MouseEvent('dblclick', { bubbles: true, composed: true, clientX: 100, clientY: 200 });
+
+      try {
+        field.dispatchEvent(event);
+        expect(event.composedPath()).toEqual([]);
+        if (removeDuringDelay) {
+          await vi.advanceTimersByTimeAsync(100);
+          field.remove();
+        }
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(getActiveSelectionIconOnTextfieldsAsync).toHaveBeenCalledOnce();
+        if (enabled && !removeDuringDelay) {
+          expect(pageEventBus.emit).toHaveBeenCalledExactlyOnceWith('global-selection-change', expect.objectContaining({
+            text: 'field',
+            position: expect.objectContaining({ x: 84, y: 210 }),
+            options: expect.objectContaining({ isTextField: true }),
+          }));
+        } else {
+          expect(pageEventBus.emit).not.toHaveBeenCalled();
+        }
+      } finally {
+        host.remove();
+      }
+    });
+
+    it.each(['extension editor', 'password input', 'email input'])('ignores double-clicks on a shadow %s', async (kind) => {
+      const host = document.createElement('div');
+      if (kind === 'extension editor') host.id = UI_HOST_IDS.MAIN;
+      document.body.append(host);
+      const field = document.createElement(kind === 'extension editor' ? 'textarea' : 'input');
+      if (kind === 'password input') field.type = 'password';
+      if (kind === 'email input') field.type = 'email';
+      host.attachShadow({ mode: 'open' }).append(field);
+      field.value = 'source draft';
+      if (kind !== 'email input') field.setSelectionRange(0, 6);
+      try {
+        field.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true, clientX: 100, clientY: 200 }));
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        host.remove();
+      }
+    });
+
+    it('continues recognizing email inputs as text fields without enabling their icon', async () => {
+      const field = document.body.appendChild(document.createElement('input'));
+      field.type = 'email';
+      field.value = 'person@example.com';
+      field.focus();
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        expect(handler.isTextField(field)).toBe(true);
+        await handler.handleDoubleClick(event);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(getActiveSelectionIconOnTextfieldsAsync).not.toHaveBeenCalled();
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+      }
+    });
+
+    it.each(['email', 'password', 'url', 'tel', 'number', 'date'])(
+      'does not request icon settings or emit translation for input[type="%s"]', async (type) => {
+        const field = document.body.appendChild(document.createElement('input'));
+        field.type = type;
+        field.focus();
+        const event = new MouseEvent('dblclick', { bubbles: true });
+        Object.defineProperty(event, 'target', { value: field });
+
+        try {
+          expect(handler.isTextField(field)).toBe(true);
+          await handler.handleDoubleClick(event);
+          expect(getActiveSelectionIconOnTextfieldsAsync).not.toHaveBeenCalled();
+          expect(pageEventBus.emit).not.toHaveBeenCalled();
+        } finally {
+          field.remove();
+        }
+      });
+
     it('should process double click on textarea', async () => {
-      const el = document.createElement('textarea');
+      const el = document.body.appendChild(document.createElement('textarea'));
       el.value = 'hello world';
-      // In jsdom, we might need to mock selectionStart/End if they don't behave
-      el.selectionStart = 0;
-      el.selectionEnd = 5;
-      
+      el.focus();
+      el.setSelectionRange(0, 5);
+
       const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
       Object.defineProperty(event, 'target', { value: el });
       
-      await handler.handleDoubleClick(event);
-      
-      // Advance timers for the 150ms delay
-      await vi.advanceTimersByTimeAsync(200);
-      
-      expect(pageEventBus.emit).toHaveBeenCalledWith('global-selection-change', expect.objectContaining({
-        text: 'hello',
-        position: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
-        options: expect.objectContaining({ ctrlPressed: true, isTextField: true })
-      }));
+      try {
+        await handler.handleDoubleClick(event);
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).toHaveBeenCalledWith('global-selection-change', expect.objectContaining({
+          text: 'hello',
+          position: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+          options: expect.objectContaining({ ctrlPressed: true, isTextField: true })
+        }));
+      } finally {
+        el.remove();
+      }
     });
 
     it('should ignore double click if typing is active', async () => {
       window.translateItTextFieldTypingActive = true;
-      
-      const el = document.createElement('textarea');
+      const el = document.body.appendChild(document.createElement('textarea'));
       const event = new MouseEvent('dblclick', { bubbles: true });
       Object.defineProperty(event, 'target', { value: el });
-      
-      await handler.handleDoubleClick(event);
-      
-      vi.advanceTimersByTime(200);
-      
-      expect(pageEventBus.emit).not.toHaveBeenCalled();
-      
-      window.translateItTextFieldTypingActive = false;
+
+      try {
+        await handler.handleDoubleClick(event);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        el.remove();
+        window.translateItTextFieldTypingActive = false;
+      }
+    });
+
+    it('does not show a delayed icon after focus moves to another field', async () => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      const otherField = document.body.appendChild(document.createElement('textarea'));
+      field.value = 'hello';
+      field.focus();
+      field.setSelectionRange(0, 5);
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        await handler.handleDoubleClick(event);
+        otherField.focus();
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+        otherField.remove();
+      }
+    });
+
+    it.each(['light DOM', 'the same shadow root'])('does not reuse input offsets after page text selection in %s', async (scope) => {
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = scope === 'light DOM' ? host : host.attachShadow({ mode: 'open' });
+      const field = root.appendChild(document.createElement('textarea'));
+      const pageText = root.appendChild(document.createElement('p'));
+      pageText.textContent = 'ordinary page text';
+      field.value = 'hello';
+      field.focus();
+      field.setSelectionRange(0, 5);
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        await handler.handleDoubleClick(event);
+        const range = document.createRange();
+        range.selectNodeContents(pageText);
+        vi.stubGlobal('getSelection', () => ({
+          isCollapsed: false,
+          rangeCount: 1,
+          getRangeAt: () => range,
+          toString: () => 'ordinary page text'
+        }));
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        host.remove();
+      }
+    });
+
+    it('allows native selection text when its range belongs to the focused field', async () => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      field.value = 'hello';
+      field.focus();
+      field.setSelectionRange(0, 5);
+      const range = document.createRange();
+      range.setStart(field, 0);
+      range.setEnd(field, 0);
+      vi.stubGlobal('getSelection', () => ({
+        isCollapsed: false,
+        rangeCount: 1,
+        getRangeAt: () => range,
+        toString: () => 'hello'
+      }));
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        await handler.handleDoubleClick(event);
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).toHaveBeenCalledWith('global-selection-change', expect.objectContaining({
+          text: 'hello',
+          options: expect.objectContaining({ isTextField: true })
+        }));
+      } finally {
+        field.remove();
+      }
+    });
+
+    it('accepts composed ranges despite retargeted endpoints and rejects unrelated siblings', () => {
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = host.attachShadow({ mode: 'open' });
+      const field = root.appendChild(document.createElement('div'));
+      field.contentEditable = 'true';
+      const fieldText = field.appendChild(document.createTextNode('editable text'));
+      const sibling = root.appendChild(document.createElement('p'));
+      const siblingText = sibling.appendChild(document.createTextNode('page text'));
+      const range = document.createRange();
+      range.selectNodeContents(fieldText);
+      const selection = {
+        anchorNode: host, focusNode: host, isCollapsed: false, rangeCount: 1,
+        getRangeAt: () => ({ startContainer: host, endContainer: host }), toString: () => 'editable',
+        getComposedRanges: vi.fn(() => [{ startContainer: fieldText, endContainer: fieldText }]),
+      };
+
+      try {
+        expect(handler.isSelectionOwnedByField(selection, field)).toBe(true);
+        expect(selection.getComposedRanges).toHaveBeenCalledWith({ shadowRoots: [root] });
+        selection.getComposedRanges.mockReturnValue([
+          { startContainer: fieldText, endContainer: fieldText },
+          { startContainer: siblingText, endContainer: siblingText },
+        ]);
+        expect(handler.isSelectionOwnedByField(selection, field)).toBe(false);
+      } finally {
+        host.remove();
+      }
+    });
+
+    it('accepts native-field ownership without a range or getComposedRanges', () => {
+      const field = document.createElement('input');
+      field.type = 'text';
+      const selection = { rangeCount: 0, toString: () => 'native selection' };
+
+      expect(handler.isSelectionOwnedByField(selection, field)).toBe(true);
+    });
+
+    it('uses visible editable endpoints when composed ranges are unavailable', () => {
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = host.attachShadow({ mode: 'open' });
+      const field = root.appendChild(document.createElement('div'));
+      field.contentEditable = 'true';
+      const fieldText = field.appendChild(document.createTextNode('editable text'));
+      const sibling = root.appendChild(document.createElement('p'));
+      const siblingText = sibling.appendChild(document.createTextNode('page text'));
+      const range = document.createRange();
+      range.selectNodeContents(fieldText);
+      const selection = {
+        isCollapsed: false, rangeCount: 1, getRangeAt: () => range, toString: () => 'editable',
+      };
+
+      try {
+        expect(handler.isSelectionOwnedByField(selection, field)).toBe(true);
+        range.selectNodeContents(siblingText);
+        expect(handler.isSelectionOwnedByField(selection, field)).toBe(false);
+      } finally {
+        host.remove();
+      }
+    });
+
+    it('does not translate changed input offsets under the original double-click', async () => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      field.value = 'hello world';
+      field.focus();
+      field.setSelectionRange(0, 5);
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        await handler.handleDoubleClick(event);
+        field.setSelectionRange(6, 11);
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+      }
+    });
+
+    it('does not translate when an eligible input becomes ineligible while pending', async () => {
+      const field = document.body.appendChild(document.createElement('input'));
+      field.type = 'text';
+      field.value = 'hello world';
+      field.focus();
+      field.setSelectionRange(0, 5);
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        await handler.handleDoubleClick(event);
+        field.type = 'password';
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+      }
+    });
+
+    it.each(['settings check', 'selection delay'])('invalidates a null-snapshot double-click during the %s', async (phase) => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      field.value = 'hello';
+      field.focus();
+      field.setSelectionRange(0, 0);
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        const pending = handler.handleDoubleClick(event);
+        if (phase === 'selection delay') await pending;
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+        // Simulate the native selection change after keydown.
+        field.setSelectionRange(0, 1);
+        await pending;
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+      }
+    });
+
+    it.each(['light DOM', 'Shadow DOM'])('allows a clicked nested editable with its outer host focused in %s', async (scope) => {
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = scope === 'light DOM' ? host : host.attachShadow({ mode: 'open' });
+      const outer = root.appendChild(document.createElement('div'));
+      outer.contentEditable = 'true';
+      outer.tabIndex = 0;
+      const inner = outer.appendChild(document.createElement('div'));
+      inner.contentEditable = 'true';
+      const text = inner.appendChild(document.createTextNode('nested selection'));
+      outer.focus();
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 7);
+      vi.stubGlobal('getSelection', () => ({
+        anchorNode: text,
+        anchorOffset: 0,
+        focusNode: text,
+        focusOffset: 7,
+        isCollapsed: false,
+        rangeCount: 1,
+        getRangeAt: () => range,
+        toString: () => 'nested'
+      }));
+      const event = new MouseEvent('dblclick', { bubbles: true, composed: true, clientX: 100, clientY: 200 });
+
+      try {
+        inner.dispatchEvent(event);
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(outer.getRootNode().activeElement).toBe(outer);
+        expect(pageEventBus.emit).toHaveBeenCalledWith('global-selection-change', expect.objectContaining({
+          text: 'nested',
+          options: expect.objectContaining({ isTextField: true })
+        }));
+      } finally {
+        host.remove();
+      }
+    });
+
+    it('does not fall back to document selection when native input offsets are collapsed', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'draft';
+      field.setSelectionRange(0, 0);
+
+      await expect(handler.getSelectedTextFromField(field)).resolves.toBeNull();
+    });
+
+    it('does not let a pending settings check supersede a newer interaction', async () => {
+      let resolveSetting;
+      getActiveSelectionIconOnTextfieldsAsync.mockImplementationOnce(() =>
+        new Promise(resolve => { resolveSetting = resolve; }));
+      const field = document.body.appendChild(document.createElement('textarea'));
+      const pageText = document.body.appendChild(document.createElement('p'));
+      field.value = 'hello';
+      field.focus();
+      field.setSelectionRange(0, 5);
+      const event = new MouseEvent('dblclick', { bubbles: true, clientX: 100, clientY: 200 });
+      Object.defineProperty(event, 'target', { value: field });
+
+      try {
+        const pending = handler.handleDoubleClick(event);
+        pageText.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
+        resolveSetting(true);
+        await pending;
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(pageEventBus.emit).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+        pageText.remove();
+      }
     });
   });
 
