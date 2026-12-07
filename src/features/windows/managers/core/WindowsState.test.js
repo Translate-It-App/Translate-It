@@ -161,6 +161,91 @@ describe('WindowsState', () => {
     expect(deduplicated.canSubmitSelection).toBe(nextGuard);
   });
 
+  it('retains guards owned by history when active selection changes and releases them on clear', async () => {
+    const historyGuard = vi.fn().mockResolvedValue(true);
+    historyGuard.release = vi.fn();
+    const activeGuard = vi.fn();
+    activeGuard.release = vi.fn();
+    state.setActiveSelectionSubmission('window-a', 'source', historyGuard);
+    state.commitTranslation('source', { translatedText: 'result' }, { canSubmitSelection: historyGuard });
+
+    state.setActiveSelectionSubmission('window-b', 'other', activeGuard);
+
+    expect(historyGuard.release).not.toHaveBeenCalled();
+    await expect(historyGuard()).resolves.toBe(true);
+    state.clearTranslationHistory();
+    expect(historyGuard.release).toHaveBeenCalledTimes(1);
+    expect(activeGuard.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases replaced and pruned guards, but not guards still retained elsewhere', () => {
+    const firstGuard = vi.fn();
+    firstGuard.release = vi.fn();
+    const forwardGuard = vi.fn();
+    forwardGuard.release = vi.fn();
+    state.commitTranslation('one', { translatedText: 'uno' }, { canSubmitSelection: firstGuard });
+    state.commitTranslation('two', { translatedText: 'dos' }, { canSubmitSelection: forwardGuard });
+    state.navigateHistory('previous');
+    state.commitTranslation('branch', { translatedText: 'branche' });
+
+    expect(forwardGuard.release).toHaveBeenCalledTimes(1);
+    expect(firstGuard.release).not.toHaveBeenCalled();
+    state.reset();
+    expect(firstGuard.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases an active guard on reset', () => {
+    const guard = vi.fn();
+    guard.release = vi.fn();
+    state.setActiveSelectionSubmission('window-a', 'source', guard);
+
+    state.reset();
+
+    expect(guard.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the previous active guard available for a blocked-update rollback', () => {
+    const previousGuard = vi.fn();
+    previousGuard.release = vi.fn();
+    const provisionalGuard = vi.fn();
+    provisionalGuard.release = vi.fn();
+    state.setActiveSelectionSubmission('window-a', 'old', previousGuard);
+
+    state.setActiveSelectionSubmission('window-a', 'new', provisionalGuard);
+    expect(previousGuard.release).not.toHaveBeenCalled();
+    state.setActiveSelectionSubmission('window-a', 'old', previousGuard);
+
+    expect(state.activeSelectionSubmission.canSubmitSelection).toBe(previousGuard);
+    expect(previousGuard.release).not.toHaveBeenCalled();
+    expect(provisionalGuard.release).toHaveBeenCalledTimes(1);
+    state.reset();
+    expect(previousGuard.release).toHaveBeenCalledTimes(1);
+    expect(provisionalGuard.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases dismissed or replaced icon guards but preserves an icon-to-window handoff', () => {
+    const dismissedGuard = vi.fn();
+    dismissedGuard.release = vi.fn();
+    const replacementGuard = vi.fn();
+    replacementGuard.release = vi.fn();
+    state.setIconClickContext({ canSubmitSelection: dismissedGuard });
+    state.setIconClickContext({ canSubmitSelection: replacementGuard });
+    expect(dismissedGuard.release).toHaveBeenCalledTimes(1);
+    state.clearIconClickContext();
+    expect(replacementGuard.release).toHaveBeenCalledTimes(1);
+
+    const transitionGuard = vi.fn();
+    transitionGuard.release = vi.fn();
+    state.setIconClickContext({ canSubmitSelection: transitionGuard });
+    state.clearTranslationHistory();
+    state.setActiveSelectionSubmission('window-a', 'source', transitionGuard);
+    state.clearIconClickContext();
+
+    expect(transitionGuard.release).not.toHaveBeenCalled();
+    state.reset();
+    expect(transitionGuard.release).toHaveBeenCalledTimes(1);
+  });
+
   it('restores provider, source, languages and mode when navigating history', () => {
     state.commitTranslation('source', {
       translatedText: 'result', provider: 'chosen', requestedSourceLanguage: 'auto', requestedTargetLanguage: 'fa',

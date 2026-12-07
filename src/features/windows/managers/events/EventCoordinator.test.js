@@ -321,6 +321,22 @@ describe("EventCoordinator relay sink ownership", () => {
     expect(relay._sink).toBeNull();
   });
 
+  it("releases a delivered frame guard when display does not retain it", async () => {
+    const relay = getTextSelectionWindowRelay();
+    const channel = new MessageChannel();
+    const close = vi.spyOn(channel.port2, "close");
+    coordinator.setup();
+
+    await relay._deliver({
+      selectedText: "discarded selection",
+      position: { x: 1, y: 2 },
+      options: {},
+    }, {}, channel.port2);
+
+    expect(close).toHaveBeenCalledOnce();
+    channel.port1.close();
+  });
+
   it("cleanup never clears a replacement sink registered after setup", () => {
     const relay = getTextSelectionWindowRelay();
     coordinator.setup();
@@ -456,6 +472,34 @@ describe("EventCoordinator cross-frame outside-click resize handling", () => {
       { x: 1, y: 2 },
       { notifyContextInvalidation: true, canSubmitSelection },
     );
+  });
+
+  it("transfers the icon guard to the window before clearing the icon context", async () => {
+    const canSubmitSelection = vi.fn(() => true);
+    canSubmitSelection.release = vi.fn();
+    state.iconClickContext = {
+      iconId: "icon-1", text: "selected text", canSubmitSelection,
+    };
+    state.clearIconClickContext = () => {
+      state.iconClickContext = null;
+      if (state.activeSelectionSubmission?.canSubmitSelection !== canSubmitSelection) {
+        canSubmitSelection.release();
+      }
+    };
+    facade.displayManager._showWindow.mockImplementation((_text, _position, options) => {
+      state.activeSelectionSubmission = {
+        canSubmitSelection: options.canSubmitSelection,
+      };
+      return Promise.resolve();
+    });
+
+    await coordinator._handleIconClickFromVue({
+      id: "icon-1", position: { x: 1, y: 2 },
+    });
+
+    expect(state.iconClickContext).toBeNull();
+    expect(state.activeSelectionSubmission.canSubmitSelection).toBe(canSubmitSelection);
+    expect(canSubmitSelection.release).not.toHaveBeenCalled();
   });
 
   it("dismisses a blocked Vue icon before creating a loading window", async () => {
@@ -1645,6 +1689,87 @@ describe("EventCoordinator retry error boundary", () => {
       targetLanguage: "fa", requestedTargetLanguage: "fa",
       detectedSourceLanguage: null, providerDetectedSourceLanguage: null,
     });
+  });
+
+  it("restores the committed pair and provider after blocked settings changes before retry", async () => {
+    state.originalText = "committed source";
+    state.provider = "committed-provider";
+    state.windowLanguagePair = { sourceLanguage: "en", targetLanguage: "fr" };
+    state.translationHistory = [{
+      sourceText: "committed source",
+      translatedText: "committed translation",
+      provider: "committed-provider",
+      sourceLanguage: "en",
+      requestedSourceLanguage: "en",
+      detectedSourceLanguage: "en",
+      providerDetectedSourceLanguage: "en",
+      targetLanguage: "fr",
+      requestedTargetLanguage: "fr",
+      mode: "selection",
+    }];
+    state.historyIndex = 0;
+    state.setOriginalText = vi.fn((text) => { state.originalText = text; });
+    state.setProvider = vi.fn((provider) => { state.provider = provider; });
+    state.setWindowLanguagePair = vi.fn((pair) => { state.windowLanguagePair = pair; });
+    facade._isCurrentTranslation = vi.fn(() => true);
+    facade._historyUpdate = vi.fn((entry) => ({
+      selectedText: entry.sourceText,
+      historyIndex: state.historyIndex,
+      historyLength: state.translationHistory.length,
+    }));
+    facade._startTranslationProcess
+      .mockResolvedValueOnce({ sourceBlocked: true, _requestId: 1 })
+      .mockResolvedValueOnce({ sourceBlocked: true, _requestId: 2 })
+      .mockResolvedValueOnce({
+        translatedText: "retried translation",
+        provider: "committed-provider",
+        sourceLanguage: "en",
+        requestedSourceLanguage: "en",
+        targetLanguage: "fr",
+        requestedTargetLanguage: "fr",
+        _requestId: 3,
+      });
+
+    await coordinator._handleLanguagePair({
+      id: "window-1", text: "committed source", sourceLanguage: "de", targetLanguage: "it",
+    });
+
+    expect(state.windowLanguagePair).toEqual({ sourceLanguage: "en", targetLanguage: "fr" });
+    expect(state.provider).toBe("committed-provider");
+    expect(mockUpdateWindow.mock.calls[1]).toEqual([
+      "window-1",
+      expect.objectContaining({
+        isLoading: false,
+        selectedText: "committed source",
+        initialTranslatedText: "committed translation",
+        provider: "committed-provider",
+        sourceLanguage: "en",
+        requestedSourceLanguage: "en",
+        targetLanguage: "fr",
+        requestedTargetLanguage: "fr",
+        historyIndex: 0,
+        historyLength: 1,
+      }),
+    ]);
+
+    await coordinator._handleChangeProviderRequest({ id: "window-1", provider: "blocked-provider" });
+    expect(state.provider).toBe("committed-provider");
+    expect(state.windowLanguagePair).toEqual({ sourceLanguage: "en", targetLanguage: "fr" });
+    expect(mockUpdateWindow.mock.calls[3][1]).toMatchObject({
+      initialTranslatedText: "committed translation",
+      provider: "committed-provider",
+      sourceLanguage: "en",
+      requestedSourceLanguage: "en",
+      targetLanguage: "fr",
+      requestedTargetLanguage: "fr",
+    });
+
+    await coordinator._handleRetryRequest({ id: "window-1" });
+    expect(facade._startTranslationProcess).toHaveBeenLastCalledWith(
+      "committed source",
+      "window-1",
+      { sourceLanguage: "en", targetLanguage: "fr" },
+    );
   });
 
   it("retains the requested pair through manual submission and a later source edit", async () => {

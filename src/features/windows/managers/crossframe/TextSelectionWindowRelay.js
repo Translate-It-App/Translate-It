@@ -25,17 +25,25 @@ let relayInstance = null;
 
 function createSourceGuard(port) {
   let sequence = 0;
-  return () => new Promise((resolve) => {
+  let released = false;
+  const pendingChecks = new Set();
+  const guard = () => new Promise((resolve) => {
+    if (released) {
+      resolve(false);
+      return;
+    }
     const id = ++sequence;
     const finish = (allowed) => {
       clearTimeout(timer);
       port.removeEventListener('message', onReply);
+      pendingChecks.delete(finish);
       resolve(allowed);
     };
     const onReply = ({ data }) => {
       if (data?.id === id) finish(data.allowed === true);
     };
     const timer = setTimeout(() => finish(false), 1000);
+    pendingChecks.add(finish);
     try {
       port.addEventListener('message', onReply);
       port.start();
@@ -44,6 +52,23 @@ function createSourceGuard(port) {
       finish(false);
     }
   });
+  guard.release = () => {
+    if (released) return;
+    released = true;
+    pendingChecks.forEach((finish) => finish(false));
+    releaseSourceGuardPort(port);
+  };
+  return guard;
+}
+
+function releaseSourceGuardPort(port) {
+  if (!port) return;
+  try {
+    port.postMessage({ release: true });
+  } catch {
+    // The peer may already have been closed.
+  }
+  port.close();
 }
 
 export class TextSelectionWindowRelay {
@@ -53,7 +78,7 @@ export class TextSelectionWindowRelay {
     this._pendingRequest = null;
     this._ensureActive = null;
     this._activationPromise = null;
-    this._sourcePort = null;
+    this._sourcePorts = new Set();
     this._boundHandleMessage = this._handleMessage.bind(this);
     window.addEventListener('message', this._boundHandleMessage);
     logger.debug('TextSelectionWindowRelay installed', { isTopFrame: this._isTopFrame });
@@ -101,32 +126,47 @@ export class TextSelectionWindowRelay {
   }
 
   _clearPendingRequest() {
-    this._pendingRequest?.port?.close();
+    releaseSourceGuardPort(this._pendingRequest?.port);
     this._pendingRequest = null;
   }
 
   _deliver(data, source, port) {
+    const guard = port ? createSourceGuard(port) : null;
     try {
-      if (port) this._sink(data, source, createSourceGuard(port));
-      else this._sink(data, source);
+      const delivery = guard
+        ? this._sink(data, source, guard)
+        : this._sink(data, source);
+      if (guard && delivery === false) {
+        guard.release();
+        return false;
+      } else if (guard && delivery && typeof delivery.then === 'function') {
+        return delivery.then((accepted) => {
+          if (accepted === false) guard.release();
+        }, () => guard.release());
+      }
+      return delivery;
     } catch (error) {
-      port?.close();
+      guard?.release();
       logger.warn('Text selection window sink delivery failed:', error.message);
+      return false;
     }
   }
 
   postSelectionRequest(message, canSubmitSelection) {
     if (window.parent === window || (canSubmitSelection && canSubmitSelection() !== true)) return false;
-    this._sourcePort?.close();
-    this._sourcePort = null;
     if (!canSubmitSelection) {
       window.parent.postMessage(message, '*');
       return true;
     }
     const { port1, port2 } = new MessageChannel();
-    this._sourcePort = port1;
+    this._sourcePorts.add(port1);
     // The field stays in its source frame; only a fresh allow/deny is relayed.
     port1.onmessage = ({ data: id }) => {
+      if (id?.release === true) {
+        port1.close();
+        this._sourcePorts.delete(port1);
+        return;
+      }
       if (Number.isSafeInteger(id)) port1.postMessage({ id, allowed: canSubmitSelection() === true });
     };
     try {
@@ -134,7 +174,7 @@ export class TextSelectionWindowRelay {
     } catch (error) {
       port1.close();
       port2.close();
-      this._sourcePort = null;
+      this._sourcePorts.delete(port1);
       throw error;
     }
     return true;
@@ -180,7 +220,7 @@ export class TextSelectionWindowRelay {
     const hasFragmentPosition = Number.isFinite(data.toolbarPosition?.x) &&
       Number.isFinite(data.toolbarPosition?.y);
     if (!data.selectedText || (!data.position && !(data.position === null && hasFragmentPosition))) {
-      port?.close();
+      releaseSourceGuardPort(port);
       logger.warn('Invalid text selection window request', data);
       return;
     }
@@ -202,7 +242,7 @@ export class TextSelectionWindowRelay {
       ? null
       : adjustForDirectChild(event.source, data.position);
     if (data.position && !adjustedPosition) {
-      port?.close();
+      releaseSourceGuardPort(port);
       logger.debug('Dropping text selection window request: unmatched child iframe source');
       return;
     }
@@ -211,7 +251,7 @@ export class TextSelectionWindowRelay {
       ? adjustForDirectChild(event.source, data.toolbarPosition)
       : null;
     if (!data.position && !adjustedToolbarPosition) {
-      port?.close();
+      releaseSourceGuardPort(port);
       logger.debug('Dropping fragment-only request: unmatched child iframe source');
       return;
     }
@@ -225,7 +265,7 @@ export class TextSelectionWindowRelay {
       else window.parent.postMessage(forwarded, '*');
       logger.debug('Forwarded text selection window request to parent frame');
     } catch (error) {
-      port?.close();
+      releaseSourceGuardPort(port);
       logger.warn('Unable to forward text selection window request:', error.message);
     }
   }
@@ -234,8 +274,8 @@ export class TextSelectionWindowRelay {
     window.removeEventListener('message', this._boundHandleMessage);
     this._sink = null;
     this._clearPendingRequest();
-    this._sourcePort?.close();
-    this._sourcePort = null;
+    this._sourcePorts.forEach((port) => port.close());
+    this._sourcePorts.clear();
     this._ensureActive = null;
     this._activationPromise = null;
     relayInstance = null;

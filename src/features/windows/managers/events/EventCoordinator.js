@@ -55,7 +55,7 @@ export class EventCoordinator {
       // never duplicates the relay's message listener. The stored reference lets
       // cleanup() release exactly this ownership.
       this._textSelectionWindowSink = (data, sourceWindow, canSubmitSelection) => {
-        this._handleTextSelectionWindowRequest(data, sourceWindow, canSubmitSelection);
+        return this._handleTextSelectionWindowRequest(data, sourceWindow, canSubmitSelection);
       };
       getTextSelectionWindowRelay().setSink(this._textSelectionWindowSink);
     }
@@ -552,6 +552,10 @@ export class EventCoordinator {
     if (entry?.sourceText === this.state.originalText) {
       this.state.setOriginalText(entry.sourceText);
       this.state.setProvider(entry.provider);
+      this.state.setWindowLanguagePair?.({
+        sourceLanguage: entry.requestedSourceLanguage || entry.sourceLanguage || "auto",
+        targetLanguage: entry.requestedTargetLanguage || entry.targetLanguage,
+      });
       WindowsManagerEvents.updateWindow(windowId, {
         isLoading: false,
         isStreaming: false,
@@ -559,9 +563,13 @@ export class EventCoordinator {
         initialTranslatedText: entry.translatedText,
         provider: entry.provider,
         sourceLanguage: entry.sourceLanguage,
-        requestedSourceLanguage: entry.requestedSourceLanguage,
+        requestedSourceLanguage: entry.requestedSourceLanguage || entry.sourceLanguage || "auto",
+        detectedSourceLanguage: entry.detectedSourceLanguage,
+        providerDetectedSourceLanguage: entry.providerDetectedSourceLanguage,
         targetLanguage: entry.targetLanguage,
-        requestedTargetLanguage: entry.requestedTargetLanguage,
+        requestedTargetLanguage: entry.requestedTargetLanguage || entry.targetLanguage,
+        mode: entry.mode,
+        ...(this.facade._historyUpdate?.(entry) || {}),
       });
     } else {
       WindowsManagerEvents.updateWindow(windowId, {
@@ -753,11 +761,11 @@ export class EventCoordinator {
       });
     }
 
-    this.facade.dismissalManager._cleanupIcon(false);
     this.facade.displayManager._showWindow(context.text, context.position, {
       notifyContextInvalidation: true,
       ...(context.canSubmitSelection ? { canSubmitSelection: context.canSubmitSelection } : {}),
     });
+    this.facade.dismissalManager._cleanupIcon(false);
     this.clickManager.completeIconTransition();
 
     setTimeout(() => {
@@ -811,6 +819,7 @@ export class EventCoordinator {
       notifyContextInvalidation: true,
       ...(sourceGuard ? { canSubmitSelection: sourceGuard } : {}),
     });
+    this.state.clearIconClickContext?.();
 
     setTimeout(() => {
       this.state.setIconMode(false);
@@ -938,7 +947,7 @@ export class EventCoordinator {
    * behavior preserved).
    */
   async _handleTextSelectionWindowRequest(data, sourceWindow, canSubmitSelection) {
-    if (!this.crossFrameManager.isTopFrame) return;
+    if (!this.crossFrameManager.isTopFrame) return false;
 
     try {
       const adjustedPosition = data.position === null
@@ -954,11 +963,18 @@ export class EventCoordinator {
         ...selectionOptions,
         ...(canSubmitSelection ? { canSubmitSelection } : {}),
       }, adjustedToolbarPosition);
+      if (!canSubmitSelection) return true;
+      return this.state.activeSelectionSubmission?.canSubmitSelection === canSubmitSelection ||
+        this.state.iconClickContext?.canSubmitSelection === canSubmitSelection ||
+        this.state.translationHistory?.some(entry => entry.canSubmitSelection === canSubmitSelection) ||
+        this.state._pendingSelectionSubmissions?.has(canSubmitSelection) ||
+        this.facade.displayManager?._pendingOnClickSelection?.guard === canSubmitSelection;
     } catch (error) {
       this.logger.warn(
         "Failed to handle text selection window request from iframe:",
         error.message,
       );
+      return false;
     }
   }
 }

@@ -468,6 +468,26 @@ describe('WindowsManager', () => {
       expect(cleanupSpy).toHaveBeenCalledTimes(1);
       expect(windowsManager.clickManager.addOutsideClickListener).not.toHaveBeenCalled();
     });
+
+    it('resets source-guard state on destroy even after dismissal fails', async () => {
+      const release = vi.fn();
+      const guard = vi.fn();
+      guard.release = release;
+      windowsManager.state.activeSelectionSubmission = {
+        canSubmitSelection: guard,
+      };
+      const reset = vi.spyOn(windowsManager.state, 'reset').mockImplementation(() => {
+        windowsManager.state.activeSelectionSubmission = null;
+        guard.release();
+      });
+      windowsManager.dismissalManager.dismiss = vi.fn().mockRejectedValue(new Error('dismiss failed'));
+
+      await expect(windowsManager.dismiss()).rejects.toThrow('dismiss failed');
+      windowsManager.destroy();
+
+      expect(reset).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    });
   });
 
   describe('Mobile', () => {

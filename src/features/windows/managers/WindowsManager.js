@@ -293,9 +293,13 @@ export class WindowsManager extends ResourceTracker {
   // --- Lifecycle & Singleton ---
 
   destroy() {
-    this.displayManager?.cleanup?.();
-    this.cleanup();
-    if (this.eventCoordinator?.cleanup) this.eventCoordinator.cleanup();
+    try {
+      this.displayManager?.cleanup?.();
+      this.cleanup();
+      if (this.eventCoordinator?.cleanup) this.eventCoordinator.cleanup();
+    } finally {
+      this.state?.reset?.();
+    }
     this.eventCoordinator = null;
     this.displayManager = null;
     this.dismissalManager = null;

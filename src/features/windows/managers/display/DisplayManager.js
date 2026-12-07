@@ -32,6 +32,7 @@ export class DisplayManager {
     this.themeManager = dependencies.themeManager;
     this._outsideClickActivationTimer = null;
     this._pendingOnClickDisplay = null;
+    this._pendingOnClickSelection = null;
     this._showRequestVersion = 0;
     this._latestShowRequestTimestamp = 0;
   }
@@ -93,10 +94,20 @@ export class DisplayManager {
     return requestVersion === this._showRequestVersion;
   }
 
-  _cancelPendingOnClickDisplay() {
+  _releaseUnownedSelectionSubmission(guard) {
+    if (guard && this._pendingOnClickSelection?.guard === guard) return;
+    if (guard) this.state._releaseUnownedSelectionSubmissions?.([guard]);
+  }
+
+  _cancelPendingOnClickDisplay(preserveGuard = null) {
     if (this._pendingOnClickDisplay !== null) {
       clearTimeout(this._pendingOnClickDisplay);
       this._pendingOnClickDisplay = null;
+    }
+    const pending = this._pendingOnClickSelection;
+    this._pendingOnClickSelection = null;
+    if (pending?.guard && pending.guard !== preserveGuard) {
+      this._releaseUnownedSelectionSubmission(pending.guard);
     }
   }
 
@@ -127,7 +138,7 @@ export class DisplayManager {
 
     this._latestShowRequestTimestamp = Date.now();
     const requestVersion = ++this._showRequestVersion;
-    this._cancelPendingOnClickDisplay();
+    this._cancelPendingOnClickDisplay(options.canSubmitSelection);
     if (!ExtensionContextManager.isValidSync()) {
       this.logger.debug("Extension context invalid, aborting show()");
       if (options.immediate === true || options.mode === TranslationMode.ScreenCapture) {
@@ -274,11 +285,20 @@ export class DisplayManager {
       "post-drag-selection",
     ].includes(options.displayInteraction);
     if (isOnClickMode && !isKnownNonClickInteraction) {
+      const pendingSelection = {
+        guard: options.canSubmitSelection,
+      };
+      this._pendingOnClickSelection = pendingSelection;
       this._pendingOnClickDisplay = setTimeout(() => {
         this._pendingOnClickDisplay = null;
-        if (requestVersion !== this._showRequestVersion) return;
         this._commitShow(selectedText, position, options, toolbarPosition, selectionTranslationMode, preserveSelection, requestVersion)
-          .catch((error) => this.logger.error("Delayed display commit failed", error));
+          .catch((error) => this.logger.error("Delayed display commit failed", error))
+          .finally(() => {
+            if (this._pendingOnClickSelection === pendingSelection) {
+              this._pendingOnClickSelection = null;
+            }
+            this._releaseUnownedSelectionSubmission(pendingSelection.guard);
+          });
       }, ON_CLICK_DISPLAY_DELAY);
       return;
     }
@@ -359,6 +379,12 @@ export class DisplayManager {
     const isInitialLoadingWindow = this.state.isInitialLoadingWindow?.(windowId) === true;
     const previousOriginalText = this.state.originalText;
     const previousSelectionSubmission = this.state.activeSelectionSubmission;
+    const previousProvider = this.state.provider;
+    const previousLanguagePair = this.state.windowLanguagePair;
+    const previousHistoryEntry = this.state.translationHistory?.[this.state.historyIndex];
+    const previousCommittedEntry = previousHistoryEntry?.sourceText === previousOriginalText
+      ? previousHistoryEntry
+      : null;
     this.state.setActiveSelectionSubmission?.(
       windowId,
       selectedText,
@@ -408,10 +434,24 @@ export class DisplayManager {
           previousSelectionSubmission?.text,
           previousSelectionSubmission?.canSubmitSelection,
         );
+        this.state.setProvider(previousProvider);
+        this.state.setWindowLanguagePair?.(previousLanguagePair);
         WindowsManagerEvents.updateWindow(windowId, {
           isLoading: false,
           isStreaming: false,
           ...(previousOriginalText ? { selectedText: previousOriginalText } : {}),
+          ...(previousCommittedEntry ? {
+            initialTranslatedText: previousCommittedEntry.translatedText,
+            sourceLanguage: previousCommittedEntry.sourceLanguage,
+            requestedSourceLanguage: previousCommittedEntry.requestedSourceLanguage,
+            detectedSourceLanguage: previousCommittedEntry.detectedSourceLanguage,
+            providerDetectedSourceLanguage: previousCommittedEntry.providerDetectedSourceLanguage,
+            targetLanguage: previousCommittedEntry.targetLanguage,
+            requestedTargetLanguage: previousCommittedEntry.requestedTargetLanguage || previousCommittedEntry.targetLanguage,
+            provider: previousCommittedEntry.provider,
+            mode: previousCommittedEntry.mode,
+            ...this.facade._historyUpdate(previousCommittedEntry),
+          } : {}),
         });
         return;
       }
@@ -748,6 +788,7 @@ export class DisplayManager {
         this.state.clearInitialLoadingWindow?.(windowId);
         this.state.setVisible(false);
         this.state.setActiveWindowId(null);
+        this.state.setActiveSelectionSubmission?.(windowId, selectedText, null);
         WindowsManagerEvents.dismissWindow(windowId);
         return;
       }

@@ -15,6 +15,17 @@ export class WindowsState {
   }
 
   reset() {
+    const submissions = [
+      ...(this.translationHistory || []).map(({ canSubmitSelection }) => canSubmitSelection),
+      this.activeSelectionSubmission?.canSubmitSelection,
+      this.iconClickContext?.canSubmitSelection,
+      ...(this._pendingSelectionSubmissions || []),
+    ];
+    this._pendingSelectionSubmissions = new Set();
+    this.translationHistory = [];
+    this.activeSelectionSubmission = null;
+    this.iconClickContext = null;
+    this._releaseUnownedSelectionSubmissions(submissions);
     // Visibility states
     this.isVisible = false;
     this.isIconMode = false;
@@ -105,18 +116,51 @@ export class WindowsState {
   }
 
   clearTranslationHistory() {
+    const submissions = [
+      ...this.translationHistory.map(({ canSubmitSelection }) => canSubmitSelection),
+      this.activeSelectionSubmission?.canSubmitSelection,
+      ...this._pendingSelectionSubmissions,
+    ];
     this.translationHistory = [];
     this.historyIndex = -1;
     this.provider = null;
     this.activeSelectionSubmission = null;
+    this._pendingSelectionSubmissions.clear();
+    this._releaseUnownedSelectionSubmissions(submissions);
   }
 
   setActiveSelectionSubmission(windowId, text, canSubmitSelection) {
+    const previous = this.activeSelectionSubmission?.canSubmitSelection;
+    this._pendingSelectionSubmissions ||= new Set();
+    const restoringPrevious = typeof canSubmitSelection === 'function' &&
+      this._pendingSelectionSubmissions.delete(canSubmitSelection);
     this.activeSelectionSubmission =
       typeof canSubmitSelection === 'function' ? { windowId, text, canSubmitSelection } : null;
+    if (restoringPrevious) {
+      this._releaseUnownedSelectionSubmissions([previous]);
+    } else if (typeof canSubmitSelection === 'function') {
+      if (previous) this._pendingSelectionSubmissions.add(previous);
+    } else {
+      this._releaseUnownedSelectionSubmissions([previous]);
+    }
+  }
+
+  _releaseUnownedSelectionSubmissions(submissions) {
+    const retained = new Set([
+      ...(this.translationHistory || []).map(({ canSubmitSelection }) => canSubmitSelection),
+      this.activeSelectionSubmission?.canSubmitSelection,
+      this.iconClickContext?.canSubmitSelection,
+      ...(this._pendingSelectionSubmissions || []),
+    ]);
+    new Set(submissions).forEach((submission) => {
+      if (!retained.has(submission)) submission?.release?.();
+    });
   }
 
   commitTranslation(sourceText, result, metadata = {}) {
+    const previousActiveSubmission = this.activeSelectionSubmission?.canSubmitSelection;
+    const pendingSubmissions = [...(this._pendingSelectionSubmissions || [])];
+    this._pendingSelectionSubmissions?.clear();
     const entry = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       sourceText,
@@ -134,14 +178,24 @@ export class WindowsState {
     const current = this.translationHistory[this.historyIndex];
     if (current && ['sourceText', 'translatedText', 'provider', 'sourceLanguage', 'requestedSourceLanguage', 'requestedTargetLanguage', 'detectedSourceLanguage', 'providerDetectedSourceLanguage', 'targetLanguage', 'mode']
       .every(key => current[key] === entry[key])) {
+      const previous = current.canSubmitSelection;
       current.canSubmitSelection = entry.canSubmitSelection;
+      this._releaseUnownedSelectionSubmissions([previous, previousActiveSubmission, ...pendingSubmissions]);
       return current;
     }
+    const prunedSubmissions = this.translationHistory
+      .slice(this.historyIndex + 1)
+      .map(({ canSubmitSelection }) => canSubmitSelection);
     this.translationHistory = this.translationHistory.slice(0, this.historyIndex + 1);
     this.translationHistory.push(entry);
     this.historyIndex = this.translationHistory.length - 1;
     this.originalText = sourceText;
     this.provider = entry.provider;
+    this._releaseUnownedSelectionSubmissions([
+      ...prunedSubmissions,
+      previousActiveSubmission,
+      ...pendingSubmissions,
+    ]);
     return entry;
   }
 
@@ -177,11 +231,15 @@ export class WindowsState {
 
   // Context management
   setIconClickContext(context) {
+    const previous = this.iconClickContext?.canSubmitSelection;
     this.iconClickContext = context;
+    this._releaseUnownedSelectionSubmissions([previous]);
   }
 
   clearIconClickContext() {
+    const previous = this.iconClickContext?.canSubmitSelection;
     this.iconClickContext = null;
+    this._releaseUnownedSelectionSubmissions([previous]);
   }
 
   setRequestingFrameId(frameId) {
