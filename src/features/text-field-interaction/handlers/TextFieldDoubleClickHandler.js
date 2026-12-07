@@ -3,7 +3,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
-import { INPUT_TYPES } from '@/shared/constants/detection.js';
+import { findTextField, getDeepActiveElement, getEventOrigin, isExtensionShadowUiEvent } from '@/utils/dom/textFieldSelection.js';
 import { IFRAME_CONFIG, POSITION_CONFIG, ConfigUtils } from '../config/TextFieldConfig.js';
 import IframePositionCalculator from '../utils/IframePositionCalculator.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
@@ -68,6 +68,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     this.handleDoubleClick = this.handleDoubleClick.bind(this);
     this.handleTextInputStart = this.handleTextInputStart.bind(this);
     this.handleTextInput = this.handleTextInput.bind(this);
+    this.handleInteractionStart = this.handleInteractionStart.bind(this);
 
     // Store last clicked element for position estimation
     this.lastClickedElement = null;
@@ -98,6 +99,8 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
 
       // Setup double-click listeners
       this.setupDoubleClickListeners();
+      this.addEventListener(document, 'pointerdown', this.handleInteractionStart, { capture: true, critical: true });
+      this.addEventListener(document, 'focusin', this.handleInteractionStart, { capture: true, critical: true });
 
       // Setup typing detection listeners for text replacement scenarios
       this.setupTypingDetectionListeners();
@@ -134,6 +137,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
 
       // Clear any processing flags
       this.doubleClickProcessing = false;
+      this.pendingDoubleClickOwner = null;
 
       // Clean up typing detection
       this.cleanupTypingDetection();
@@ -282,10 +286,14 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       logger.info('TextFieldDoubleClickHandler: Handler is not active');
       return;
     }
-
-    const target = event.target;
-
-    const isTextField = this.isTextField(target);
+    const target = getEventOrigin(event);
+    if (isExtensionShadowUiEvent(event, target)) return;
+    const actualTextField = findTextField(target);
+    if (target !== event.target && actualTextField?.tagName === 'INPUT' &&
+        actualTextField.type?.toLowerCase() === 'password') return;
+    const isTextField = !!actualTextField;
+    const fieldWasConnected = !!actualTextField?.isConnected;
+    const coordinates = { clientX: event.clientX, clientY: event.clientY };
 
     logger.debug('Double-click detected', {
       target: target?.tagName,
@@ -300,19 +308,31 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     });
 
     // Only handle text fields and editable elements
-    if (!this.isTextField(target)) {
+    if (!actualTextField) {
       logger.debug('Double-click ignored - not a text field');
       return;
     }
 
+    const owner = {
+      selection: this.captureFieldSelection(actualTextField)
+    };
+    this.pendingDoubleClickOwner = owner;
+    this.doubleClickProcessing = false;
+
     // Check if text field icons are enabled
     if (!(await this.isTextFieldIconsEnabled())) {
+      if (this.pendingDoubleClickOwner === owner) this.pendingDoubleClickOwner = null;
       logger.debug('Double-click ignored - text field icons disabled');
+      return;
+    }
+    if (!this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) {
+      if (this.pendingDoubleClickOwner === owner) this.pendingDoubleClickOwner = null;
       return;
     }
 
     // NEW: Prevent creating new icons during active typing
     if (window.translateItTextFieldTypingActive) {
+      this.pendingDoubleClickOwner = null;
       logger.debug('Double-click ignored - user is actively typing in text field');
       return;
     }
@@ -324,55 +344,136 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     // Process the double-click with delay for text selection
     setTimeout(async () => {
       try {
-        await this.processTextFieldDoubleClick(event);
+        await this.processTextFieldDoubleClick(actualTextField, target, coordinates, fieldWasConnected, owner);
       } catch (error) {
         logger.error('Error processing text field double-click:', error);
       } finally {
-        this.doubleClickProcessing = false;
+        if (this.pendingDoubleClickOwner === owner) {
+          this.doubleClickProcessing = false;
+          this.pendingDoubleClickOwner = null;
+        }
       }
     }, 150); // Give time for text selection to occur
+  }
+
+  handleInteractionStart(event) {
+    if (isExtensionShadowUiEvent(event, getEventOrigin(event))) return;
+    this.pendingDoubleClickOwner = null;
+    this.doubleClickProcessing = false;
+  }
+
+  isDoubleClickOwnerValid(owner, textField, fieldWasConnected) {
+    if (!this.isActive || this.pendingDoubleClickOwner !== owner ||
+        (fieldWasConnected && !textField.isConnected)) return false;
+
+    const activeElement = getDeepActiveElement();
+    if (textField.tagName === 'INPUT' || textField.tagName === 'TEXTAREA') {
+      if (activeElement !== textField) return false;
+      const { start, end, text } = owner.selection || {};
+      if (start !== null && start !== undefined &&
+          (textField.selectionStart !== start || textField.selectionEnd !== end ||
+           textField.value.slice(start, end) !== text)) return false;
+      if (!this.isSelectionOwnedByField(window.getSelection(), textField)) return false;
+    } else {
+      const focusedField = findTextField(activeElement);
+      // A nested editable can share an editing host, but not across a non-editable boundary.
+      let field = textField;
+      while (field && field !== focusedField) field = findTextField(field.parentElement);
+      if (!field) return false;
+      const selection = window.getSelection();
+      const snapshot = owner.selection;
+      if (snapshot && selection && (selection.anchorNode !== snapshot.anchorNode ||
+          selection.anchorOffset !== snapshot.anchorOffset || selection.focusNode !== snapshot.focusNode ||
+          selection.focusOffset !== snapshot.focusOffset || selection.toString() !== snapshot.text)) return false;
+      if (!this.isSelectionOwnedByField(selection, textField)) return false;
+    }
+    return true;
+  }
+
+  captureFieldSelection(textField) {
+    if (textField.tagName === 'INPUT' || textField.tagName === 'TEXTAREA') {
+      const { selectionStart: start, selectionEnd: end, value } = textField;
+      return start !== null && end !== null && start !== end
+        ? { start, end, text: value.slice(start, end) }
+        : null;
+    }
+    const selection = window.getSelection();
+    return selection?.anchorNode && selection.toString().trim()
+      ? {
+          anchorNode: selection.anchorNode,
+          anchorOffset: selection.anchorOffset,
+          focusNode: selection.focusNode,
+          focusOffset: selection.focusOffset,
+          text: selection.toString()
+        }
+      : null;
+  }
+
+  isSelectionOwnedByField(selection, textField) {
+    if (!selection || selection.isCollapsed === true || !selection.toString().trim()) return true;
+    const isNative = textField.tagName === 'INPUT' || textField.tagName === 'TEXTAREA';
+    const withinField = (node) => {
+      for (let current = node; current; current = current.parentNode || current.host) {
+        if (current === textField) return true;
+      }
+      return false;
+    };
+
+    try {
+      const range = selection.rangeCount ? selection.getRangeAt?.(0) : null;
+      const start = range?.startContainer ?? selection.anchorNode;
+      const end = range?.endContainer ?? selection.focusNode;
+      if (withinField(start) && withinField(end)) return true;
+      if (!start && !end && isNative) return true;
+
+      const shadowRoots = [];
+      for (let root = textField.getRootNode(); root.host; root = root.host.getRootNode()) shadowRoots.push(root);
+      if (!shadowRoots.length) return false;
+
+      const composedRanges = selection.getComposedRanges?.({ shadowRoots });
+      if (composedRanges?.length) {
+        return composedRanges.some(({ startContainer, endContainer }) =>
+          withinField(startContainer) && withinField(endContainer));
+      }
+      // Without composed ranges, only native offsets can confirm an opaque host selection.
+      const isFieldBoundary = (node) => withinField(node) || shadowRoots.some(root => root.host === node);
+      return isNative && isFieldBoundary(start) && isFieldBoundary(end);
+    } catch {
+      return isNative;
+    }
   }
 
   /**
    * Handle text input start (keydown) - detect typing intent
    */
   handleTextInputStart(event) {
-    if (!this.isActive) return;
+    const key = event?.key;
+    if (!this.isActive || !key || ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock'].includes(key)) return;
+    if (!this.pendingDoubleClickOwner && !this.doubleClickProcessing) return;
 
-    // Only process if it's a typing key (not special keys)
-    // Add safety check for event.key existence
-    if (event && event.key && (event.key.length === 1 || event.key === 'Backspace' || event.key === 'Delete')) {
-      const target = event.target;
+    const target = getEventOrigin(event);
+    if (isExtensionShadowUiEvent(event, target)) return;
 
-      // Check if target is a text field and we have an active double-click scenario
-      if (this.isTextField(target) && this.doubleClickProcessing) {
-        const timeSinceDoubleClick = Date.now() - this.lastDoubleClickTime;
+    const wasProcessing = this.doubleClickProcessing;
+    this.pendingDoubleClickOwner = null;
+    this.doubleClickProcessing = false;
 
-        logger.debug('Text input start detected in text field after double-click', {
-          target: target.tagName,
-          key: event.key,
-          timeSinceDoubleClick: timeSinceDoubleClick
-        });
+    // Preserve the existing typing grace period while invalidating any old selection owner.
+    if (wasProcessing && this.isTextField(target) &&
+        (key.length === 1 || key === 'Backspace' || key === 'Delete')) {
+      const timeSinceDoubleClick = Date.now() - this.lastDoubleClickTime;
 
-        // FIXED: Ignore key presses that occur too quickly after double-click (likely incidental)
-        // This prevents false positives when user double-clicks while holding a key
-        if (timeSinceDoubleClick < 100) {
-          logger.debug('Ignoring key press - too soon after double-click (likely incidental)', {
-            key: event.key,
-            timeSinceDoubleClick: timeSinceDoubleClick
-          });
-          return;
-        }
+      logger.debug('Text input start detected in text field after double-click', {
+        target: target.tagName,
+        key,
+        timeSinceDoubleClick
+      });
 
-        // Start typing detection grace period
-        this._startTypingGracePeriod(target);
+      // Ignore key presses too soon after double-click (likely incidental).
+      if (timeSinceDoubleClick < 100) return;
 
-        // NEW: Cancel any ongoing double-click processing when typing starts
-        if (this.doubleClickProcessing) {
-          this.doubleClickProcessing = false;
-          logger.debug('Cancelled double-click processing due to typing start');
-        }
-      }
+      this._startTypingGracePeriod(target);
+      logger.debug('Cancelled double-click processing due to typing start');
     }
   }
 
@@ -381,8 +482,8 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
    */
   handleTextInput(event) {
     if (!this.isActive) return;
-
-    const target = event.target;
+    const target = getEventOrigin(event);
+    if (isExtensionShadowUiEvent(event, target)) return;
 
     // Check if this is a text field with active typing detection
     if (this.isTextField(target) && this.typingDetection.isActive) {
@@ -494,132 +595,23 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
    * Check if the target is a text field or editable element
    */
   isTextField(element) {
-    if (!element) {
-      logger.debug('isTextField: element is null');
-      return false;
-    }
-
-    logger.debug('isTextField: checking element', {
-      tagName: element.tagName,
-      contentEditable: element.contentEditable,
-      type: element.type
-    });
-
-    // Check the element itself first
-    if (this.isDirectTextField(element)) {
-      logger.debug('isTextField: element itself is text field');
-      return true;
-    }
-
-    // Check parent elements for contenteditable or professional editors
-    // This handles cases like Twitter where you click on SPAN inside contenteditable DIV
-    let currentElement = element.parentElement;
-    let depth = 0;
-    const maxDepth = 5; // Prevent infinite loops
-
-    logger.debug('isTextField: checking parent elements', {
-      hasParent: !!currentElement,
-      parentTag: currentElement?.tagName,
-      parentContentEditable: currentElement?.contentEditable
-    });
-
-    while (currentElement && depth < maxDepth) {
-      logger.debug('isTextField: checking parent at depth', {
-        depth: depth + 1,
-        parentTag: currentElement.tagName,
-        parentContentEditable: currentElement.contentEditable,
-        isDirectTextField: this.isDirectTextField(currentElement)
-      });
-
-      if (this.isDirectTextField(currentElement)) {
-        logger.debug('Found text field in parent element', {
-          clickedTag: element.tagName,
-          parentTag: currentElement.tagName,
-          depth: depth + 1
-        });
-        return true;
-      }
-      currentElement = currentElement.parentElement;
-      depth++;
-    }
-
-    logger.debug('isTextField: no text field found in element or parents');
-    return false;
-  }
-
-  /**
-   * Check if element is directly a text field (without checking parents)
-   */
-  isDirectTextField(element) {
-    if (!element) return false;
-
-    // Standard input fields
-    if (element.tagName === 'INPUT') {
-      const type = (element.type || '').toLowerCase();
-      // Use all text field types for double-click detection
-      return INPUT_TYPES.ALL_TEXT_FIELDS.includes(type);
-    }
-
-    // Textarea
-    if (element.tagName === 'TEXTAREA') {
-      return true;
-    }
-
-    // Contenteditable elements (comprehensive check)
-    if (element.contentEditable === 'true' ||
-        element.isContentEditable === true ||
-        element.getAttribute('contenteditable') === 'true') {
-      return true;
-    }
-
-    // Professional editors (Google Docs, etc.)
-    if (this.isProfessionalEditor(element)) {
-      return true;
-    }
-
-    return false;
-  }
-
-  /**
-   * Check if element is part of a professional editor
-   */
-  isProfessionalEditor(element) {
-    // General approach: look for contenteditable ancestors
-    // This works for most modern rich text editors
-    const editableAncestor = element.closest('[contenteditable="true"]');
-    if (editableAncestor) {
-      return true;
-    }
-
-    // Also check for isContentEditable property
-    let currentElement = element;
-    let depth = 0;
-    while (currentElement && depth < 5) {
-      if (currentElement.isContentEditable === true) {
-        return true;
-      }
-      currentElement = currentElement.parentElement;
-      depth++;
-    }
-
-    return false;
+    return !!findTextField(element);
   }
 
   /**
    * Process text field double-click
    */
-  async processTextFieldDoubleClick(event) {
+  async processTextFieldDoubleClick(actualTextField, target, coordinates, fieldWasConnected, owner) {
     logger.info('TextFieldDoubleClickHandler: Processing text field double-click');
 
     try {
-      // Store the clicked element for position estimation
-      this.lastClickedElement = event.target;
+      if (!this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) return;
+      owner.selection ??= this.captureFieldSelection(actualTextField);
 
-      // Find the actual text field element (might be parent of clicked element)
-      const actualTextField = this.findActualTextField(event.target);
+      this.lastClickedElement = target;
 
       // Get selected text
-      const selectedText = await this.getSelectedTextFromField(actualTextField || event.target);
+      const selectedText = await this.getSelectedTextFromField(actualTextField);
 
       if (!selectedText || !selectedText.trim()) {
         logger.debug('No text selected in text field');
@@ -633,13 +625,13 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       }
 
       logger.debug('Processing text field selection', {
-        text: selectedText.substring(0, 30) + '...',
-        clickedElement: event.target?.tagName,
-        actualTextField: actualTextField?.tagName || 'not found'
+        textLength: selectedText.length,
+        clickedElement: target?.tagName,
+        actualTextField: actualTextField.tagName
       });
 
       // Calculate position using the actual text field element
-      const position = this.calculateTextFieldPosition(event, actualTextField);
+      const position = this.calculateTextFieldPosition(coordinates, actualTextField);
 
       if (!position) {
         logger.warn('Could not calculate position for text field');
@@ -647,43 +639,11 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       }
 
       // Show translation UI
+      if (!this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) return;
       await this.showTranslationUI(selectedText, position, actualTextField);
-
     } catch (error) {
       logger.error('Error processing text field double-click:', error);
     }
-  }
-
-  /**
-   * Find the actual text field element (handles cases where we click on child elements)
-   */
-  findActualTextField(element) {
-    if (!element) return null;
-
-    // Check the element itself first
-    if (this.isDirectTextField(element)) {
-      return element;
-    }
-
-    // Check parent elements
-    let currentElement = element.parentElement;
-    let depth = 0;
-    const maxDepth = 5;
-
-    while (currentElement && depth < maxDepth) {
-      if (this.isDirectTextField(currentElement)) {
-        logger.debug('Found actual text field in parent', {
-          clickedTag: element.tagName,
-          actualFieldTag: currentElement.tagName,
-          depth: depth + 1
-        });
-        return currentElement;
-      }
-      currentElement = currentElement.parentElement;
-      depth++;
-    }
-
-    return null;
   }
 
   /**
@@ -698,6 +658,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
         if (start !== end && start !== null && end !== null) {
           return element.value.substring(start, end);
         }
+        return null;
       }
 
       // For contenteditable and professional editors

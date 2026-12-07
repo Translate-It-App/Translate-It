@@ -31,6 +31,219 @@ const trustedMouseDown = (options = {}) => ({
   ...options,
 });
 
+describe('editable selection across open shadow roots', () => {
+  let handler;
+  let fixture;
+  let selection;
+  let pageSelection;
+  let fieldSelection;
+
+  const dispatchToHandler = (target, method, event) => {
+    window.addEventListener(event.type, handler[method], { once: true });
+    target.dispatchEvent(event);
+    expect(event.composedPath()).toEqual([]);
+  };
+
+  const keyDown = (target) => dispatchToHandler(target, 'handleKeyDown',
+    new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, composed: true }));
+  const mouse = (target, method, type, detail = 1) => dispatchToHandler(target, method,
+    new MouseEvent(type, {
+      detail, button: 0, buttons: type === 'mousedown' || type === 'mousemove' ? 1 : 0,
+      clientX: type === 'mousemove' ? 30 : 20, clientY: 20, bubbles: true, composed: true,
+    }));
+
+  const createFixture = (depth) => {
+    let root = fixture;
+    for (let level = 0; level < depth; level++) {
+      const host = document.createElement('div');
+      root.append(host);
+      root = host.attachShadow({ mode: 'open' });
+    }
+    const field = document.createElement('textarea');
+    field.value = 'private field text';
+    const page = document.createElement('p');
+    page.tabIndex = 0;
+    page.textContent = 'ordinary page text';
+    root.append(field, page);
+
+    const range = document.createRange();
+    range.selectNodeContents(page.firstChild);
+    pageSelection = {
+      anchorNode: page.firstChild, focusNode: page.firstChild, rangeCount: 1,
+      toString: () => page.textContent, getRangeAt: () => range,
+    };
+    // Native text-control selection can report text but expose no field range.
+    fieldSelection = { rangeCount: 0, toString: () => field.value };
+    return { field, page };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    SimpleTextSelectionHandler.resetInstance();
+    handler = new SimpleTextSelectionHandler();
+    handler.isActive = true;
+    handler.selectionManager = { processSelection: vi.fn().mockResolvedValue(false), dismissWindow: vi.fn() };
+    fixture = document.body.appendChild(document.createElement('div'));
+    selection = { rangeCount: 0, toString: () => '' };
+    vi.spyOn(window, 'getSelection').mockImplementation(() => selection);
+    ElementDetectionService.isUIElement.mockClear();
+    ElementDetectionService.getClickedUIElement.mockReturnValue(null);
+  });
+
+  afterEach(() => {
+    handler._clearAllTimers();
+    handler._removeDOMListeners();
+    handler.destroy();
+    fixture.remove();
+    delete window.translateItJustFinishedSelection;
+    delete window.translateItSelectionPreservationReason;
+    delete window.translateItShiftClickOperation;
+    ElementDetectionService.isUIElement.mockClear();
+    vi.restoreAllMocks();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it.each([0, 1, 2])('excludes keyboard selection at shadow depth %i even after focus moves before debounce', async (depth) => {
+    const { field, page } = createFixture(depth);
+    page.focus();
+    field.focus();
+    expect(field.getRootNode().activeElement).toBe(field);
+    if (depth) expect(document.activeElement).not.toBe(field);
+    keyDown(field);
+    field.setSelectionRange(0, field.value.length);
+    selection = fieldSelection;
+    handler.handleSelectionChange();
+    page.focus();
+
+    await vi.advanceTimersByTimeAsync(handler.debounceDelay);
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
+
+    keyDown(page);
+    selection = pageSelection;
+    handler.handleSelectionChange();
+    await vi.advanceTimersByTimeAsync(handler.debounceDelay);
+    expect(handler.selectionManager.processSelection).toHaveBeenCalledExactlyOnceWith(
+      'ordinary page text', pageSelection, expect.objectContaining({ shiftPressed: true }),
+    );
+  });
+
+  it('excludes keyboard selection when the reported range does not identify the focused field', async () => {
+    const { field } = createFixture(2);
+    field.focus();
+    const host = document.activeElement;
+    const range = document.createRange();
+    range.selectNode(host);
+    range.collapse(true);
+    keyDown(field);
+    selection = {
+      anchorNode: host, focusNode: host, rangeCount: 1,
+      toString: fieldSelection.toString, getRangeAt: () => range,
+    };
+    handler.handleSelectionChange();
+
+    await vi.advanceTimersByTimeAsync(handler.debounceDelay);
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+  });
+
+  it.each(['before', 'after'])('excludes a field drag when selectionchange fires %s mouseup', async (order) => {
+    const { field, page } = createFixture(2);
+    page.focus();
+    mouse(field, 'handleMouseDown', 'mousedown');
+    mouse(field, 'handleMouseMove', 'mousemove');
+    selection = fieldSelection;
+    if (order === 'before') handler.handleSelectionChange();
+    mouse(fixture, 'handleMouseUp', 'mouseup');
+    if (order === 'after') handler.handleSelectionChange();
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+
+    selection = pageSelection;
+    handler.handleSelectionChange();
+    await vi.advanceTimersByTimeAsync(handler.debounceDelay);
+    expect(handler.selectionManager.processSelection).toHaveBeenCalledWith(
+      'ordinary page text', pageSelection, expect.any(Object),
+    );
+  });
+
+  it('keeps delayed field ownership through mouseup processing without suppressing a matching page selection', async () => {
+    const { field, page } = createFixture(2);
+    page.firstChild.data = field.value;
+    const pageRange = document.createRange();
+    pageRange.selectNodeContents(page.firstChild);
+    const matchingPageSelection = {
+      anchorNode: page.firstChild, focusNode: page.firstChild, rangeCount: 1,
+      toString: () => field.value, getRangeAt: () => pageRange,
+    };
+
+    selection = fieldSelection;
+    mouse(field, 'handleMouseDown', 'mousedown');
+    mouse(fixture, 'handleMouseUp', 'mouseup');
+    await vi.advanceTimersByTimeAsync(200); // Run the mouseup timeout before delayed selectionchange.
+
+    selection = fieldSelection;
+    handler.handleSelectionChange();
+    await vi.advanceTimersByTimeAsync(handler.debounceDelay);
+    expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+
+    selection = matchingPageSelection;
+    handler.handleSelectionChange();
+    await vi.advanceTimersByTimeAsync(handler.debounceDelay);
+
+    expect(handler.selectionManager.processSelection).toHaveBeenCalledExactlyOnceWith(
+      field.value, matchingPageSelection, expect.any(Object),
+    );
+  });
+
+  it.each([true, false])('respects inherited editability (%s) inside a shadow root', async (inheritsEditability) => {
+    const { page } = createFixture(2);
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', '');
+    if (!inheritsEditability) page.setAttribute('contenteditable', 'false');
+    page.replaceWith(editor);
+    editor.append(page);
+    pageSelection.getRangeAt(0).selectNodeContents(page.firstChild);
+    selection = pageSelection;
+    handler.handleSelectionChange();
+
+    await vi.advanceTimersByTimeAsync(handler.debounceDelay);
+    if (inheritsEditability) {
+      expect(handler.selectionManager.processSelection).not.toHaveBeenCalled();
+    } else {
+      expect(handler.selectionManager.processSelection).toHaveBeenCalledExactlyOnceWith(
+        'ordinary page text', pageSelection, expect.any(Object),
+      );
+    }
+  });
+
+  it('preserves the typing grace period for input from a shadow text field', () => {
+    const { field } = createFixture(2);
+    handler._startSelectionPreservation('regular-drag');
+    dispatchToHandler(field, 'handleInput', new Event('input', { bubbles: true, composed: true }));
+    expect(window.translateItTextFieldTypingElement).toBe(field);
+  });
+
+  it.each([[0, 1], [0, 2], [0, 3], [2, 1], [2, 2], [2, 3]])(
+    'allows page selection at shadow depth %i for mouse detail %i', async (depth, detail) => {
+      const { page } = createFixture(depth);
+      mouse(page, 'handleMouseDown', 'mousedown', detail);
+      if (detail === 1) mouse(page, 'handleMouseMove', 'mousemove');
+      selection = pageSelection;
+      handler.handleSelectionChange();
+      mouse(page, 'handleMouseUp', 'mouseup', detail);
+      if (detail > 1) mouse(page, 'handleClick', 'click', detail);
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(handler.selectionManager.processSelection).toHaveBeenCalledWith(
+        'ordinary page text', pageSelection, detail > 1
+          ? expect.objectContaining({ displayInteraction: 'multi-click' }) : expect.any(Object),
+      );
+    },
+  );
+});
+
 /**
  * Focused tests for diagnostic event-path capture in SimpleTextSelectionHandler.
  *

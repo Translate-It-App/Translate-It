@@ -6,11 +6,16 @@ import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { SelectionManager } from '../core/SelectionManager.js';
 import ElementDetectionService from '@/shared/services/ElementDetectionService.js';
 import { settingsManager } from '@/shared/managers/SettingsManager.js';
-import { INPUT_TYPES } from '@/shared/constants/detection.js';
 import { SelectionTranslationMode } from '@/shared/config/config.js';
 import { COMBINED_SELECTORS } from '@/shared/services/ElementDetectionConfig.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { sendMessage } from '@/shared/messaging/core/UnifiedMessaging.js';
+import {
+  findTextField,
+  getDeepActiveElement,
+  getEventOrigin,
+  isExtensionShadowUiEvent
+} from '@/utils/dom/textFieldSelection.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.TEXT_SELECTION, 'SimpleTextSelectionHandler');
 
@@ -526,6 +531,23 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
   handleSelectionChange() {
     if (!this.isActive || !this.selectionManager) return;
     this._selectionChangeVersion += 1;
+    const releasedPress = this._lastReleasedPrimaryMouseDown;
+    const releaseCandidate = this._toolbarReleaseCandidate;
+    let selectionInTextFieldAtChange = this.isSelectionInTextField() || !!this._primaryMouseDown?.textFieldOrigin;
+    if (!selectionInTextFieldAtChange && releasedPress?.textFieldOrigin &&
+        releaseCandidate?.interactionId === releasedPress.interactionId &&
+        Date.now() - releaseCandidate.timestamp < TOOLBAR_RELEASE_FRESHNESS_MS) {
+      const selection = window.getSelection();
+      const selectedText = selection?.toString().trim();
+      const range = selection?.rangeCount ? selection.getRangeAt?.(0) : null;
+      const releasedRange = releaseCandidate.rangeAtRelease;
+      selectionInTextFieldAtChange = !!selectedText && selectedText === releaseCandidate.selectedTextAtRelease &&
+        (!releasedRange ? !range : !!range &&
+          range.startContainer === releasedRange.startContainer &&
+          range.startOffset === releasedRange.startOffset &&
+          range.endContainer === releasedRange.endContainer &&
+          range.endOffset === releasedRange.endOffset);
+    }
 
     // Clear existing timeout
     if (this.selectionTimeout) {
@@ -541,14 +563,14 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
 
     // Debounce to avoid excessive processing
     this.selectionTimeout = setTimeout(() => {
-      this.processSelection();
+      this.processSelection({ selectionInTextFieldAtChange });
     }, this.debounceDelay);
   }
 
   /**
    * Process the current text selection
    */
-  async processSelection() {
+  async processSelection({ selectionInTextFieldAtChange = false } = {}) {
     // CRITICAL SAFETY: Check if active and manager exists
     if (!this.isActive || !this.selectionManager) {
       logger.debug('Skipping selection processing: Handler inactive or manager null');
@@ -635,6 +657,9 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
         return;
       }
 
+      const selectionIsInTextField = selectionInTextFieldAtChange || this.isSelectionInTextField() ||
+        !!this._primaryMouseDown?.textFieldOrigin;
+
       // Skip if currently dragging (prevents selection during drag)
       if (this.isDragging) {
         logger.debug('Currently dragging, skipping selection processing');
@@ -643,13 +668,9 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
         // EXCEPT: Don't preserve for regular-drag in text fields (let typing detection handle it)
         if (selectedText) {
           const selectionType = this._detectSelectionType();
-          const activeElement = document.activeElement;
-          const isInTextField = activeElement && activeElement.isConnected && this.isTextField(activeElement);
-
-          if (selectionType === 'regular-drag' && isInTextField) {
+          if (selectionType === 'regular-drag' && selectionIsInTextField) {
             logger.debug('Skipping regular-drag preservation in text field - let typing detection handle it', {
-              selectionType,
-              textFieldType: activeElement.tagName
+              selectionType
             });
           } else if (selectionType === 'regular-drag' ||
                      selectionType === 'triple-click-drag' ||
@@ -661,19 +682,11 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
         return;
       }
 
+      if (selectionIsInTextField) return;
+
       // Skip if select element mode is active
       if (this.isSelectElementModeActive()) {
         logger.debug('Select element mode active, skipping text selection');
-        return;
-      }
-
-      // Skip if selection is in a text field (handled by TextFieldDoubleClickHandler)
-      if (this.isSelectionInTextField()) {
-        logger.debug('Selection in text field, skipping (handled by TextFieldDoubleClickHandler)', {
-          activeElement: document.activeElement?.tagName,
-          activeElementType: document.activeElement?.type,
-          selectionText: selectedText.substring(0, 20)
-        });
         return;
       }
 
@@ -707,7 +720,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
           : null;
         if (!this.isActive || this.isDragging || this._lastReleasedPrimaryMouseDown !== releasedInteraction ||
             this._lastSelectionInteractionId !== releasedInteraction.selectionInteractionId ||
-            latestSelection?.toString().trim() !== selectedText || !latestRange ||
+            latestSelection?.toString().trim() !== selectedText || !latestRange || this.isSelectionInTextField() ||
             !this._isSameRange(latestRange, currentRangeSnapshot)) return;
         if (restoreResult?.valid === true && restoreResult.cancelledPendingDisplay === true &&
             restoreResult.canRestore === true && Number.isInteger(restoreResult.requestVersion)) {
@@ -909,71 +922,18 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
    */
   isSelectionInTextField() {
     try {
+      if (findTextField(getDeepActiveElement())) return true;
       const selection = window.getSelection();
-      if (!selection || selection.rangeCount === 0) {
-        return false;
-      }
-
-      // Get the active element (focused element)
-      const activeElement = document.activeElement;
-      if (this.isTextField(activeElement)) {
-        logger.debug('Selection detected in active text field', {
-          tagName: activeElement.tagName,
-          type: activeElement.type
-        });
-        return true;
-      }
+      if (!selection || !selection.rangeCount || typeof selection.getRangeAt !== 'function') return false;
 
       // Check if selection range is within a text field
       const range = selection.getRangeAt(0);
-      const container = range.commonAncestorContainer;
-
-      // Walk up the DOM to find if we're inside a text field
-      let element = container.nodeType === Node.TEXT_NODE ? container.parentElement : container;
-
-      while (element && element !== document.body) {
-        if (this.isTextField(element)) {
-          logger.debug('Selection detected within text field element', {
-            tagName: element.tagName,
-            type: element.type
-          });
-          return true;
-        }
-        element = element.parentElement;
-      }
-
-      return false;
+      return !!findTextField(range.commonAncestorContainer);
 
     } catch (error) {
       logger.debug('Error checking if selection is in text field:', error);
       return false;
     }
-  }
-
-  /**
-   * Check if element is a text field
-   */
-  isTextField(element) {
-    if (!element) return false;
-
-    // Standard input fields
-    if (element.tagName === 'INPUT') {
-      const type = (element.type || '').toLowerCase();
-      // Use all text field types for selection detection (to ignore text selections in these fields)
-      return INPUT_TYPES.ALL_TEXT_FIELDS.includes(type);
-    }
-
-    // Textarea
-    if (element.tagName === 'TEXTAREA') {
-      return true;
-    }
-
-    // Contenteditable elements
-    if (element.contentEditable === 'true') {
-      return true;
-    }
-
-    return false;
   }
 
   /**
@@ -1228,6 +1188,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       restoreInProgress: false,
       selectionChangeVersion: this._selectionChangeVersion,
       selectedText: currentSelection,
+      textFieldOrigin: !!findTextField(getEventOrigin(event)),
       trustedEligible: eligibleSelectionInteraction && this._classifyComposedPath(event) === false,
       verifiedDragMovement: false,
       startX: event.clientX,
@@ -1338,9 +1299,13 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
    * Handle mouse up - end drag detection and process selection if needed
    */
   handleMouseUp(event) {
+    const mouseDown = this._primaryMouseDown;
+    const eventPath = typeof event?.composedPath === 'function' ? event.composedPath() : null;
+    const releaseOrigin = getEventOrigin(event, eventPath);
+    const releaseInTextField = this.isSelectionInTextField() ||
+      (mouseDown ? !!mouseDown.textFieldOrigin : !!findTextField(releaseOrigin));
     this.lastMouseEventTime = Date.now();
     this.lastMouseUpEvent = event; // Store for translation window detection
-    const mouseDown = this._primaryMouseDown;
     this._primaryMouseDown = null;
     this._lastReleasedPrimaryMouseDown = event.button === 0 ? mouseDown : null;
     this._lastMouseUpInteractionId = event.button === 0 ? mouseDown?.interactionId ?? null : null;
@@ -1349,7 +1314,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       : null;
     const currentSelection = window.getSelection()?.toString().trim() || '';
     const trustedDragRelease = event.isTrusted === true && event.button === 0 && mouseDown?.trustedEligible &&
-      mouseDown.verifiedDragMovement && this._classifyComposedPath(event) === false;
+      mouseDown.verifiedDragMovement && this._classifyComposedPath(event, eventPath) === false;
     const releaseSelection = window.getSelection();
     const currentRange = releaseSelection?.rangeCount && typeof releaseSelection.getRangeAt === 'function'
       ? releaseSelection.getRangeAt(0)
@@ -1366,7 +1331,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
           selectedTextAtRelease: currentSelection,
           selectedTextAtPress: mouseDown.selectedText,
           verifiedDrag: trustedDragRelease,
-          rangeAtRelease: trustedDragRelease && currentRange ? {
+          rangeAtRelease: (trustedDragRelease || mouseDown.textFieldOrigin) && currentRange ? {
             startContainer: currentRange.startContainer,
             startOffset: currentRange.startOffset,
             endContainer: currentRange.endContainer,
@@ -1376,7 +1341,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       : null;
     this._lastMouseUpDiagnostics = {
       timestamp: this.lastMouseEventTime,
-      composedPathHasUi: this._classifyComposedPath(event)
+      composedPathHasUi: this._classifyComposedPath(event, eventPath)
     };
 
     // Update modifier states from mouse event (Sync both TRUE and FALSE states)
@@ -1413,7 +1378,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       this._mouseUpTimeout = setTimeout(async () => {
         try {
           const selection = window.getSelection();
-          if (selection && selection.toString().trim()) {
+          if (!releaseInTextField && selection && selection.toString().trim() && !this.isSelectionInTextField()) {
             // Enhanced preservation for post-mouseup scenarios
             const selectionType = this._detectSelectionType();
             if (selectionType === 'triple-click-drag' || wasShiftClick) {
@@ -1589,10 +1554,12 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
   handleInput(event) {
     if (!this.isActive) return;
 
-    const target = event.target;
+    const origin = getEventOrigin(event);
+    if (isExtensionShadowUiEvent(event, origin)) return;
+    const target = findTextField(origin);
 
     // Check if target is a text field AND we have recent selection activity
-    if (this.isTextField(target) && this._isPreservationActive()) {
+    if (target && this._isPreservationActive()) {
       logger.debug('Text input detected in text field during preservation', {
         target: target.tagName,
         preservationReason: this._preservationState.reason,
@@ -1731,10 +1698,10 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
    * Returns whether any path node is extension UI, or null when the path
    * cannot be classified. Stores no DOM nodes.
    */
-  _classifyComposedPath(event) {
+  _classifyComposedPath(event, composedPath = null) {
     try {
       if (typeof event?.composedPath !== 'function') return null;
-      const path = event.composedPath();
+      const path = composedPath || event.composedPath();
       if (!Array.isArray(path)) return null;
       return path.some((node) => {
         try {
