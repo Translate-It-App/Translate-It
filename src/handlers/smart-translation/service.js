@@ -14,6 +14,7 @@ import { MessageActions } from "@/shared/messaging/core/MessageActions.js";
 import { safeSendMessage } from "@/shared/messaging/core/UnifiedMessaging.js";
 import { isContextError, isValidSync } from "@/core/contextCore.js";
 import { handleContextError } from "@/core/contextErrorHandler.js";
+import { isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
 
 import { resourceTracker, processedMessageIds, activeProcessing, successfullyCompletedToastIds } from './state.js';
 import { 
@@ -65,6 +66,13 @@ function terminalizeFieldRequest(ownership, outcome, details = {}) {
 
 function isSuccessfulFieldApplication(result) {
   return result?.applied === true || result?.mode === 'already-completed';
+}
+
+function isValidOwnedTarget(target) {
+  return target?.nodeType === 1
+    && target.ownerDocument === document
+    && target.isConnected
+    && isTextFieldIconEligible(target);
 }
 
 /**
@@ -265,11 +273,17 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
         localNotificationManager,
         ownership
       );
+      if (!isCurrent()) return;
       if (applicationResult?.mode === 'stale') return;
       if (isSuccessfulFieldApplication(applicationResult)) {
         terminalizeFieldRequest(ownership, 'completed', { result: applicationResult });
       } else {
         terminalizeFieldRequest(ownership, 'failed', { error: applicationResult?.error || 'Field application failed' });
+        return {
+          success: false,
+          error: applicationResult?.error || 'Field application failed',
+          notificationHandled: applicationResult?.notificationHandled === true,
+        };
       }
     } else if (messageResult && messageResult.success === false) {
       if (!isCurrent()) return;
@@ -411,7 +425,12 @@ export async function applyTranslationToTextField(translatedText, originalText, 
   } catch (error) {
     logger.warn('Error in applyTranslationToTextField:', error.message || error);
     if (messageId) activeProcessing.delete(messageId);
-    return { applied: false, mode: 'error', error: error.message };
+    return {
+      applied: false,
+      mode: 'error',
+      error: error.message,
+      notificationHandled: error.notificationHandled === true,
+    };
   }
 }
 
@@ -438,7 +457,7 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
     const errorMessage = 'Translation failed or returned empty result';
     if (toastId) notifier.update(toastId, errorMessage, { type: 'error', duration: 4000 });
     clearPendingNotificationData('failed', ownership);
-    throw new Error(errorMessage);
+    throw Object.assign(new Error(errorMessage), { notificationHandled: Boolean(toastId) });
   }
 
   // Clean the translated text before application or copy
@@ -453,8 +472,8 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
       clearPendingTranslationData(toastId, ownership);
     }
 
-    const pendingData = getPendingTranslationData(document.activeElement, toastId, ownership);
-    let target = pendingData?.target || document.activeElement;
+    const pendingData = getPendingTranslationData(ownership?.target || document.activeElement, toastId, ownership);
+    let target = ownership ? ownership.target : pendingData?.target || document.activeElement;
     const mode = pendingData?.mode || translationMode;
     const platform = detectSite();
     const selectionRange = pendingData?.selectionRange || null;
@@ -470,7 +489,11 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
     
     const isDictionaryMode = mode === TranslationMode.Dictionary_Translation || mode === TranslationMode.LEGACY_DICTIONARY;
 
-    if (!isDictionaryMode && (!target || !isEditableElement(target))) {
+    if (ownership && !isValidOwnedTarget(target)) {
+      throw new Error('No valid target element found');
+    }
+
+    if (!ownership && !isDictionaryMode && (!target || !isEditableElement(target))) {
       target = recoverTargetElement(pendingData);
       if (!target) throw new Error('No valid target element found');
       if (pendingData) pendingData.target = target;
@@ -486,6 +509,9 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
     if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
       return { applied: false, mode: 'stale' };
     }
+    if (ownership && !isValidOwnedTarget(target)) {
+      throw new Error('No valid target element found');
+    }
 
     if (isReplaceMode && target && isEditableElement(target)) {
       if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
@@ -497,13 +523,20 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
          platform,
          tabId,
          target,
-         toastId,
-         ownership ? {
-           isCurrent: () => isCurrentFieldTranslationRequest(ownership.target, ownership),
-           fieldSource
-         } : null
-       );
-       if (applicationResult?.mode === 'stale') return applicationResult;
+          toastId,
+          ownership ? {
+            isCurrent: () => isCurrentFieldTranslationRequest(ownership.target, ownership)
+              && isValidOwnedTarget(ownership.target),
+            fieldSource
+          } : null
+        );
+        if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
+          return { applied: false, mode: 'stale' };
+        }
+        if (ownership && !isValidOwnedTarget(target)) {
+          throw new Error('No valid target element found');
+        }
+        if (applicationResult?.mode === 'stale') return applicationResult;
        const wasApplied = applicationResult === true || applicationResult?.applied === true;
 
       if (wasApplied && toastId && pendingTranslationByToastId.has(toastId)
@@ -523,9 +556,15 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
       if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
         return { applied: false, mode: 'stale' };
       }
-      await copyToClipboard(cleanTranslatedText, toastId, notifier, ownership);
+      if (ownership && !isValidOwnedTarget(target)) {
+        throw new Error('No valid target element found');
+      }
+      await copyToClipboard(cleanTranslatedText, toastId, notifier, ownership, target);
       if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
         return { applied: false, mode: 'stale' };
+      }
+      if (ownership && !isValidOwnedTarget(target)) {
+        throw new Error('No valid target element found');
       }
       clearPendingTranslationData(toastId, ownership);
       return { applied: true, mode: 'copy' };
@@ -536,26 +575,40 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
       pendingTranslationByToastId.get(toastId).processing = false;
     }
     if (!ownership || isCurrentFieldTranslationRequest(ownership.target, ownership)) {
-      if (toastId) notifier.dismiss(toastId);
+      if (toastId && !error.notificationHandled) notifier.dismiss(toastId);
       clearPendingTranslationData(toastId, ownership);
     }
     throw error;
   }
 }
 
-async function copyToClipboard(text, toastId, notifier, ownership = null) {
+async function copyToClipboard(text, toastId, notifier, ownership = null, target = ownership?.target) {
   try {
-    if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) return;
+    if (ownership && (
+      !isCurrentFieldTranslationRequest(ownership.target, ownership)
+      || !isValidOwnedTarget(target)
+    )) return;
     await navigator.clipboard.writeText(text);
-    if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) return;
+    if (ownership && (
+      !isCurrentFieldTranslationRequest(ownership.target, ownership)
+      || !isValidOwnedTarget(target)
+    )) return;
     const successMessage = await getTranslationString("STATUS_SMARTTRANSLATE_COPIED") || "متن ترجمه شده در حافظه کپی شد";
+    if (ownership && (
+      !isCurrentFieldTranslationRequest(ownership.target, ownership)
+      || !isValidOwnedTarget(target)
+    )) return;
     if (toastId) notifier.update(toastId, successMessage, { type: 'success', duration: 4000 });
     else notifier.show(successMessage, 'success');
   } catch (error) {
     const errorMessage = await getTranslationString("STATUS_SMART_TRANSLATE_COPY_ERROR") || "خطا در کپی کردن متن";
+    if (ownership && (
+      !isCurrentFieldTranslationRequest(ownership.target, ownership)
+      || !isValidOwnedTarget(target)
+    )) return;
     if (toastId) notifier.update(toastId, errorMessage, { type: 'error', duration: 4000 });
     else notifier.show(errorMessage, 'error');
-    
+    error.notificationHandled = true;
     throw error;
   }
 }

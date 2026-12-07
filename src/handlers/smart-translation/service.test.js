@@ -138,12 +138,16 @@ vi.mock('@/shared/utils/text/markdown.js', () => ({
 
 import { applyTranslationToTextField, translateFieldViaSmartHandler } from './service.js';
 
-const target = { tagName: 'TEXTAREA', value: 'original text' };
+let target;
 let toastCount = 0;
 
 describe('translateFieldViaSmartHandler translation ownership', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    target?.remove();
+    target = document.createElement('textarea');
+    target.value = 'original text';
+    document.body.append(target);
     mocks.isValidSync.mockReturnValue(true);
     mocks.isContextError.mockReturnValue(false);
     mocks.showStatus.mockImplementation(() => `toast-${++toastCount}`);
@@ -464,9 +468,291 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     mocks.applyTranslation.mockRejectedValue(error);
 
     await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
-      .resolves.toBeUndefined();
+      .resolves.toMatchObject({ success: false, error: 'replacement failed' });
 
     expect(isFieldTranslationRequestError(error)).toBe(false);
+  });
+
+  it.each(['open', 'nested'])('applies owned textarea translation to its original %s shadow-root target', async (rootKind) => {
+    const host = document.createElement('div');
+    let targetRoot = host.attachShadow({ mode: 'open' });
+    if (rootKind === 'nested') {
+      const nestedHost = document.createElement('div');
+      const nestedRoot = nestedHost.attachShadow({ mode: 'open' });
+      targetRoot.append(nestedHost);
+      targetRoot = nestedRoot;
+    }
+    const shadowTarget = document.createElement('textarea');
+    shadowTarget.value = 'original text';
+    targetRoot.append(shadowTarget);
+    document.body.append(host);
+    const other = document.createElement('textarea');
+    document.body.append(other);
+    other.focus();
+
+    const ownership = { target: shadowTarget, data: {
+      target: shadowTarget,
+      mode: 'field',
+      selectionRange: null,
+      sourceSnapshot: { scope: 'full', expectedSourceText: 'original text' },
+    } };
+    mocks.fieldRequestOwners.set(shadowTarget, ownership);
+    mocks.isCurrentFieldTranslationRequest.mockImplementation((el, owner) => el === shadowTarget && owner === ownership);
+    mocks.getPendingTranslationData.mockImplementation((el) => {
+      expect(el).toBe(shadowTarget);
+      return ownership.data;
+    });
+
+    const result = await applyTranslationToTextField(
+      'translated text', 'original text', 'field', null, null,
+      { update() {}, dismiss() {} }, ownership
+    );
+
+    expect(result).toMatchObject({ applied: true, mode: 'replace' });
+    expect(mocks.applyTranslation).toHaveBeenCalledWith(
+      'translated text', null, 'default', null, shadowTarget, null,
+      expect.objectContaining({
+        fieldSource: {
+          scope: 'full',
+          targetKind: 'native',
+          range: null,
+          bookmark: null,
+          expectedSourceText: 'original text',
+        },
+      })
+    );
+    other.remove();
+    host.remove();
+  });
+
+  it('preserves the owned selection range for a shadow-root textarea', async () => {
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    const shadowTarget = document.createElement('textarea');
+    shadowTarget.value = 'original text';
+    root.append(shadowTarget);
+    document.body.append(host);
+    const other = document.createElement('textarea');
+    document.body.append(other);
+    other.focus();
+    const ownership = { target: shadowTarget, data: {
+      target: shadowTarget,
+      mode: 'field',
+      selectionRange: { start: 0, end: 8 },
+      sourceSnapshot: { scope: 'selection', expectedSourceText: 'original' },
+    } };
+    mocks.isCurrentFieldTranslationRequest.mockImplementation((el, owner) => el === shadowTarget && owner === ownership);
+    mocks.getPendingTranslationData.mockReturnValue(ownership.data);
+
+    await applyTranslationToTextField(
+      'translated', 'original', 'field', null, null,
+      { update() {}, dismiss() {} }, ownership
+    );
+
+    expect(mocks.applyTranslation).toHaveBeenCalledWith(
+      'translated', { start: 0, end: 8 }, 'default', null, shadowTarget, null,
+      expect.objectContaining({
+        fieldSource: {
+          scope: 'selection',
+          targetKind: 'native',
+          range: { start: 0, end: 8 },
+          bookmark: null,
+          expectedSourceText: 'original',
+        },
+      })
+    );
+    other.remove();
+    host.remove();
+  });
+
+  it('rejects a disconnected owned target without recovering another focused field', async () => {
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    const shadowTarget = document.createElement('textarea');
+    root.append(shadowTarget);
+    document.body.append(host);
+    const other = document.createElement('textarea');
+    document.body.append(other);
+    const ownership = { target: shadowTarget, data: { target: shadowTarget, mode: 'field' } };
+    mocks.isCurrentFieldTranslationRequest.mockReturnValue(true);
+    mocks.getPendingTranslationData.mockReturnValue(ownership.data);
+    host.remove();
+    other.focus();
+
+    const result = await applyTranslationToTextField(
+      'translated', 'original', 'field', null, null,
+      { update() {}, dismiss() {} }, ownership
+    );
+
+    expect(result).toMatchObject({ applied: false, mode: 'error', error: 'No valid target element found' });
+    expect(mocks.applyTranslation).not.toHaveBeenCalled();
+    other.remove();
+  });
+
+  it('rejects an invalid owned target without applying to the focused field', async () => {
+    const invalidTarget = { tagName: 'TEXTAREA' };
+    const other = document.createElement('textarea');
+    document.body.append(other);
+    other.focus();
+    const ownership = { target: invalidTarget, data: { target: invalidTarget, mode: 'field' } };
+    mocks.isCurrentFieldTranslationRequest.mockReturnValue(true);
+    mocks.getPendingTranslationData.mockReturnValue(ownership.data);
+
+    const result = await applyTranslationToTextField(
+      'translated', 'original', 'field', null, null,
+      { update() {}, dismiss() {} }, ownership
+    );
+
+    expect(result).toMatchObject({ applied: false, mode: 'error', error: 'No valid target element found' });
+    expect(mocks.applyTranslation).not.toHaveBeenCalled();
+    other.remove();
+  });
+
+  it('fails an owned target disconnected while replacement mode is pending without clipboard fallback', async () => {
+    const ownedTarget = document.createElement('textarea');
+    ownedTarget.value = 'owned text';
+    document.body.append(ownedTarget);
+    const other = document.createElement('textarea');
+    document.body.append(other);
+    other.focus();
+    const ownership = { target: ownedTarget, data: { target: ownedTarget, mode: 'field' } };
+    mocks.isCurrentFieldTranslationRequest.mockReturnValue(true);
+    mocks.getPendingTranslationData.mockReturnValue(ownership.data);
+    let resolveMode;
+    mocks.determineReplaceMode.mockImplementation(() => new Promise((resolve) => {
+      resolveMode = resolve;
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const application = applyTranslationToTextField(
+      'translated', 'owned text', 'field', null, null,
+      { update() {}, dismiss() {} }, ownership
+    );
+    await vi.waitFor(() => expect(resolveMode).toBeTypeOf('function'));
+    ownedTarget.remove();
+    resolveMode(false);
+
+    await expect(application).resolves.toMatchObject({
+      applied: false,
+      mode: 'error',
+      error: 'No valid target element found',
+    });
+    expect(mocks.applyTranslation).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+    other.remove();
+  });
+
+  it('rejects an owned input that becomes ineligible while replacement mode is pending', async () => {
+    const ownedTarget = document.createElement('input');
+    ownedTarget.type = 'text';
+    ownedTarget.value = 'owned text';
+    document.body.append(ownedTarget);
+    ownedTarget.focus();
+    const other = document.createElement('textarea');
+    document.body.append(other);
+    const ownership = { target: ownedTarget, data: { target: ownedTarget, mode: 'field' } };
+    mocks.isCurrentFieldTranslationRequest.mockReturnValue(true);
+    mocks.getPendingTranslationData.mockReturnValue(ownership.data);
+    let resolveMode;
+    mocks.determineReplaceMode.mockImplementation(() => new Promise((resolve) => {
+      resolveMode = resolve;
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const application = applyTranslationToTextField(
+      'translated', 'owned text', 'field', null, null,
+      { update() {}, dismiss() {} }, ownership
+    );
+    await vi.waitFor(() => expect(resolveMode).toBeTypeOf('function'));
+    ownedTarget.type = 'password';
+    other.focus();
+    resolveMode(false);
+
+    await expect(application).resolves.toMatchObject({
+      applied: false,
+      mode: 'error',
+      error: 'No valid target element found',
+    });
+    expect(mocks.applyTranslation).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+    ownedTarget.remove();
+    other.remove();
+  });
+
+  it('does not surface an application failure when its request is superseded', async () => {
+    const translationRequests = new Map();
+    mocks.safeSendMessage.mockImplementation((message) => new Promise((resolve) => {
+      translationRequests.set(message.data.options.messageId, resolve);
+    }));
+    let rejectApplication;
+    mocks.applyTranslation.mockImplementationOnce(() => (
+      new Promise((_, reject) => { rejectApplication = reject; })
+    ));
+    const requestA = translateFieldViaSmartHandler({ text: 'request A', target });
+    await vi.waitFor(() => expect(translationRequests.size).toBe(1));
+    const [messageIdA] = translationRequests.keys();
+    translationRequests.get(messageIdA)({
+      success: true,
+      translatedText: 'translated A',
+      originalText: 'request A',
+    });
+    await vi.waitFor(() => expect(rejectApplication).toBeTypeOf('function'));
+
+    const requestB = translateFieldViaSmartHandler({ text: 'request B', target });
+    await vi.waitFor(() => expect(translationRequests.size).toBe(2));
+    const messageIdB = [...translationRequests.keys()].find((id) => id !== messageIdA);
+    translationRequests.get(messageIdB)({
+      success: true,
+      translatedText: 'translated B',
+      originalText: 'request B',
+    });
+    await expect(requestB).resolves.toBeUndefined();
+    rejectApplication(new Error('late application failure'));
+
+    await expect(requestA).resolves.toBeUndefined();
+    expect(mocks.trackerRequests.get(messageIdA).status).toBe('cancelled');
+    expect(mocks.tracker.failRequest).not.toHaveBeenCalledWith(messageIdA, expect.anything());
+  });
+
+  it('suppresses a late clipboard error notification after request supersession', async () => {
+    const ownership = { target, data: { target, mode: 'field' }, replaced: false };
+    mocks.fieldRequestOwners.set(target, ownership);
+    mocks.isCurrentFieldTranslationRequest.mockImplementation((requestTarget, owner) => (
+      requestTarget === target && owner === ownership && !ownership.replaced
+    ));
+    mocks.getPendingTranslationData.mockReturnValue(ownership.data);
+    mocks.determineReplaceMode.mockResolvedValue(false);
+    const writeError = new Error('clipboard rejected');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(writeError) },
+    });
+    let resolveErrorMessage;
+    mocks.getTranslationString.mockImplementation((key) => (
+      key === 'STATUS_SMART_TRANSLATE_COPY_ERROR'
+        ? new Promise((resolve) => { resolveErrorMessage = resolve; })
+        : Promise.resolve('Translating...')
+    ));
+    const notifier = { update: mocks.update, dismiss: mocks.dismiss, show: mocks.show };
+
+    const application = applyTranslationToTextField(
+      'translated', 'original text', 'field', null, null, notifier, ownership
+    );
+    await vi.waitFor(() => expect(resolveErrorMessage).toBeTypeOf('function'));
+    ownership.replaced = true;
+    resolveErrorMessage('copy failed');
+
+    await expect(application).resolves.toMatchObject({ applied: false, mode: 'stale' });
+    expect(mocks.update).not.toHaveBeenCalledWith(expect.anything(), 'copy failed', expect.anything());
+    expect(mocks.show).not.toHaveBeenCalledWith('copy failed', 'error');
   });
 
   it('clears current data after application failure', async () => {
@@ -474,7 +760,7 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     mocks.applyTranslation.mockRejectedValue(error);
 
     await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
-      .resolves.toBeUndefined();
+      .resolves.toMatchObject({ success: false, error: 'application failed' });
 
     expect(mocks.pendingTranslationData.get(target)).toBeUndefined();
     expect([...mocks.trackerRequests.values()][0].status).toBe('failed');
@@ -485,14 +771,15 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     mocks.applyTranslation.mockRejectedValue(error);
 
     await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
-      .resolves.toBeUndefined();
+      .resolves.toMatchObject({ success: false, error: 'clipboard write failed', notificationHandled: false });
 
     expect(isFieldTranslationRequestError(error)).toBe(false);
     expect([...mocks.trackerRequests.values()][0].status).toBe('failed');
   });
 
   it('completes successful application', async () => {
-    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).resolves.toBeUndefined();
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
+      .resolves.toBeUndefined();
 
     const request = [...mocks.trackerRequests.values()][0];
     expect(request.status).toBe('completed');
@@ -511,12 +798,62 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     });
     mocks.determineReplaceMode.mockResolvedValue(false);
 
-    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).resolves.toBeUndefined();
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
+      .resolves.toBeUndefined();
 
     const request = [...mocks.trackerRequests.values()][0];
     expect(request.status).toBe('completed');
     expect(writeText).toHaveBeenCalledWith('translated text');
     expect(mocks.pendingTranslationData.get(target)).toBeUndefined();
+  });
+
+  it('preserves a clipboard failure notification after the two-second dismissal window', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectWrite;
+      const writeText = vi.fn(() => new Promise((_, reject) => { rejectWrite = reject; }));
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      mocks.getTranslationString.mockResolvedValue('Clipboard failed');
+      mocks.determineReplaceMode.mockResolvedValue(false);
+      const ownership = { target, data: { target, mode: 'field' } };
+      mocks.fieldRequestOwners.set(target, ownership);
+      const notifier = { update: mocks.update, dismiss: mocks.dismiss };
+
+      const application = applyTranslationToTextField(
+        'translated text',
+        'original text',
+        'field',
+        'delayed-copy-toast',
+        null,
+        notifier,
+        ownership
+      );
+
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2001);
+      rejectWrite(new Error('clipboard write failed'));
+
+      await expect(application).resolves.toMatchObject({
+        applied: false,
+        mode: 'error',
+        error: 'clipboard write failed',
+        notificationHandled: true,
+      });
+      expect(mocks.update).toHaveBeenCalledTimes(1);
+      expect(mocks.update).toHaveBeenCalledWith(
+        'delayed-copy-toast',
+        'Clipboard failed',
+        { type: 'error', duration: 4000 }
+      );
+      expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+      expect(mocks.clearPendingTranslationData).toHaveBeenCalledWith('delayed-copy-toast', ownership);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not start clipboard write after ownership is lost', async () => {
@@ -595,7 +932,8 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
 
     expect(applicationResult).toMatchObject({ applied: false, mode: 'already-completed' });
 
-    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).resolves.toBeUndefined();
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
+      .resolves.toBeUndefined();
 
     const request = [...mocks.trackerRequests.values()][0];
     expect(request.status).toBe('completed');
@@ -938,7 +1276,8 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     const applicationError = new Error('copy failed');
     mocks.applyTranslation.mockImplementation(() => { throw applicationError; });
 
-    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).resolves.toBeUndefined();
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
+      .resolves.toMatchObject({ success: false, error: 'copy failed' });
 
     const request = [...mocks.trackerRequests.values()][0];
     expect(request.status).toBe('failed');
@@ -953,7 +1292,8 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
       originalText: 'original text',
     });
 
-    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).resolves.toBeUndefined();
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target }))
+      .resolves.toMatchObject({ success: false, error: 'Translation failed or returned empty result', notificationHandled: true });
 
     expect([...mocks.trackerRequests.values()][0].status).toBe('failed');
   });
