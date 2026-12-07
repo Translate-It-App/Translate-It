@@ -3,7 +3,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
-import { findTextField, getDeepActiveElement, getEventOrigin, isExtensionShadowUiEvent, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
+import { findTextField, getDeepActiveElement, getEventOrigin, isExtensionShadowUiEvent, isSensitiveTextField, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
 import { IFRAME_CONFIG, POSITION_CONFIG, ConfigUtils } from '../config/TextFieldConfig.js';
 import IframePositionCalculator from '../utils/IframePositionCalculator.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
@@ -456,10 +456,15 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
   handleTextInputStart(event) {
     const key = event?.key;
     if (!this.isActive || !key || ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock'].includes(key)) return;
-    if (!this.pendingDoubleClickOwner && !this.doubleClickProcessing) return;
 
     const target = getEventOrigin(event);
     if (isExtensionShadowUiEvent(event, target)) return;
+    const field = findTextField(target);
+    if (isSensitiveTextField(field)) {
+      this._clearFieldTypingState();
+      return;
+    }
+    if (!this.pendingDoubleClickOwner && !this.doubleClickProcessing) return;
 
     const wasProcessing = this.doubleClickProcessing;
     this.pendingDoubleClickOwner = null;
@@ -493,6 +498,11 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     if (isExtensionShadowUiEvent(event, target)) return;
 
     // Check if this is a text field with active typing detection
+    const field = findTextField(target);
+    if (isSensitiveTextField(field)) {
+      this._clearFieldTypingState();
+      return;
+    }
     if (this.isTextField(target) && this.typingDetection.isActive) {
       this.typingDetection.lastTypingTime = Date.now();
 
@@ -515,6 +525,10 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
    * Start typing grace period to allow text replacement
    */
   _startTypingGracePeriod(textField) {
+    if (isSensitiveTextField(textField)) {
+      this._clearFieldTypingState();
+      return;
+    }
     // Clean up any existing typing detection
     this.cleanupTypingDetection();
 
@@ -545,6 +559,16 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       originalSelection: selectedText.substring(0, 30),
       gracePeriod: this.typingDetection.gracePeriod
     });
+  }
+
+  _clearFieldTypingState() {
+    this.pendingDoubleClickOwner = null;
+    this.doubleClickProcessing = false;
+    this.cleanupTypingDetection();
+    window.translateItTextFieldTypingActive = false;
+    window.translateItTextFieldTypingElement = null;
+    window.translateItTextFieldTypingStartTime = null;
+    window.translateItTextFieldTypingTimestamp = null;
   }
 
   /**
@@ -620,6 +644,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       // Get selected text
       const selectedText = await this.getSelectedTextFromField(actualTextField);
 
+      if (!this.isDoubleClickOwnerValid(owner, actualTextField, fieldWasConnected)) return;
       if (!selectedText || !selectedText.trim()) {
         logger.debug('No text selected in text field');
         return;
@@ -818,6 +843,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
    * Show translation UI using the same pattern as TextSelection system
    */
   async showTranslationUI(selectedText, position, actualTextField = null) {
+    if (isSensitiveTextField(actualTextField)) return;
     // 1. Emit global selection event (Coordinator Pattern)
     // This allows FAB or other modules to react to text field selections
     const selectionTranslationMode = settingsManager.get('selectionTranslationMode', SelectionTranslationMode.ON_CLICK);
@@ -847,6 +873,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
    * Request window creation in main frame
    */
   requestWindowCreationInMainFrame(selectedText, position, actualTextField = null) {
+    if (isSensitiveTextField(actualTextField)) return;
     try {
       const message = {
         type: IFRAME_CONFIG.MESSAGE_TYPES.TEXT_SELECTION_WINDOW_REQUEST,

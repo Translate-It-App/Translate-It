@@ -224,6 +224,10 @@ export class FieldShortcutManager {
         sourceSnapshot: snapshot.sourceSnapshot,
       });
 
+      if (translationResult?.cancelled === true && translationResult.reason === 'sensitive-field') {
+        return { success: false, cancelled: true, reason: 'sensitive-field', type: 'ctrl-slash' };
+      }
+
       if (translationResult?.success === false) {
         if (!translationResult.notificationHandled) {
           await ErrorHandler.getInstance().handle(

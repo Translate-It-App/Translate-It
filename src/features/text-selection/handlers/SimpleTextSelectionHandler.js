@@ -12,6 +12,8 @@ import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { sendMessage } from '@/shared/messaging/core/UnifiedMessaging.js';
 import {
   findTextField,
+  isSensitiveTextField,
+  isSensitiveTextSelection,
   getDeepActiveElement,
   getEventOrigin,
   isExtensionShadowUiEvent
@@ -508,7 +510,9 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
 
     // Check if keyboard selection (Ctrl+A, Shift+Arrow)
     const selection = window.getSelection();
-    if (selection && selection.toString().trim()) {
+    if (this._isSensitiveSelection(selection)) return 'default';
+    const hasSelectionText = !!selection?.toString().trim();
+    if (hasSelectionText) {
       const recentKeyEvent = currentTime - this.lastKeyEventTime < 300; // Extended window
       const recentMouseEvent = currentTime - this.lastMouseEventTime < 150; // Extended window
 
@@ -518,7 +522,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     }
 
     // Check if this is immediate post-drag scenario
-    if (currentTime - this.mouseDownTime < 1000 && selection && selection.toString().trim()) {
+    if (currentTime - this.mouseDownTime < 1000 && hasSelectionText) {
       return 'post-drag-selection';
     }
 
@@ -534,10 +538,11 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     const releasedPress = this._lastReleasedPrimaryMouseDown;
     const releaseCandidate = this._toolbarReleaseCandidate;
     let selectionInTextFieldAtChange = this.isSelectionInTextField() || !!this._primaryMouseDown?.textFieldOrigin;
-    if (!selectionInTextFieldAtChange && releasedPress?.textFieldOrigin &&
+    const selection = window.getSelection();
+    if (!selectionInTextFieldAtChange && !this._isSensitiveSelection(selection, releasedPress?.fieldOrigin) &&
+        releasedPress?.textFieldOrigin &&
         releaseCandidate?.interactionId === releasedPress.interactionId &&
         Date.now() - releaseCandidate.timestamp < TOOLBAR_RELEASE_FRESHNESS_MS) {
-      const selection = window.getSelection();
       const selectedText = selection?.toString().trim();
       const range = selection?.rangeCount ? selection.getRangeAt?.(0) : null;
       const releasedRange = releaseCandidate.rangeAtRelease;
@@ -580,6 +585,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     let restoreOwner = null;
     try {
       const selection = window.getSelection();
+      if (this._isSensitiveSelection(selection)) return;
       const selectedText = selection ? selection.toString().trim() : '';
       const currentRange = selection?.rangeCount && typeof selection.getRangeAt === 'function'
         ? selection.getRangeAt(0)
@@ -720,6 +726,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
           : null;
         if (!this.isActive || this.isDragging || this._lastReleasedPrimaryMouseDown !== releasedInteraction ||
             this._lastSelectionInteractionId !== releasedInteraction.selectionInteractionId ||
+            this._isSensitiveSelection(latestSelection, releasedInteraction.fieldOrigin) ||
             latestSelection?.toString().trim() !== selectedText || !latestRange || this.isSelectionInTextField() ||
             !this._isSameRange(latestRange, currentRangeSnapshot)) return;
         if (restoreResult?.valid === true && restoreResult.cancelledPendingDisplay === true &&
@@ -935,6 +942,10 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       logger.debug('Error checking if selection is in text field:', error);
       return false;
     }
+  }
+
+  _isSensitiveSelection(selection, ...additionalNodes) {
+    return isSensitiveTextSelection(selection, getDeepActiveElement(), ...additionalNodes);
   }
 
   /**
@@ -1180,7 +1191,11 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     this._lastSelectionInteractionId = null;
     this.isDragging = true;
     this.mouseDownTime = Date.now();
-    const currentSelection = window.getSelection()?.toString().trim() || '';
+    const originField = findTextField(getEventOrigin(event));
+    const selection = window.getSelection();
+    const currentSelection = this._isSensitiveSelection(selection, originField)
+      ? ''
+      : selection?.toString().trim() || '';
     this._primaryMouseDown = event.button === 0 ? {
       interactionId: ++this._primaryMouseInteractionSequence,
       selectionInteractionId: eligibleSelectionInteraction ? this._primaryMouseInteractionSequence : null,
@@ -1189,7 +1204,8 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       restoreInProgress: false,
       selectionChangeVersion: this._selectionChangeVersion,
       selectedText: currentSelection,
-      textFieldOrigin: !!findTextField(getEventOrigin(event)),
+      textFieldOrigin: !!originField,
+      fieldOrigin: originField,
       trustedEligible: eligibleSelectionInteraction && this._classifyComposedPath(event) === false,
       verifiedDragMovement: false,
       startX: event.clientX,
@@ -1234,12 +1250,15 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
 
   handleClick(event) {
     this._lastNativeClickContext = null;
+    if (isSensitiveTextField(findTextField(getEventOrigin(event)))) return;
     if (event?.button !== 0 || !Number.isInteger(event.detail) || event.detail <= 1 ||
         this._lastMouseUpInteractionId === null ||
         !this._isRelatedSelectionTarget(this.lastMouseUpEvent?.target, event.target)) return;
 
     const selection = window.getSelection();
-    if (!selection?.toString().trim() || !selection.rangeCount || typeof selection.getRangeAt !== 'function') return;
+    if (this._isSensitiveSelection(selection)) return;
+    const selectedText = selection?.toString().trim();
+    if (!selectedText || !selection.rangeCount || typeof selection.getRangeAt !== 'function') return;
     let range;
     try {
       range = selection.getRangeAt(0).cloneRange();
@@ -1250,7 +1269,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       detail: event.detail,
       target: event.target,
       range,
-      text: selection.toString().trim(),
+      text: selectedText,
       timestamp: Date.now(),
       interactionId: this._lastMouseUpInteractionId,
       selectionChangeVersion: this._selectionChangeVersion,
@@ -1259,6 +1278,10 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
 
   _getDisplayInteraction(selectionType, selection = null) {
     const click = this._lastNativeClickContext;
+    if (this._isSensitiveSelection(selection)) {
+      this._lastNativeClickContext = null;
+      return null;
+    }
     if (selectionType === 'keyboard-selection') {
       this._lastNativeClickContext = null;
       return selectionType;
@@ -1313,7 +1336,11 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     this._lastSelectionInteractionId = event.button === 0
       ? mouseDown?.selectionInteractionId ?? null
       : null;
-    const currentSelection = window.getSelection()?.toString().trim() || '';
+    const releaseField = findTextField(releaseOrigin);
+    const selection = window.getSelection();
+    const currentSelection = this._isSensitiveSelection(selection, releaseField, mouseDown?.fieldOrigin)
+      ? ''
+      : selection?.toString().trim() || '';
     const trustedDragRelease = event.isTrusted === true && event.button === 0 && mouseDown?.trustedEligible &&
       mouseDown.verifiedDragMovement && this._classifyComposedPath(event, eventPath) === false;
     const releaseSelection = window.getSelection();
@@ -1379,7 +1406,9 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
       this._mouseUpTimeout = setTimeout(async () => {
         try {
           const selection = window.getSelection();
-          if (!releaseInTextField && selection && selection.toString().trim() && !this.isSelectionInTextField()) {
+          if (!releaseInTextField && selection &&
+              !this._isSensitiveSelection(selection, releaseOrigin, mouseDown?.fieldOrigin) &&
+              selection.toString().trim() && !this.isSelectionInTextField()) {
             // Enhanced preservation for post-mouseup scenarios
             const selectionType = this._detectSelectionType();
             if (selectionType === 'triple-click-drag' || wasShiftClick) {
@@ -1431,11 +1460,16 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     if (this._continuationExpiryTimer) clearTimeout(this._continuationExpiryTimer);
     this._continuationExpiryTimer = null;
     const selection = window.getSelection();
+    if (this._isSensitiveSelection(selection, getEventOrigin(event))) {
+      this._clearSelectionContinuation();
+      return null;
+    }
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const selectedText = selection?.toString().trim() || '';
     const frameId = window.iframeClickManager?.crossFrameManager?.frameId ||
       window.windowsManagerInstance?.crossFrameManager?.frameId;
     const isExpansion = !!(
-      selection?.toString().trim() && range && this._lastSelectionRange &&
+      selectedText && range && this._lastSelectionRange &&
       !this._continuationClickIssued && this._activeSelectionToken && frameId === this._activeSelectionToken.originFrameId &&
       this._isRelatedSelectionTarget(this._lastSelectionTarget, event.target) &&
       this._isExpandedRange(range, this._lastSelectionRange)
@@ -1450,7 +1484,7 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
     }
 
     this._selectionContinuationToken = this._activeSelectionToken;
-    this._selectionContinuationText = selection.toString().trim();
+    this._selectionContinuationText = selectedText;
     this._continuationClickIssued = true;
     window.__translateItPendingSelectionContinuationToken = this._activeSelectionToken;
     if (this._continuationExpiryTimer) clearTimeout(this._continuationExpiryTimer);
@@ -1737,12 +1771,14 @@ export class SimpleTextSelectionHandler extends ResourceTracker {
 
   hasActiveSelection() {
     const selection = window.getSelection();
+    if (this._isSensitiveSelection(selection)) return false;
     return selection && selection.toString().trim().length > 0;
   }
 
   getCurrentSelection() {
     if (!this.isActive) return null;
     const selection = window.getSelection();
+    if (this._isSensitiveSelection(selection)) return null;
     return selection?.toString().trim() || null;
   }
 

@@ -241,6 +241,60 @@ describe('TextFieldDoubleClickHandler', () => {
       await handler.activate();
     });
 
+    it('does not extract during typing grace when the field became sensitive', () => {
+      const field = document.createElement('input');
+      field.type = 'text';
+      field.setAttribute('autocomplete', 'cc-number');
+      document.body.append(field);
+      handler.pendingDoubleClickOwner = {};
+      handler.doubleClickProcessing = true;
+      handler.typingDetection.isActive = true;
+      const toString = vi.fn(() => 'private value');
+      vi.stubGlobal('getSelection', vi.fn(() => ({ toString })));
+
+      handler.handleTextInputStart({ target: field, key: 'x' });
+
+      expect(toString).not.toHaveBeenCalled();
+      expect(handler.pendingDoubleClickOwner).toBeNull();
+      expect(handler.doubleClickProcessing).toBe(false);
+      expect(handler.typingDetection.isActive).toBe(false);
+      expect(pageEventBus.emit).not.toHaveBeenCalled();
+      field.remove();
+    });
+
+    it('revalidates after async selected-text capture before publication', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'private value';
+      document.body.append(field);
+      field.focus();
+      const owner = { selection: null };
+      handler.pendingDoubleClickOwner = owner;
+      handler.getSelectedTextFromField = vi.fn(async () => {
+        field.setAttribute('autocomplete', 'one-time-code');
+        return 'private value';
+      });
+      handler.calculateTextFieldPosition = vi.fn(() => ({ x: 1, y: 2 }));
+
+      await handler.processTextFieldDoubleClick(
+        field, field, { clientX: 1, clientY: 1 }, true, owner,
+      );
+
+      expect(pageEventBus.emit).not.toHaveBeenCalled();
+      field.remove();
+    });
+
+    it('blocks field event and iframe publication when the source field is sensitive', async () => {
+      const field = document.createElement('textarea');
+      field.setAttribute('autocomplete', 'cc-number');
+      const postMessage = vi.spyOn(window, 'postMessage');
+
+      await handler.showTranslationUI('private value', { x: 1, y: 2 }, field);
+      handler.requestWindowCreationInMainFrame('private value', { x: 1, y: 2 }, field);
+
+      expect(pageEventBus.emit).not.toHaveBeenCalled();
+      expect(postMessage).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['enabled', true, false],
       ['disabled', false, false],

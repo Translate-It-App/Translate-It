@@ -3,6 +3,7 @@
 
 import { BaseContentScriptCore } from './BaseContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { isSensitiveTextSelection } from '@/utils/dom/textFieldSelection.js';
 
 export function ContentScriptCore() {
   // Inherit from Base Core
@@ -68,7 +69,9 @@ export function ContentScriptCore() {
       const url = window.location.href;
       const { isUrlAllowedAsync } = await import('@/features/exclusion/utils/exclusion-utils.js');
       if (!await isUrlAllowedAsync(url) || window.location.href !== url) return { selectedText: '' };
-      return { selectedText: window.getSelection()?.toString().trim() || '' };
+      const selection = window.getSelection();
+      if (isSensitiveTextSelection(selection)) return { selectedText: '' };
+      return { selectedText: selection?.toString().trim() || '' };
     });
 
     this.messageHandler.registerHandler(MessageActions.SPA_NAVIGATION, async (message) => {

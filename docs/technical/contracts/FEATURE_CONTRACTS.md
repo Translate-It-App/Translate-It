@@ -61,6 +61,8 @@ same logical identity
 
 Additional invariants:
 
+- **Sensitive editable fields are excluded before source extraction or submission.** The shared field-eligibility check rejects fields whose whitespace-separated `autocomplete` tokens contain (case-insensitively) `current-password`, `new-password`, `one-time-code`, `cc-name`, `cc-given-name`, `cc-additional-name`, `cc-family-name`, `cc-number`, `cc-exp`, `cc-exp-month`, `cc-exp-year`, `cc-csc`, or `cc-type`. Attribute changes are rechecked at asynchronous handoffs and before field translation is sent or applied.
+- **This exclusion is metadata-only and limited.** It does not detect sensitive values in unmarked fields and cannot inspect closed Shadow DOM; sites must mark sensitive fields with an approved token for this protection to apply.
 - **No nonblank source may be replaced by blank translated output.** A blank translation result is a failure; the feature keeps the original.
 - **Completed independent units may remain applied after a later failure.** Features process units independently; a later failure does not roll back already-accepted earlier units (see [Partial Success Contract](#13-partial-success-contract)).
 - **No raw V2/V3 fragment reaches feature consumers.** Fragments are assembled by the shared pipeline; features defensively suppress any fragment that still leaks through (Select Element and PDF directly).
