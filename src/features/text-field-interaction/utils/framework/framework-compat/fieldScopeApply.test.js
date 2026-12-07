@@ -16,7 +16,7 @@ vi.mock('@/shared/logging/logConstants.js', () => ({
 
 import { smartTextReplacement } from './index.js';
 import { captureFieldTranslationSource, getFieldSourceScope } from './fieldSourceSnapshot.js';
-import { serializeContentEditableText } from './contentEditableScope.js';
+import { serializeContentEditableText, resolveScopedContentEditable } from './contentEditableScope.js';
 
 function makeCE(html) {
   const el = document.createElement('div');
@@ -233,6 +233,54 @@ describe('smartTextReplacement contentEditable scope', () => {
     expect(result).toBe(true);
     expect(field.textContent).toBe('Hello hello world');
 
+    document.body.removeChild(field);
+  });
+
+  it('captures and replaces only a shadow-DOM selection after the live selection moves', async () => {
+    const field = makeCE('');
+    const shadow = field.attachShadow({ mode: 'open' });
+    const text = document.createTextNode('before selected after');
+    shadow.appendChild(text);
+    const elsewhere = document.createTextNode('elsewhere');
+    field.appendChild(elsewhere);
+    const range = document.createRange();
+    range.setStart(text, 7);
+    range.setEnd(text, 15);
+    let liveRange = range;
+    const selection = {
+      get isCollapsed() { return !liveRange || liveRange.collapsed; },
+      get rangeCount() { return liveRange ? 1 : 0; },
+      removeAllRanges() { liveRange = null; },
+      addRange(nextRange) { liveRange = nextRange; },
+      getRangeAt() { return liveRange; },
+      toString() { return liveRange?.toString() ?? ''; },
+      getComposedRanges: vi.fn(({ shadowRoots }) => {
+        expect(shadowRoots).toEqual([shadow]);
+        return [{ startContainer: text, startOffset: 7, endContainer: text, endOffset: 15 }];
+      }),
+    };
+    vi.spyOn(window, 'getSelection').mockReturnValue(selection);
+    const snapshot = captureFieldTranslationSource(field);
+    const fieldSource = getFieldSourceScope(null, snapshot.sourceSnapshot);
+    expect(snapshot.text).toBe('selected');
+
+    // The browser selection may move while translation is pending.
+    const moved = document.createRange();
+    moved.setStart(elsewhere, 0);
+    moved.collapse(true);
+    liveRange = moved;
+    const result = resolveScopedContentEditable(field, {
+      isCurrent: () => true,
+      fieldSource,
+    });
+
+    expect(result).toEqual({ refused: false, restored: true });
+    const replacementRange = selection.getRangeAt(0);
+    replacementRange.deleteContents();
+    replacementRange.insertNode(document.createTextNode('translated'));
+    expect(shadow.textContent).toBe('before translated after');
+    expect(elsewhere.textContent).toBe('elsewhere');
+    vi.restoreAllMocks();
     document.body.removeChild(field);
   });
 

@@ -72,15 +72,28 @@ vi.mock('@/features/text-field-interaction/utils/FieldTranslationErrorPresenter.
 
 vi.mock('@/shared/constants/detection.js', () => ({
   INPUT_TYPES: {
-    ALL_TEXT_FIELDS: ['text', 'search', 'tel', 'url', 'email', 'password', 'number']
+    ALL_TEXT_FIELDS: ['text', 'search', 'tel', 'url', 'email', 'password', 'number'],
+    DOUBLE_CLICK_ICON_ELIGIBLE: ['text', 'search']
   }
 }));
 
 import { FieldShortcutManager } from './FieldShortcutManager.js';
 import { settingsManager } from '@/shared/managers/SettingsManager.js';
+import { UI_HOST_IDS } from '@/shared/constants/ui.js';
+import { captureFieldTranslationSource } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 
 describe('FieldShortcutManager', () => {
   let manager;
+  const executeFocusedField = async () => {
+    const event = createShortcutEvent();
+    if (!await manager.shouldExecute(event)) return { success: false };
+    return manager.execute(event);
+  };
+  const createShortcutEvent = (origin = document.activeElement) => {
+    const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
+    vi.spyOn(event, 'composedPath').mockReturnValue([origin]);
+    return event;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -178,10 +191,7 @@ describe('FieldShortcutManager', () => {
 
   describe('isShortcutEvent', () => {
     it('should match Ctrl+/', () => {
-      const event = new KeyboardEvent('keydown', {
-        ctrlKey: true,
-        key: '/'
-      });
+      const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
       expect(manager.isShortcutEvent(event)).toBe(true);
     });
 
@@ -226,10 +236,7 @@ describe('FieldShortcutManager', () => {
       document.body.appendChild(el);
       el.focus();
 
-      const event = new KeyboardEvent('keydown', {
-        ctrlKey: true,
-        key: '/'
-      });
+      const event = createShortcutEvent(el);
 
       const result = await manager.shouldExecute(event);
       expect(result).toBe(true);
@@ -244,7 +251,7 @@ describe('FieldShortcutManager', () => {
 
     it('should return false if not initialized', async () => {
       const uninitManager = new FieldShortcutManager();
-      const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
+      const event = createShortcutEvent();
       expect(await uninitManager.shouldExecute(event)).toBe(false);
     });
 
@@ -254,7 +261,7 @@ describe('FieldShortcutManager', () => {
         return def;
       });
       
-      const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
+      const event = createShortcutEvent();
       expect(await manager.shouldExecute(event)).toBe(false);
     });
 
@@ -264,7 +271,7 @@ describe('FieldShortcutManager', () => {
         return def;
       });
       
-      const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
+      const event = createShortcutEvent();
       expect(await manager.shouldExecute(event)).toBe(false);
     });
 
@@ -273,7 +280,7 @@ describe('FieldShortcutManager', () => {
       document.body.appendChild(el);
       el.focus();
 
-      const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
+      const event = createShortcutEvent(el);
       expect(await manager.shouldExecute(event)).toBe(false);
 
       document.body.removeChild(el);
@@ -295,6 +302,336 @@ describe('FieldShortcutManager', () => {
 
       document.body.removeChild(el);
     });
+
+    it.each(['text', 'search'])('allows input type=%s and rejects non-allowlisted inputs', async (type) => {
+      const input = document.createElement('input');
+      input.type = type;
+      input.value = 'field text';
+      document.body.appendChild(input);
+      input.focus();
+      expect(await manager.shouldExecute(createShortcutEvent())).toBe(true);
+      document.body.removeChild(input);
+
+      for (const excludedType of ['tel', 'url', 'email', 'password', 'number']) {
+        const excluded = document.createElement('input');
+        excluded.type = excludedType;
+        excluded.value = 'field text';
+        document.body.appendChild(excluded);
+        excluded.focus();
+        expect(await manager.shouldExecute(createShortcutEvent())).toBe(false);
+        excluded.remove();
+      }
+    });
+
+    it('resolves a focused field in nested open shadow roots', async () => {
+      const outer = document.createElement('div');
+      const outerRoot = outer.attachShadow({ mode: 'open' });
+      const inner = document.createElement('div');
+      const innerRoot = inner.attachShadow({ mode: 'open' });
+      const input = document.createElement('input');
+      input.type = 'search';
+      input.value = 'nested text';
+      innerRoot.append(input);
+      outerRoot.append(inner);
+      document.body.append(outer);
+      input.focus();
+
+      const event = createShortcutEvent(input);
+      expect(await manager.shouldExecute(event)).toBe(true);
+      const result = await manager.execute(event);
+      expect(result.success).toBe(true);
+      expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith(expect.objectContaining({
+        text: 'nested text',
+        target: input,
+      }));
+      outer.remove();
+    });
+
+    it('uses the request-time source snapshot and fails closed if focus changes', async () => {
+      const first = document.createElement('textarea');
+      const second = document.createElement('textarea');
+      first.value = 'original source';
+      second.value = 'other field';
+      document.body.append(first, second);
+      first.focus();
+      first.setSelectionRange(0, 8);
+      const event = createShortcutEvent();
+
+      expect(await manager.shouldExecute(event)).toBe(true);
+      first.value = 'changed source';
+      second.focus();
+      expect(await manager.execute(event)).toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+
+      first.value = 'original source';
+      first.focus();
+      first.setSelectionRange(0, 8);
+      expect(await manager.shouldExecute(event)).toBe(true);
+      first.value = 'changed source';
+      await manager.execute(event);
+      expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith(expect.objectContaining({
+        text: 'original',
+        target: first,
+        selectionRange: { start: 0, end: 8 },
+        sourceSnapshot: { scope: 'selection', targetKind: 'native', expectedSourceText: 'original' },
+      }));
+      first.remove();
+      second.remove();
+    });
+
+    it('uses only the coordinator snapshot for cold activation', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'original source';
+      document.body.append(field);
+      field.focus();
+      field.setSelectionRange(0, 8);
+      const event = createShortcutEvent(field);
+      const snapshot = captureFieldTranslationSource(field);
+      Object.defineProperty(event, Symbol.for('translate-it.shortcut-event-context'), {
+        value: {
+          origin: field,
+          hasUsablePath: true,
+          originatedInExtensionUi: false,
+          coldActivation: true,
+          target: field,
+          snapshot,
+        },
+      });
+      field.value = 'changed source';
+      field.setSelectionRange(8, 14);
+
+      expect(await manager.shouldExecute(event)).toBe(true);
+      await manager.execute(event);
+      expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith(expect.objectContaining({
+        text: 'original',
+        target: field,
+        selectionRange: { start: 0, end: 8 },
+        sourceSnapshot: { scope: 'selection', targetKind: 'native', expectedSourceText: 'original' },
+      }));
+      field.remove();
+    });
+
+    it('fails closed when a cold activation snapshot is missing or targets another field', async () => {
+      const field = document.createElement('textarea');
+      const other = document.createElement('textarea');
+      field.value = 'source';
+      document.body.append(field, other);
+      field.focus();
+      const event = createShortcutEvent(field);
+      Object.defineProperty(event, Symbol.for('translate-it.shortcut-event-context'), {
+        value: {
+          origin: field,
+          hasUsablePath: true,
+          coldActivation: true,
+          target: field,
+        },
+      });
+      expect(await manager.shouldExecute(event)).toBe(false);
+      const mismatchedEvent = createShortcutEvent(field);
+      Object.defineProperty(mismatchedEvent, Symbol.for('translate-it.shortcut-event-context'), {
+        value: {
+          origin: field,
+          hasUsablePath: true,
+          coldActivation: true,
+          target: other,
+          snapshot: captureFieldTranslationSource(other),
+        },
+      });
+      expect(await manager.shouldExecute(mismatchedEvent)).toBe(false);
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      field.remove();
+      other.remove();
+    });
+
+    it('rejects events originating in extension-owned shadow UI', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'page content';
+      document.body.append(field);
+      field.focus();
+      const uiInner = document.createElement('button');
+      const uiHost = document.createElement('div');
+      uiHost.id = UI_HOST_IDS.MAIN;
+      const event = createShortcutEvent();
+      vi.spyOn(event, 'composedPath').mockReturnValue([uiInner, uiHost]);
+
+      expect(await manager.shouldExecute(event)).toBe(false);
+      field.remove();
+    });
+
+    it('does not allow a different extension UI event to execute a request', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'page content';
+      document.body.append(field);
+      field.focus();
+      const uiInner = document.createElement('button');
+      const uiHost = document.createElement('div');
+      uiHost.id = UI_HOST_IDS.IFRAME;
+      const uiEvent = createShortcutEvent();
+      vi.spyOn(uiEvent, 'composedPath').mockReturnValue([uiInner, uiHost]);
+      expect(await manager.shouldExecute(createShortcutEvent(field))).toBe(true);
+      expect(await manager.execute(uiEvent)).toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      field.remove();
+    });
+
+    it('does not inherit eligibility for an unsupported input inside contenteditable', async () => {
+      const editable = document.createElement('div');
+      editable.setAttribute('contenteditable', 'true');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      editable.append(checkbox);
+      document.body.append(editable);
+      checkbox.focus();
+
+      expect(await manager.shouldExecute(createShortcutEvent())).toBe(false);
+      editable.remove();
+    });
+
+    it('keeps requests bound to their originating event when a later attempt declines', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'original';
+      document.body.append(field);
+      field.focus();
+      const requestEvent = createShortcutEvent();
+      expect(await manager.shouldExecute(requestEvent)).toBe(true);
+      field.value = 'current';
+      expect(await manager.shouldExecute(new KeyboardEvent('keydown', { key: 'x' }))).toBe(false);
+
+      await manager.execute(requestEvent);
+      expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith(expect.objectContaining({
+        text: 'original',
+        target: field,
+      }));
+      field.remove();
+    });
+
+    it('clears an earlier request when the same event is retried and declines', async () => {
+      const first = document.createElement('textarea');
+      const second = document.createElement('textarea');
+      first.value = 'original source';
+      second.value = 'other field';
+      document.body.append(first, second);
+      first.focus();
+      const event = createShortcutEvent(first);
+
+      expect(await manager.shouldExecute(event)).toBe(true);
+      second.focus();
+      expect(await manager.shouldExecute(event)).toBe(false);
+      first.focus();
+
+      expect(await manager.execute(event)).toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      first.remove();
+      second.remove();
+    });
+
+    it('does not execute without the exact originating request event', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'page content';
+      document.body.append(field);
+      field.focus();
+
+      expect(await manager.execute()).toMatchObject({ success: false });
+      const event = createShortcutEvent();
+      expect(await manager.shouldExecute(event)).toBe(true);
+      expect(await manager.execute(createShortcutEvent()))
+        .toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      field.remove();
+    });
+
+    it('keeps overlapping requests bound to their individual field snapshots', async () => {
+      const first = document.createElement('textarea');
+      const second = document.createElement('textarea');
+      first.value = 'first source';
+      second.value = 'second source';
+      document.body.append(first, second);
+      first.focus();
+      const firstEvent = createShortcutEvent();
+      expect(await manager.shouldExecute(firstEvent)).toBe(true);
+      second.focus();
+      const secondEvent = createShortcutEvent();
+      expect(await manager.shouldExecute(secondEvent)).toBe(true);
+
+      await manager.execute(firstEvent);
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      first.focus();
+      await manager.execute(secondEvent);
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      first.remove();
+      second.remove();
+    });
+
+    it('does not cold-capture the newly focused field during execution', async () => {
+      const first = document.createElement('textarea');
+      const second = document.createElement('textarea');
+      first.value = 'request source';
+      second.value = 'new focus source';
+      document.body.append(first, second);
+      first.focus();
+      const event = createShortcutEvent();
+      expect(await manager.shouldExecute(event)).toBe(true);
+      second.focus();
+
+      expect(await manager.execute(event)).toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      first.remove();
+      second.remove();
+    });
+
+    it('rejects a cold-loaded event when its composed origin no longer owns focus', async () => {
+      const first = document.createElement('textarea');
+      const second = document.createElement('textarea');
+      first.value = 'origin field';
+      second.value = 'current focus field';
+      document.body.append(first, second);
+      first.focus();
+      const event = createShortcutEvent(first);
+      second.focus();
+
+      expect(await manager.shouldExecute(event)).toBe(false);
+      expect(await manager.execute(event)).toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      first.remove();
+      second.remove();
+    });
+
+    it('uses a pathless native event target only when it is still focused', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'page content';
+      document.body.append(field);
+      field.focus();
+      const event = new KeyboardEvent('keydown', { bubbles: true, ctrlKey: true, key: '/' });
+      vi.spyOn(event, 'composedPath').mockReturnValue([]);
+      field.dispatchEvent(event);
+
+      expect(await manager.shouldExecute(event)).toBe(true);
+      expect((await manager.execute(event)).success).toBe(true);
+      field.remove();
+    });
+
+    it('retains an extension UI exclusion decision after the event path expires', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'page content';
+      document.body.append(field);
+      field.focus();
+      const event = createShortcutEvent(field);
+      const composedPath = vi.spyOn(event, 'composedPath');
+      const uiOrigin = document.createElement('button');
+      Object.defineProperty(event, Symbol.for('translate-it.shortcut-event-context'), {
+        value: {
+          origin: uiOrigin,
+          hasUsablePath: true,
+          originatedInExtensionUi: true,
+        },
+      });
+      composedPath.mockReturnValue([]);
+
+      expect(await manager.shouldExecute(event)).toBe(false);
+      expect(await manager.execute(event)).toMatchObject({ success: false });
+      expect(mockTranslateFieldViaSmartHandler).not.toHaveBeenCalled();
+      field.remove();
+    });
   });
 
   describe('execute', () => {
@@ -304,7 +641,7 @@ describe('FieldShortcutManager', () => {
       document.body.appendChild(el);
       el.focus();
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
       
       expect(result.success).toBe(true);
       expect(result.type).toBe('ctrl-slash');
@@ -327,7 +664,7 @@ describe('FieldShortcutManager', () => {
       // Select "سلام" (indices 6-10)
       el.setSelectionRange(6, 10);
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
 
       expect(result.success).toBe(true);
       expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith({
@@ -347,7 +684,7 @@ describe('FieldShortcutManager', () => {
       el.focus();
       el.setSelectionRange(0, 0);
 
-      await manager.execute();
+      await executeFocusedField();
 
       expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith({
         text: 'Hello سلام world',
@@ -378,7 +715,7 @@ describe('FieldShortcutManager', () => {
       selection.removeAllRanges();
       selection.addRange(range);
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
 
       expect(result.success).toBe(true);
       expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith({
@@ -413,7 +750,7 @@ describe('FieldShortcutManager', () => {
       el.focus();
       window.getSelection().removeAllRanges();
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
 
       expect(result.success).toBe(true);
       expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith({
@@ -446,7 +783,7 @@ describe('FieldShortcutManager', () => {
       });
       mockTranslateFieldViaSmartHandler.mockRejectedValueOnce(rawError);
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
       
       expect(result.success).toBe(false);
       expect(result.error).toBe('safe localized setup message');
@@ -493,7 +830,7 @@ describe('FieldShortcutManager', () => {
       });
       mockTranslateFieldViaSmartHandler.mockRejectedValueOnce(rawError);
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
       
       expect(result.success).toBe(false);
       expect(result.error).toBe(`safe ${type} message`);
@@ -517,7 +854,7 @@ describe('FieldShortcutManager', () => {
       const fieldError = new Error('DOM mutation failed');
       mockTranslateFieldViaSmartHandler.mockRejectedValueOnce(fieldError);
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
 
       expect(result).toEqual({
         success: false,
@@ -548,7 +885,7 @@ describe('FieldShortcutManager', () => {
       const cancellation = Object.assign(new Error(details.message), details);
       mockTranslateFieldViaSmartHandler.mockRejectedValueOnce(cancellation);
 
-      const result = await manager.execute();
+      const result = await executeFocusedField();
 
       expect(result).toEqual({
         success: false,

@@ -164,6 +164,7 @@ describe('TextFieldIconManager', () => {
     manager = TextFieldIconManager.getInstance();
     mockIsFieldTranslationRequestError.mockReturnValue(false);
     mockGetFieldTranslationErrorPresentation.mockResolvedValue(null);
+    mockExclusionChecker.isFeatureAllowed.mockResolvedValue(true);
     ExtensionContextManager.isContextError.mockReturnValue(false);
     
     // Mock location properly
@@ -204,6 +205,26 @@ describe('TextFieldIconManager', () => {
       
       expect(result).toBe(true);
       expect(mockDetect).toHaveBeenCalledWith(el);
+    });
+
+    it.each(['text', 'search'])('allows input[type=%s] but rejects excluded input types', async (type) => {
+      const allowed = document.createElement('input');
+      allowed.type = type;
+      const excluded = document.createElement('input');
+      excluded.type = 'password';
+
+      expect(await manager.isEditableElement(allowed)).toBe(true);
+      expect(await manager.isEditableElement(excluded)).toBe(false);
+      expect(mockDetect).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows textarea and plaintext-only contenteditable fields', async () => {
+      const textarea = document.createElement('textarea');
+      const plaintext = document.createElement('div');
+      plaintext.setAttribute('contenteditable', 'plaintext-only');
+
+      expect(await manager.isEditableElement(textarea)).toBe(true);
+      expect(await manager.isEditableElement(plaintext)).toBe(true);
     });
   });
 
@@ -280,9 +301,82 @@ describe('TextFieldIconManager', () => {
     });
   });
 
+  describe('processEditableElement operation ownership', () => {
+    it('awaits platform filtering once and denies icon creation when filtering rejects the field', async () => {
+      const element = document.createElement('textarea');
+      document.body.append(element);
+      element.focus();
+      let resolveFilter;
+      const filter = vi.spyOn(manager, 'applyPlatformFiltering').mockReturnValue(
+        new Promise((resolve) => { resolveFilter = resolve; }),
+      );
+      vi.spyOn(manager, 'isEditableElement').mockResolvedValue(true);
+      const shouldProcess = vi.spyOn(manager, 'shouldProcessTextField');
+
+      const processing = manager.processEditableElement(element);
+      expect(shouldProcess).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(filter).toHaveBeenCalledTimes(1));
+      expect(filter).toHaveBeenCalledTimes(1);
+      resolveFilter(false);
+
+      expect(await processing).toBeNull();
+      expect(mockEmit.mock.calls.some(([event]) => event === 'add-field-icon')).toBe(false);
+      expect(filter).toHaveBeenCalledTimes(1);
+      document.body.removeChild(element);
+    });
+
+    it('does not let a stale focus operation create or remove a newer icon', async () => {
+      const first = document.createElement('textarea');
+      const second = document.createElement('textarea');
+      document.body.append(first, second);
+      const pending = [];
+      vi.spyOn(manager, 'shouldProcessTextField').mockImplementation(() =>
+        new Promise((resolve) => pending.push(resolve)));
+
+      first.focus();
+      const firstOperation = manager.processEditableElement(first);
+      second.focus();
+      const secondOperation = manager.processEditableElement(second);
+      pending[1](true);
+      const icon = await secondOperation;
+      pending[0](true);
+
+      expect(await firstOperation).toBeNull();
+      expect(icon.element).toBe(second);
+      expect(manager.activeIcons.has(second)).toBe(true);
+      expect(manager.activeIcons.has(first)).toBe(false);
+      expect(mockEmit.mock.calls
+        .filter(([event]) => event === 'add-field-icon')
+        .map(([, detail]) => detail.targetElement)).toEqual([second]);
+      document.body.replaceChildren();
+    });
+
+    it('does not replace an existing icon when a field becomes a password during validation', async () => {
+      const element = document.createElement('input');
+      element.type = 'text';
+      document.body.append(element);
+      element.focus();
+      manager.activeIcons.set(element, { id: 'existing-icon', targetElement: element });
+      let resolveValidation;
+      vi.spyOn(manager, 'shouldProcessTextField').mockReturnValue(
+        new Promise((resolve) => { resolveValidation = resolve; }),
+      );
+
+      const processing = manager.processEditableElement(element);
+      element.type = 'password';
+      resolveValidation(true);
+
+      expect(await processing).toBeNull();
+      expect(manager.activeIcons.get(element).id).toBe('existing-icon');
+      expect(mockEmit).not.toHaveBeenCalledWith('remove-all-field-icons');
+      expect(mockEmit.mock.calls.some(([event]) => event === 'add-field-icon')).toBe(false);
+      document.body.removeChild(element);
+    });
+  });
+
   describe('handleEditableBlur', () => {
-    it('should call cleanup after delay', async () => {
-      const spy = vi.spyOn(manager, 'cleanup');
+    it('should clean up only the blurred field after focus leaves it', async () => {
+      const spy = vi.spyOn(manager, 'cleanupElement');
       
       const el = document.createElement('textarea');
       Object.defineProperty(el, 'isConnected', { value: true });
@@ -290,11 +384,24 @@ describe('TextFieldIconManager', () => {
       manager.handleEditableBlur(el);
       
       await flushPromises();
-      expect(spy).toHaveBeenCalled();
+      expect(spy).toHaveBeenCalledWith(el);
     });
   });
 
   describe('executeTranslation', () => {
+    it('does not execute an existing icon action after its field becomes a password', async () => {
+      const { translateFieldViaSmartHandler } = await import('@/handlers/smartTranslationIntegration.js');
+      const element = document.createElement('input');
+      element.type = 'text';
+      manager.activeIcons.set(element, { id: 'existing-icon', targetElement: element });
+      element.type = 'password';
+
+      manager.executeTranslationFromEvent({ id: 'existing-icon' });
+      await flushPromises();
+
+      expect(translateFieldViaSmartHandler).not.toHaveBeenCalled();
+    });
+
     it('should call translateFieldViaSmartHandler and cleanup', async () => {
       const { translateFieldViaSmartHandler } = await import('@/handlers/smartTranslationIntegration.js');
       const spy = vi.spyOn(manager, 'cleanupElement');

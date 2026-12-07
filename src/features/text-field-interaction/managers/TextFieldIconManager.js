@@ -15,6 +15,7 @@ import { ElementAttachment } from '../utils/ElementAttachment.js';
 import { textFieldIconConfig } from '../config/positioning.js';
 import { ExclusionChecker } from '@/features/exclusion/core/ExclusionChecker.js';
 import { captureFieldTranslationSource } from '../utils/framework/framework-compat/fieldSourceSnapshot.js';
+import { getDeepActiveElement, findTextField, isTextFieldIconEligible } from '@/utils/dom/textFieldSelection.js';
 
 
 import ElementDetectionService from '@/shared/services/ElementDetectionService.js';
@@ -56,6 +57,8 @@ export class TextFieldIconManager extends ResourceTracker {
     this.activeIcons = new Map();
     this.iconAttachments = new Map();
     this.cleanupTimeouts = new Map();
+    this._operationSequence = 0;
+    this._pendingOperations = new Map();
 
     // Element detection service
     this.elementDetection = ElementDetectionService;
@@ -85,7 +88,7 @@ export class TextFieldIconManager extends ResourceTracker {
 
     // Find the element associated with this icon ID
     const iconData = Array.from(this.activeIcons.values()).find(icon => icon.id === detail.id);
-    if (iconData && iconData.targetElement) {
+    if (iconData && this._isFieldCurrentlyEligible(iconData.targetElement)) {
       this.logger.debug('Triggering translation for element:', iconData.targetElement.tagName);
 
       this.executeTranslation(iconData);
@@ -94,19 +97,24 @@ export class TextFieldIconManager extends ResourceTracker {
 
   async executeTranslation(iconData) {
     try {
+      const element = iconData?.targetElement;
+      if (!this._isFieldCurrentlyEligible(element)) return;
+
       const { translateFieldViaSmartHandler } = await import('@/handlers/smartTranslationIntegration.js');
 
+      if (!await this.isEditableElement(element) || !this._isFieldCurrentlyEligible(element)) return;
+
       // Request-time selection defines the source; no selection preserves full-field behavior.
-      const snapshot = captureFieldTranslationSource(iconData.targetElement);
+      const snapshot = captureFieldTranslationSource(element);
 
       await translateFieldViaSmartHandler({
         text: snapshot.text,
-        target: iconData.targetElement,
+        target: element,
         selectionRange: snapshot.selectionRange,
         sourceSnapshot: snapshot.sourceSnapshot,
       });
       
-      this.cleanupElement(iconData.targetElement);
+      this.cleanupElement(element);
     } catch (error) {
       this.logger.error('Failed to execute translation:', error);
 
@@ -218,7 +226,7 @@ export class TextFieldIconManager extends ResourceTracker {
    * @returns {boolean} Whether element should show text field icon
    */
   async isEditableElement(element) {
-    if (!element) return false;
+    if (!element || !isTextFieldIconEligible(element)) return false;
 
     // Use the local TextFieldDetector
     try {
@@ -239,6 +247,10 @@ export class TextFieldIconManager extends ResourceTracker {
     }
   }
 
+  _isFieldCurrentlyEligible(element) {
+    return !!element && isTextFieldIconEligible(element);
+  }
+
   /**
    * Basic field detection fallback
    * @param {Element} element - Element to check
@@ -250,6 +262,8 @@ export class TextFieldIconManager extends ResourceTracker {
     // Check for contenteditable elements
     if (element.isContentEditable ||
         element.contentEditable === 'true' ||
+        element.contentEditable === 'plaintext-only' ||
+        element.getAttribute?.('contenteditable') === 'plaintext-only' ||
         (element.closest && element.closest('[contenteditable="true"]'))) {
       return true;
     }
@@ -402,7 +416,7 @@ export class TextFieldIconManager extends ResourceTracker {
     }
 
     // Platform-specific filtering
-    if (!this.applyPlatformFiltering(element)) {
+    if (!await this.applyPlatformFiltering(element)) {
       // Skipping icon creation - Platform filtering rules applied (logged at TRACE level)
       // this.logger.trace('Skipping icon creation: Platform filtering rules applied.');
       return false;
@@ -448,21 +462,19 @@ export class TextFieldIconManager extends ResourceTracker {
       return null;
     }
 
+    // Only the newest focused-field operation may commit an icon.
+    const operation = ++this._operationSequence;
+    this._pendingOperations.set(element, operation);
+
     // Check if processing should continue
     const shouldProcess = await this.shouldProcessTextField(element);
-    if (shouldProcess === null || shouldProcess === false) {
+    if (shouldProcess !== true || !this._isCurrentOperation(element, operation) ||
+        !await this.isEditableElement(element) || !this._isCurrentOperation(element, operation)) {
+      if (this._pendingOperations.get(element) === operation) this._pendingOperations.delete(element);
       return null;
     }
 
     this.logger.debug('Processing editable element:', element.tagName);
-
-    // Clean up any existing icons first
-    this.cleanup();
-
-    // Apply platform-specific filtering
-    if (!await this.applyPlatformFiltering(element)) {
-      return null;
-    }
 
     // Generate a unique ID for the icon
     const iconId = `text-field-icon-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -497,6 +509,12 @@ export class TextFieldIconManager extends ResourceTracker {
     //   isFallback: optimalPosition.isFallback
     // });
 
+    if (!this._isCurrentOperation(element, operation) || !this._isFieldCurrentlyEligible(element)) {
+      if (this._pendingOperations.get(element) === operation) this._pendingOperations.delete(element);
+      return null;
+    }
+    this.cleanup();
+
     // Emit event to UI Host to add the icon with enhanced data (with error handling)
     try {
       const positioningMode = textFieldIconConfig?.positioning?.defaultPositioningMode || 'smart';
@@ -517,7 +535,8 @@ export class TextFieldIconManager extends ResourceTracker {
       id: iconId, 
       element, 
       position: optimalPosition,
-      created: Date.now()
+      created: Date.now(),
+      operation
     }, element);
 
     // Create attachment for position management
@@ -526,6 +545,18 @@ export class TextFieldIconManager extends ResourceTracker {
     // Add info log for successful icon creation - this is useful to track actual usage
     this.logger.info(`[TextField] Icon created for ${element.tagName}${element.type ? `(${element.type})` : ''}`);
     return { id: iconId, element, position: optimalPosition };
+  }
+
+  _isCurrentOperation(element, operation) {
+    return this._pendingOperations.get(element) === operation &&
+      operation === this._operationSequence &&
+      element.isConnected &&
+      findTextField(getDeepActiveElement()) === element;
+  }
+
+  cancelPendingOperations() {
+    this._operationSequence += 1;
+    this._pendingOperations.clear();
   }
 
   /**
@@ -598,6 +629,14 @@ export class TextFieldIconManager extends ResourceTracker {
     // Use microtask for immediate response while maintaining execution order
     Promise.resolve().then(() => {
       const activeElement = document.activeElement;
+      const deepActiveElement = getDeepActiveElement();
+      const activeField = findTextField(deepActiveElement);
+
+      // A focus transition to another field must not remove that field's pending or active icon.
+      if (activeField && activeField !== element) {
+        this.cleanupElement(element);
+        return;
+      }
 
       // Don't cleanup if focus moved to a translation-related element
       if (activeElement?.isConnected) {
@@ -625,7 +664,7 @@ export class TextFieldIconManager extends ResourceTracker {
       // Cleanup if focus moved away from translation elements
       if (!activeElement?.isConnected || !this.elementDetection?.isUIElement?.(activeElement)) {
         this.logger.debug('Cleaning up after blur');
-        this.cleanup();
+        this.cleanupElement(element);
       }
     });
   }
@@ -713,6 +752,7 @@ export class TextFieldIconManager extends ResourceTracker {
       id: iconData.id,
       created: iconData.created || Date.now(),
       position: iconData.position,
+      operation: iconData.operation,
       targetElement
     });
 
@@ -729,6 +769,7 @@ export class TextFieldIconManager extends ResourceTracker {
    */
   cleanup() {
     this.logger.debug('Starting enhanced cleanup');
+    this.cancelPendingOperations();
 
     // Clear all cleanup timeouts (ResourceTracker will handle this)
     this.cleanupTimeouts.clear();
@@ -786,6 +827,7 @@ export class TextFieldIconManager extends ResourceTracker {
       return;
     }
 
+    this._pendingOperations.delete(element);
     // Clear any pending timeout for this element (ResourceTracker will handle this)
     this.cleanupTimeouts.delete(element);
 

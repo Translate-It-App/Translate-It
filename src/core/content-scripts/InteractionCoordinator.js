@@ -6,12 +6,24 @@ import { ExclusionChecker } from '@/features/exclusion/core/ExclusionChecker.js'
 import { checkUrlExclusionAsync } from '@/features/exclusion/utils/exclusion-utils.js';
 import { shortcutManager } from '@/core/managers/content/shortcuts/ShortcutManager.js';
 import { matchesShortcutEvent, parseShortcut } from '@/core/managers/content/shortcuts/shortcutKeys.js';
+import {
+  findTextField,
+  getEventOrigin,
+  getOpenShadowRoots,
+  isExtensionShadowUiEvent,
+  isTextFieldIconEligible
+} from '@/utils/dom/textFieldSelection.js';
+import { captureFieldTranslationSource } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT, 'InteractionCoordinator');
+const SHORTCUT_EVENT_CONTEXT = Symbol.for('translate-it.shortcut-event-context');
 
 class InteractionCoordinator {
   constructor() {
     this.activeListeners = new Map();
+    this.textFieldShadowRoots = new Map();
+    this.textFieldShadowRootObserver = null;
+    this.handledTextFieldFocusEvents = new WeakSet();
     this.isInitialized = false;
     this.exclusionChecker = ExclusionChecker.getInstance();
     
@@ -91,9 +103,47 @@ class InteractionCoordinator {
       this.activeListeners.delete(key);
       logger.info(`Detached ${eventType} listener for ${key}`);
     }
+    if (key === 'textFieldIcon' && !shouldBeActive) this._removeTextFieldShadowRootListeners();
+  }
+
+  _addTextFieldShadowRootListener(root) {
+    if (this.textFieldShadowRoots.has(root)) return;
+    const handler = (event) => this._handleTextFieldFocus(event);
+    root.addEventListener('focusin', handler);
+    this.textFieldShadowRoots.set(root, handler);
+    if (!this.textFieldShadowRootObserver) {
+      this.textFieldShadowRootObserver = new MutationObserver(() => {
+        for (const [knownRoot, knownHandler] of this.textFieldShadowRoots) {
+          if (!knownRoot.host.isConnected) {
+            knownRoot.removeEventListener('focusin', knownHandler);
+            this.textFieldShadowRoots.delete(knownRoot);
+          }
+        }
+        if (!this.textFieldShadowRoots.size) {
+          this.textFieldShadowRootObserver.disconnect();
+          this.textFieldShadowRootObserver = null;
+        }
+      });
+      this.textFieldShadowRootObserver.observe(document, { childList: true, subtree: true });
+    }
+    this.textFieldShadowRootObserver.observe(root, { childList: true, subtree: true });
+  }
+
+  _removeTextFieldShadowRootListeners() {
+    this.textFieldShadowRootObserver?.disconnect();
+    this.textFieldShadowRootObserver = null;
+    for (const [root, handler] of this.textFieldShadowRoots) {
+      root.removeEventListener('focusin', handler);
+    }
+    this.textFieldShadowRoots.clear();
   }
 
   // --- Event Handlers ---
+
+  async _loadShortcutFeature(isEscape) {
+    const { loadFeature } = await import('./chunks/lazy-features.js');
+    await loadFeature('shortcut', isEscape);
+  }
 
   async _handleTextSelection() {
     const selection = window.getSelection();
@@ -115,26 +165,60 @@ class InteractionCoordinator {
     const configuredShortcut = parseShortcut(settingsManager.get('TEXT_FIELD_SHORTCUT', 'Ctrl+/'));
     const isMainShortcut = matchesShortcutEvent(event, configuredShortcut);
     const isEscape = event.key === 'Escape' || event.code === 'Escape';
-    
+
     if (!isMainShortcut && !(isEscape && this.revertMightBeNeeded)) return;
 
+    let composedPath = null;
+    try {
+      composedPath = typeof event?.composedPath === 'function' ? event.composedPath() : null;
+    } catch {
+      // The event target remains available when the browser cannot expose its path.
+    }
+    const origin = getEventOrigin(event, composedPath || []);
+    const eventContext = {
+      origin,
+      hasUsablePath: Array.isArray(composedPath) && composedPath.length > 0,
+      originatedInExtensionUi: isExtensionShadowUiEvent(event, origin),
+    };
     const shortcutManagerWasInitialized = shortcutManager.initialized;
-    const { loadFeature } = await import('./chunks/lazy-features.js');
-    
+    const coldActivation = isMainShortcut && !isEscape && !shortcutManagerWasInitialized;
+    if (coldActivation) eventContext.coldActivation = true;
+    if (coldActivation &&
+        settingsManager.isExtensionEnabled() &&
+        settingsManager.get('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false) &&
+        !eventContext.originatedInExtensionUi) {
+      const target = findTextField(origin);
+      if (isTextFieldIconEligible(origin) && target) {
+        eventContext.target = target;
+        eventContext.snapshot = captureFieldTranslationSource(target);
+      }
+    }
+    Object.defineProperty(event, SHORTCUT_EVENT_CONTEXT, {
+      value: eventContext,
+      configurable: true,
+    });
+
     // ShortcutManager owns dispatch once initialized. First lazy activation
     // happens after this event has propagated, so delegate only that event once.
-    await loadFeature('shortcut', isEscape);
+    await this._loadShortcutFeature(isEscape);
     if (!shortcutManagerWasInitialized && shortcutManager.initialized) {
       shortcutManager.handleKeyboardEvent(event);
     }
   }
 
   async _handleTextFieldFocus(event) {
-    const el = event.target;
-    const isEditable = el && (el.isContentEditable || el.tagName === 'TEXTAREA' || 
-                       (el.tagName === 'INPUT' && ['text', 'search', 'email', 'url', 'tel'].includes(el.type)));
+    if (this.handledTextFieldFocusEvents.has(event)) return;
+    this.handledTextFieldFocusEvents.add(event);
 
-    if (isEditable) {
+    const origin = getEventOrigin(event);
+    if (isExtensionShadowUiEvent(event, origin)) return;
+    for (const root of getOpenShadowRoots(event)) this._addTextFieldShadowRootListener(root);
+
+    const field = findTextField(origin);
+    const isEligibleInput = origin?.tagName === 'INPUT'
+      ? isTextFieldIconEligible(origin)
+      : isTextFieldIconEligible(origin) || isTextFieldIconEligible(field);
+    if (isEligibleInput) {
       const { loadFeature } = await import('./chunks/lazy-features.js');
       await loadFeature('textFieldIcon');
     }
@@ -154,6 +238,8 @@ class InteractionCoordinator {
       document.removeEventListener(eventType, handler);
     }
     this.activeListeners.clear();
+    this._removeTextFieldShadowRootListeners();
+    this.handledTextFieldFocusEvents = new WeakSet();
     this.isInitialized = false;
   }
 }
