@@ -1772,6 +1772,33 @@ describe("EventCoordinator retry error boundary", () => {
     );
   });
 
+  it.each(["retry", "provider change", "settings change"])(
+    "dismisses a sensitivity-blocked %s when no committed translation can be restored",
+    async (operation) => {
+      state.translationHistory = [];
+      state.historyIndex = -1;
+      state.setOriginalText = vi.fn((text) => { state.originalText = text; });
+      state.setWindowLanguagePair = vi.fn((pair) => { state.windowLanguagePair = pair; });
+      facade.dismiss = vi.fn().mockResolvedValue(undefined);
+      facade._isCurrentTranslation = vi.fn(() => true);
+      facade._startTranslationProcess.mockResolvedValue({ sourceBlocked: true, _requestId: 1 });
+
+      if (operation === "retry") {
+        await coordinator._handleRetryRequest({ id: "window-1" });
+      } else if (operation === "provider change") {
+        await coordinator._handleChangeProviderRequest({ id: "window-1", provider: "new-provider" });
+      } else {
+        await coordinator._handleLanguagePair({
+          id: "window-1", text: "edited source", sourceLanguage: "en", targetLanguage: "fr",
+        });
+      }
+
+      expect(facade.dismiss).toHaveBeenCalledOnce();
+      expect(facade.dismiss).toHaveBeenCalledWith(false, false, null, true);
+      expect(mockUpdateWindow.mock.calls.at(-1)[1]).not.toMatchObject({ isLoading: false });
+    },
+  );
+
   it("retains the requested pair through manual submission and a later source edit", async () => {
     const state = {
       activeWindowId: "window-1",

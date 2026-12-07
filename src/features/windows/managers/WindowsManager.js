@@ -126,18 +126,18 @@ export class WindowsManager extends ResourceTracker {
     return this.displayManager.invalidatePendingShows(beforeTimestamp);
   }
 
-  async dismiss(withFadeOut = true, preserveSelection = false, displayRequestVersion = null) {
+  async dismiss(withFadeOut = true, preserveSelection = false, displayRequestVersion = null, force = false) {
     if (displayRequestVersion !== null) {
       if (!this.displayManager.isCurrentShowRequest(displayRequestVersion)) return false;
     } else {
       this.displayManager.invalidatePendingShows();
-      return this.dismissalManager.dismiss(withFadeOut, preserveSelection);
+      return this.dismissalManager.dismiss(withFadeOut, preserveSelection, force);
     }
 
     const previousRequestVersion = this._internalDisplayDismissRequestVersion;
     this._internalDisplayDismissRequestVersion = displayRequestVersion;
     try {
-      return this.dismissalManager.dismiss(withFadeOut, preserveSelection);
+      return this.dismissalManager.dismiss(withFadeOut, preserveSelection, force);
     } finally {
       this._internalDisplayDismissRequestVersion = previousRequestVersion;
     }

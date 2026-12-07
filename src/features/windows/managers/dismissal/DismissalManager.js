@@ -25,22 +25,22 @@ export class DismissalManager {
   /**
    * Dismiss the current window/icon
    */
-  async dismiss(withFadeOut = true, preserveSelection = false) {
+  async dismiss(withFadeOut = true, preserveSelection = false, force = false) {
     const now = Date.now();
-    if (this.facade._lastDismissTime && (now - this.facade._lastDismissTime) < 25) {
+    if (!force && this.facade._lastDismissTime && (now - this.facade._lastDismissTime) < 25) {
       return;
     }
     this.facade._lastDismissTime = now;
 
-    if (this.facade._isDismissingDueToTyping && withFadeOut) {
+    if (!force && this.facade._isDismissingDueToTyping && withFadeOut) {
       return;
     }
 
-    if (this.facade._isDismissing) {
+    if (!force && this.facade._isDismissing) {
       return;
     }
 
-    if (this.facade._isInShiftClickOperation || window.translateItShiftClickOperation) {
+    if (!force && (this.facade._isInShiftClickOperation || window.translateItShiftClickOperation)) {
       return;
     }
 

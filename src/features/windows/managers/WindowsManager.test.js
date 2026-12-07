@@ -225,6 +225,16 @@ describe('WindowsManager', () => {
     expect(windowsManager.displayManager.invalidatePendingShows).toHaveBeenCalledWith(timestamp);
   });
 
+  it('forwards forced dismissal through the normal dismissal lifecycle', async () => {
+    const invalidate = vi.spyOn(windowsManager.displayManager, 'invalidatePendingShows');
+    const dismiss = vi.spyOn(windowsManager.dismissalManager, 'dismiss').mockResolvedValue(undefined);
+
+    await windowsManager.dismiss(false, false, null, true);
+
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(dismiss).toHaveBeenCalledWith(false, false, true);
+  });
+
   it('constructs the default TranslationHandler with this manager state', () => {
     expect(TranslationHandler).toHaveBeenCalledWith(windowsManager.state);
     expect(windowsManager.translationHandler).toBeDefined();

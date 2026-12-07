@@ -1099,6 +1099,24 @@ describe("DisplayManager Selection Window error boundary", () => {
     ]);
   });
 
+  it("dismisses a sensitivity-blocked replacement when no committed view exists", async () => {
+    const blockedGuard = vi.fn(() => false);
+    state.activeWindowId = "failed-window";
+    state.originalText = "failed source";
+    state.translationHistory = [];
+    state.historyIndex = -1;
+    facade._startTranslationProcess.mockResolvedValue({ sourceBlocked: true, _requestId: 1 });
+
+    await manager._updateExistingWindow("blocked replacement", {
+      canSubmitSelection: blockedGuard,
+    });
+
+    expect(facade.dismiss).toHaveBeenCalledOnce();
+    expect(facade.dismiss).toHaveBeenCalledWith(false, false, null, true);
+    expect(mocks.events.updateWindow).toHaveBeenCalledTimes(1);
+    expect(mocks.events.updateWindow.mock.calls[0][1]).toMatchObject({ isLoading: true });
+  });
+
   it("sanitizes mobile sheet error payload without creating a toast", async () => {
     const error = canonicalError(ErrorTypes.NETWORK_ERROR);
     facade._startTranslationProcess.mockRejectedValue(error);
@@ -1120,6 +1138,19 @@ describe("DisplayManager Selection Window error boundary", () => {
     });
     expect(errorPayload.error).not.toContain("raw");
     expect(errorHandler.handle).not.toHaveBeenCalled();
+  });
+
+  it("clears rejected mobile selection state before closing the sheet", async () => {
+    facade._startTranslationProcess.mockResolvedValue({ sourceBlocked: true, _requestId: 1 });
+
+    await manager._showMobileSheet("sensitive selection", {
+      canSubmitSelection: vi.fn(() => false),
+    });
+
+    expect(mocks.events.showMobileSheet).toHaveBeenNthCalledWith(2, {
+      isOpen: false,
+      resetSelectionData: true,
+    });
   });
 
   it("passes adapted Error to legacy ErrorHandler without visible UI", async () => {

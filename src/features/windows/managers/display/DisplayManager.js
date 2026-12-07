@@ -436,22 +436,24 @@ export class DisplayManager {
         );
         this.state.setProvider(previousProvider);
         this.state.setWindowLanguagePair?.(previousLanguagePair);
+        if (!previousCommittedEntry) {
+          await this.facade.dismiss(false, false, null, true);
+          return;
+        }
         WindowsManagerEvents.updateWindow(windowId, {
           isLoading: false,
           isStreaming: false,
           ...(previousOriginalText ? { selectedText: previousOriginalText } : {}),
-          ...(previousCommittedEntry ? {
-            initialTranslatedText: previousCommittedEntry.translatedText,
-            sourceLanguage: previousCommittedEntry.sourceLanguage,
-            requestedSourceLanguage: previousCommittedEntry.requestedSourceLanguage,
-            detectedSourceLanguage: previousCommittedEntry.detectedSourceLanguage,
-            providerDetectedSourceLanguage: previousCommittedEntry.providerDetectedSourceLanguage,
-            targetLanguage: previousCommittedEntry.targetLanguage,
-            requestedTargetLanguage: previousCommittedEntry.requestedTargetLanguage || previousCommittedEntry.targetLanguage,
-            provider: previousCommittedEntry.provider,
-            mode: previousCommittedEntry.mode,
-            ...this.facade._historyUpdate(previousCommittedEntry),
-          } : {}),
+          initialTranslatedText: previousCommittedEntry.translatedText,
+          sourceLanguage: previousCommittedEntry.sourceLanguage,
+          requestedSourceLanguage: previousCommittedEntry.requestedSourceLanguage,
+          detectedSourceLanguage: previousCommittedEntry.detectedSourceLanguage,
+          providerDetectedSourceLanguage: previousCommittedEntry.providerDetectedSourceLanguage,
+          targetLanguage: previousCommittedEntry.targetLanguage,
+          requestedTargetLanguage: previousCommittedEntry.requestedTargetLanguage || previousCommittedEntry.targetLanguage,
+          provider: previousCommittedEntry.provider,
+          mode: previousCommittedEntry.mode,
+          ...this.facade._historyUpdate(previousCommittedEntry),
         });
         return;
       }
@@ -563,7 +565,7 @@ export class DisplayManager {
       if (translationResult?.sourceBlocked &&
           (!this.facade._isCurrentTranslation ||
             this.facade._isCurrentTranslation(translationResult._requestId))) {
-        WindowsManagerEvents.showMobileSheet({ isOpen: false });
+        WindowsManagerEvents.showMobileSheet({ isOpen: false, resetSelectionData: true });
         this.state.setVisible(false);
         return;
       }

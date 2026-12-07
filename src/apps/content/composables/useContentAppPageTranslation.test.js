@@ -29,6 +29,7 @@ import { useContentAppPageTranslation } from './useContentAppPageTranslation.js'
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { getPageTranslationErrorPresentation } from '@/features/page-translation/utils/PageTranslationErrorPresenter.js';
+import { WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
 
 const createDeferred = () => {
   let resolve;
@@ -41,10 +42,15 @@ const createDeferred = () => {
 describe('useContentAppPageTranslation', () => {
   let listeners;
   let mobileStore;
+  let selectionData;
+  let selectionCleanupOrder;
 
   beforeEach(() => {
     listeners = new Map();
+    selectionCleanupOrder = [];
+    selectionData = { text: 'rejected selection', translation: '', isLoading: true, isError: false };
     mobileStore = {
+      selectionData,
       pageTranslationData: {
         isTranslating: true,
         isAutoTranslating: false,
@@ -79,11 +85,18 @@ describe('useContentAppPageTranslation', () => {
           errorMessage: null,
         });
       }),
-      closeSheet: vi.fn(),
+      closeSheet: vi.fn(() => selectionCleanupOrder.push('close')),
       openSheet: vi.fn(),
       setView: vi.fn(),
       setSheetState: vi.fn(),
-      updateSelectionData: vi.fn(),
+      updateSelectionData: vi.fn((data) => Object.assign(selectionData, data)),
+      resetSelectionData: vi.fn(() => {
+        Object.assign(selectionData, {
+          text: '', translation: '', sourceLang: 'auto', targetLang: 'en',
+          isLoading: false, error: null, isError: false, mode: null,
+        });
+        selectionCleanupOrder.push('reset');
+      }),
       setHasElementTranslations: vi.fn(),
     };
     window.pageEventBus = {};
@@ -91,6 +104,16 @@ describe('useContentAppPageTranslation', () => {
     useContentAppPageTranslation(mobileStore, {
       addEventListener: vi.fn((_, action, callback) => listeners.set(action, callback)),
     });
+  });
+
+  it('resets rejected mobile selection data before closing the sheet', () => {
+    listeners.get(WINDOWS_MANAGER_EVENTS.SHOW_MOBILE_SHEET)({
+      isOpen: false,
+      resetSelectionData: true,
+    });
+
+    expect(selectionCleanupOrder).toEqual(['reset', 'close']);
+    expect(selectionData).toMatchObject({ text: '', isLoading: false });
   });
 
   it('stores safe structured error text and preserves fatal state semantics', async () => {

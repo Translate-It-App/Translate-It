@@ -43,6 +43,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
       logger.info('Received SHOW_MOBILE_SHEET event:', detail);
       
       if (detail.isOpen === false) {
+        if (detail.resetSelectionData) mobileStore.resetSelectionData();
         mobileStore.closeSheet();
         return;
       }

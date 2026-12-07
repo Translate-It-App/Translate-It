@@ -325,7 +325,7 @@ export class EventCoordinator {
         windowId,
         { ...this._windowLanguageOptions(), ...this._capturedSelectionOptions(textToTranslate) },
       );
-      if (this._settleBlockedSource(windowId, translationResult)) return;
+      if (await this._settleBlockedSource(windowId, translationResult)) return;
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) return;
 
       WindowsManagerEvents.updateWindow(windowId, {
@@ -414,7 +414,7 @@ export class EventCoordinator {
           ...this._capturedSelectionOptions(textToTranslate),
         },
       );
-      if (this._settleBlockedSource(windowId, translationResult)) return;
+      if (await this._settleBlockedSource(windowId, translationResult)) return;
       if (!translationResult || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(translationResult._requestId))) return;
 
       WindowsManagerEvents.updateWindow(windowId, {
@@ -542,7 +542,7 @@ export class EventCoordinator {
       : {};
   }
 
-  _settleBlockedSource(windowId, result) {
+  async _settleBlockedSource(windowId, result) {
     if (!result?.sourceBlocked) return false;
     if ((this.facade._isCurrentTranslation &&
           !this.facade._isCurrentTranslation(result._requestId)) ||
@@ -572,10 +572,7 @@ export class EventCoordinator {
         ...(this.facade._historyUpdate?.(entry) || {}),
       });
     } else {
-      WindowsManagerEvents.updateWindow(windowId, {
-        isLoading: false,
-        isStreaming: false,
-      });
+      await this.facade.dismiss(false, false, null, true);
     }
     return true;
   }
@@ -602,7 +599,7 @@ export class EventCoordinator {
           ...this._capturedSelectionOptions(text),
         },
       );
-      if (this._settleBlockedSource(windowId, result)) return;
+      if (await this._settleBlockedSource(windowId, result)) return;
       if (!result || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(result._requestId))) return;
       WindowsManagerEvents.updateWindow(windowId, {
         isLoading: false, isStreaming: false, isError: false,
