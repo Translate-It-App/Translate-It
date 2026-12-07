@@ -205,30 +205,24 @@ const handleKeyUp = (event) => {
     event.preventDefault();
     event.stopPropagation();
 
-    // Live update when keys are released
+    // Once a non-modifier key has been recorded, the chord is complete. Keep it
+    // as recorded while the keys are released (in any order), so releasing
+    // Shift before Ctrl doesn't turn Ctrl+Shift+K into Ctrl+K. A new keydown
+    // replaces it if the user presses a different combination.
+    const hasNonModifier = currentKeys.value.some(
+      (k) => !["Ctrl", "Alt", "Shift", "Cmd"].includes(k),
+    );
+    if (hasNonModifier) return;
+
+    // Only modifiers so far: show the ones that are still held
     const keys = [];
     if (event.ctrlKey) keys.push("Ctrl");
     if (event.altKey) keys.push("Alt");
     if (event.shiftKey) keys.push("Shift");
     if (event.metaKey) keys.push("Cmd");
 
-    // If we were holding a non-modifier key, it stays in currentKeys until we release everything
-    // or press a new combination. This is a common pattern for shortcut pickers.
-    const nonModifiers = currentKeys.value.filter(
-      (k) => !["Ctrl", "Alt", "Shift", "Cmd"].includes(k),
-    );
-
-    if (keys.length === 0 && nonModifiers.length === 0) {
-      // Everything released
-      // We don't clear currentKeys here to allow user to see what they just pressed
-      // before hitting Confirm or a new key
-    } else if (keys.length > 0) {
-      // Some modifiers still held
-      if (nonModifiers.length > 0) {
-        currentKeys.value = [...keys, ...nonModifiers];
-      } else {
-        currentKeys.value = keys;
-      }
+    if (keys.length > 0) {
+      currentKeys.value = keys;
     }
   }
 };
