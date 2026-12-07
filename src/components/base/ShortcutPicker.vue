@@ -49,12 +49,12 @@
           class="shortcut-display"
         >
           <template
-            v-for="(key, index) in shortcut.split('+')"
+            v-for="(key, index) in savedKeys"
             :key="index"
           >
             <span class="kbd-key">{{ formatKey(key) }}</span>
             <span
-              v-if="index < shortcut.split('+').length - 1"
+              v-if="index < savedKeys.length - 1"
               class="shortcut-separator"
               >+</span
             >
@@ -114,14 +114,20 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue"]);
 
 const { t } = useUnifiedI18n();
+const modifierKeys = ["Ctrl", "Alt", "Shift", "Cmd"];
 const isRecording = ref(false);
 const currentKeys = ref([]);
 const pickerRef = ref(null);
+const hasPrimaryKey = computed(() =>
+  currentKeys.value.some((key) => !modifierKeys.includes(key)),
+);
 
 const shortcut = computed({
   get: () => props.modelValue,
   set: (value) => emit("update:modelValue", value),
 });
+// A trailing plus can be the primary key, as in "Ctrl+Shift++".
+const savedKeys = computed(() => shortcut.value.split(/\+(?!$)/));
 
 const toggleRecording = () => {
   if (props.disabled) return;
@@ -156,81 +162,47 @@ const handleOutsideClick = (event) => {
   }
 };
 
+const heldModifiers = (event) =>
+  [
+    event.ctrlKey && "Ctrl",
+    event.altKey && "Alt",
+    event.shiftKey && "Shift",
+    event.metaKey && "Cmd",
+  ].filter(Boolean);
+
 const handleKeyDown = (event) => {
-  if (isRecording.value) {
-    event.preventDefault();
-    event.stopPropagation();
+  if (!isRecording.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat) return;
 
-    // Handle Enter key to confirm only if we have keys (and it's not the only key)
-    if (event.key === "Enter") {
-      const nonModifiers = currentKeys.value.filter(
-        (k) => !["Ctrl", "Alt", "Shift", "Cmd"].includes(k),
-      );
-      if (nonModifiers.length > 0) {
-        confirmShortcut();
-        return;
-      }
-    }
+  if (event.key === "Enter" && hasPrimaryKey.value) {
+    confirmShortcut();
+    return;
+  }
+  if (event.key === "Escape") {
+    cancelRecording();
+    return;
+  }
 
-    // Handle Escape key to cancel
-    if (event.key === "Escape") {
-      cancelRecording();
-      return;
-    }
-
-    // Build the current combination
-    const keys = [];
-
-    // Modifiers first
-    if (event.ctrlKey) keys.push("Ctrl");
-    if (event.altKey) keys.push("Alt");
-    if (event.shiftKey) keys.push("Shift");
-    if (event.metaKey) keys.push("Cmd");
-
-    const key = normalizeKey(event.key);
-    const validModifiers = ["Ctrl", "Alt", "Shift", "Cmd"];
-
-    if (key && !validModifiers.includes(key)) {
-      keys.push(key);
-    }
-
-    if (keys.length > 0) {
-      currentKeys.value = keys;
-    }
+  const keys = heldModifiers(event);
+  const key = normalizeKey(event.key);
+  if (key && !modifierKeys.includes(key)) {
+    currentKeys.value = [...keys, key];
+  } else if (!hasPrimaryKey.value && keys.length > 0) {
+    currentKeys.value = keys;
   }
 };
 
 const handleKeyUp = (event) => {
-  if (isRecording.value) {
-    event.preventDefault();
-    event.stopPropagation();
+  if (!isRecording.value) return;
+  event.preventDefault();
+  event.stopPropagation();
 
-    // Live update when keys are released
-    const keys = [];
-    if (event.ctrlKey) keys.push("Ctrl");
-    if (event.altKey) keys.push("Alt");
-    if (event.shiftKey) keys.push("Shift");
-    if (event.metaKey) keys.push("Cmd");
-
-    // If we were holding a non-modifier key, it stays in currentKeys until we release everything
-    // or press a new combination. This is a common pattern for shortcut pickers.
-    const nonModifiers = currentKeys.value.filter(
-      (k) => !["Ctrl", "Alt", "Shift", "Cmd"].includes(k),
-    );
-
-    if (keys.length === 0 && nonModifiers.length === 0) {
-      // Everything released
-      // We don't clear currentKeys here to allow user to see what they just pressed
-      // before hitting Confirm or a new key
-    } else if (keys.length > 0) {
-      // Some modifiers still held
-      if (nonModifiers.length > 0) {
-        currentKeys.value = [...keys, ...nonModifiers];
-      } else {
-        currentKeys.value = keys;
-      }
-    }
-  }
+  // Keep the captured chord until another primary key is pressed.
+  if (hasPrimaryKey.value) return;
+  const keys = heldModifiers(event);
+  if (keys.length > 0) currentKeys.value = keys;
 };
 
 const removeKeyListeners = () => {
