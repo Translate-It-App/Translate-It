@@ -69,6 +69,45 @@ describe("renderMarkdownPreview", () => {
     expect(parsePreview(renderMarkdownPreview("&lt;name&gt;", { enableMarkdown: false })).body.textContent).toBe("<name>");
   });
 
+  it("preserves entities inside valid multiline tags in all rendering paths", () => {
+    const tag = '<input\n  disabled\n  title="&lt;name&gt;"\ntype="text">';
+    const dictionary = `Noun: ${tag}`;
+    const parseText = (html) => {
+      const body = parsePreview(html).body;
+      body.querySelectorAll("br").forEach((lineBreak) => lineBreak.replaceWith(" "));
+      return body.textContent.replace(/\s+/g, " ").trim();
+    };
+
+    const singleLineTag = '<input disabled title="&lt;name&gt;" type="text">';
+    expect(parseText(renderMarkdownPreview(tag))).toBe(singleLineTag);
+    expect(parseText(renderMarkdownPreview(tag, { enableMarkdown: false }))).toBe(singleLineTag);
+
+    vi.spyOn(marked, "parse").mockImplementation(() => {
+      throw new Error("parser failed");
+    });
+    expect(parseText(renderMarkdownPreview(tag))).toBe(singleLineTag);
+    vi.restoreAllMocks();
+
+    expect(parseText(renderMarkdownPreview(dictionary, { isDictionary: true }))).toBe(`Noun: ${singleLineTag}`);
+    vi.spyOn(SimpleMarkdown, "render").mockReturnValue("");
+    expect(parseText(renderMarkdownPreview(dictionary, { isDictionary: true }))).toBe(`Noun: ${singleLineTag}`);
+  });
+
+  it("preserves entities with multiline boolean attributes and closing delimiters", () => {
+    const examples = [
+      ['<input\n disabled title="&lt;name&gt;">', '<input disabled title="&lt;name&gt;">'],
+      ['<input\n disabled\n title="&lt;name&gt;"\n/>', '<input disabled title="&lt;name&gt;" />'],
+    ];
+
+    for (const [content, expected] of examples) {
+      const body = parsePreview(renderMarkdownPreview(content, { enableMarkdown: false })).body;
+      body.querySelectorAll("br").forEach((lineBreak) => lineBreak.replaceWith(" "));
+
+      expect(body.textContent.replace(/\s+/g, " ").trim()).toBe(expected);
+      expect(body.querySelector("input")).toBeNull();
+    }
+  });
+
   it("keeps dictionary formatting and displays raw HTML alongside it literally", () => {
     for (const [content, label] of [
       ["Noun: <input>", "Noun"],
@@ -133,6 +172,23 @@ describe("renderMarkdownPreview", () => {
       expect(document.body.querySelector("input, span[data-index]")).toBeNull();
       expect(document.body.querySelector("strong")?.textContent).toBe("Noun");
     }
+  });
+
+  it("uses bounded collision-safe placeholders with marker-like input", () => {
+    const markerLikeText = `RAWHTMLMARKER${"X".repeat(1000)}`;
+    const sourceMarker = "\uE0000000000000\uE001";
+    const rawTagCount = 200;
+    const content = `Noun: ${markerLikeText} ${"<input> ".repeat(rawTagCount)}${sourceMarker}`;
+    const legacyRender = vi.spyOn(SimpleMarkdown, "render");
+    const html = renderMarkdownPreview(content, { isDictionary: true });
+    const internalMarkdown = legacyRender.mock.calls[0][0];
+    const markers = internalMarkdown.match(/(?<!\uE000)\uE000\d{10}\uE001/g) || [];
+    const document = parsePreview(html);
+
+    expect(markers).toHaveLength(rawTagCount);
+    expect(markers.every((marker) => marker.length === 12)).toBe(true);
+    expect(document.body.textContent).toBe(content);
+    expect(document.body.querySelector("input")).toBeNull();
   });
 
   it("keeps dictionary labels on separate lines after an incomplete HTML token", () => {

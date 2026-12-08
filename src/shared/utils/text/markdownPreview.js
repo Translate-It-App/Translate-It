@@ -9,7 +9,8 @@ const NON_RTL_STRONG_CHAR_RE = /[a-zA-Z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u
 const countMatches = (text, regex) => (text.match(regex) || []).length;
 const escapeHtmlDelimiters = (text) => text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escapeRawHtmlToken = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const MARKER_PREFIX = "RAWHTMLMARKER";
+const MARKER_START = "\uE000";
+const MARKER_END = "\uE001";
 
 const createRawHtmlScanner = (content) => {
   const commentEnds = [];
@@ -39,7 +40,10 @@ const createRawHtmlScanner = (content) => {
     let quote = "";
     for (; index < content.length; index++) {
       const character = content[index];
-      if (character === "\n" || character === "\r") return index;
+      if (character === "\n" || character === "\r") {
+        const multilineEnd = findMultilineTagEnd(content, index, quote);
+        return multilineEnd < 0 ? index : multilineEnd;
+      }
       if (quote) {
         if (character === quote) quote = "";
       } else if (character === "`") {
@@ -53,6 +57,47 @@ const createRawHtmlScanner = (content) => {
 
     return content.length;
   };
+};
+
+const findMultilineTagEnd = (content, newlineIndex, quote) => {
+  let activeQuote = quote;
+  let lineStart = newlineIndex + 1;
+  if (content[newlineIndex] === "\r" && content[lineStart] === "\n") lineStart++;
+
+  while (lineStart < content.length) {
+    const indentStart = lineStart;
+    while (content[lineStart] === " " || content[lineStart] === "\t") lineStart++;
+    const isIndented = lineStart > indentStart;
+
+    let lineEnd = lineStart;
+    while (lineEnd < content.length && content[lineEnd] !== "\n" && content[lineEnd] !== "\r") lineEnd++;
+    if (lineStart === lineEnd) return -1;
+
+    const isClosingTag = content.startsWith(">", lineStart) || content.startsWith("/>", lineStart);
+    const hasAttributeAssignment = content.slice(lineStart, lineEnd).includes("=");
+    const isBooleanAttribute = isIndented && /^[a-z][\w:-]*(?:[ \t]+[a-z][\w:-]*)*[ \t]*$/i.test(
+      content.slice(lineStart, lineEnd),
+    );
+    if (activeQuote && !isIndented) return -1;
+    if (!isClosingTag && !hasAttributeAssignment && !isBooleanAttribute && !activeQuote) return -1;
+
+    for (let cursor = lineStart; cursor < lineEnd; cursor++) {
+      const character = content[cursor];
+      if (character === "<") return -1;
+      if (activeQuote) {
+        if (character === activeQuote) activeQuote = "";
+      } else if (character === "\"" || character === "'") {
+        activeQuote = character;
+      } else if (character === ">") {
+        return cursor + 1;
+      }
+    }
+
+    if (lineEnd === content.length) return -1;
+    lineStart = lineEnd + 1;
+    if (content[lineEnd] === "\r" && content[lineStart] === "\n") lineStart++;
+  }
+  return -1;
 };
 
 const transformRawHtmlTokens = (content, transformText, transformHtml) => {
@@ -87,19 +132,9 @@ const escapeRawHtmlForText = (content) => transformRawHtmlTokens(
 );
 
 const preserveRawHtmlForLegacy = (content) => {
-  let maxMarkerXs = -1;
-  for (let index = 0; index <= content.length - MARKER_PREFIX.length; index++) {
-    if (!content.startsWith(MARKER_PREFIX, index)) continue;
-    let suffixEnd = index + MARKER_PREFIX.length;
-    while (content[suffixEnd] === "X") suffixEnd++;
-    maxMarkerXs = Math.max(maxMarkerXs, suffixEnd - index - MARKER_PREFIX.length);
-    index = suffixEnd - 1;
-  }
-  const markerPrefix = `${MARKER_PREFIX}${"X".repeat(maxMarkerXs + 1)}`;
-
   const preservedTokens = [];
   const addMarker = (literal) => {
-    const marker = `${markerPrefix}${preservedTokens.length}END`;
+    const marker = `${MARKER_START}${String(preservedTokens.length).padStart(10, "0")}${MARKER_END}`;
     preservedTokens.push(literal);
     return marker;
   };
@@ -109,7 +144,11 @@ const preserveRawHtmlForLegacy = (content) => {
     let start = 0;
     for (let index = 0; index < text.length; index++) {
       const character = text[index];
-      if (character === ">" && (lineHasContent || !/\s/.test(text[index + 1] || ""))) {
+      if (character === MARKER_START) {
+        parts.push(text.slice(start, index), MARKER_START + MARKER_START);
+        start = index + 1;
+        lineHasContent = true;
+      } else if (character === ">" && (lineHasContent || !/\s/.test(text[index + 1] || ""))) {
         parts.push(text.slice(start, index), addMarker(character));
         start = index + 1;
         lineHasContent = true;
@@ -130,10 +169,10 @@ const preserveRawHtmlForLegacy = (content) => {
     return addMarker(html);
   };
   const markdown = transformRawHtmlTokens(content, protectText, preserveHtml);
-  const markerPattern = new RegExp(`${markerPrefix}(\\d+)END`, "g");
+  const markerPattern = new RegExp(`${MARKER_START}${MARKER_START}|${MARKER_START}(\\d{10})${MARKER_END}`, "g");
   const restoreMarkers = (text) => text.replace(
     markerPattern,
-    (marker, index) => preservedTokens[Number(index)] ?? marker,
+    (marker, index) => index === undefined ? MARKER_START : preservedTokens[Number(index)] ?? marker,
   );
 
   return {
