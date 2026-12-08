@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { marked, Renderer } from "marked";
 import DOMPurify from "dompurify";
 import { SimpleMarkdown } from "@/shared/utils/text/markdown.js";
 
@@ -7,6 +7,187 @@ const RTL_CHAR_RE = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50
 const NON_RTL_STRONG_CHAR_RE = /[a-zA-Z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/g;
 
 const countMatches = (text, regex) => (text.match(regex) || []).length;
+const escapeHtmlDelimiters = (text) => text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escapeRawHtmlToken = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const MARKER_START = "\uE000";
+const MARKER_END = "\uE001";
+
+const createRawHtmlScanner = (content) => {
+  const commentEnds = [];
+  for (let index = 0; index < content.length - 2; index++) {
+    if (content.startsWith("-->", index)) {
+      commentEnds.push(index + 3);
+      index += 2;
+    }
+  }
+
+  let commentIndex = 0;
+  return (start) => {
+    if (content.startsWith("<!--", start)) {
+      while (commentIndex < commentEnds.length && commentEnds[commentIndex] < start + 4) commentIndex++;
+      if (commentIndex < commentEnds.length) return commentEnds[commentIndex];
+
+      for (let index = start; index < content.length; index++) {
+        if (content[index] === "\n" || content[index] === "\r") return index;
+      }
+      return content.length;
+    }
+
+    let index = start + 1;
+    if (content[index] === "/") index++;
+    if (!/[a-z]/i.test(content[index] || "")) return -1;
+
+    let quote = "";
+    for (; index < content.length; index++) {
+      const character = content[index];
+      if (character === "\n" || character === "\r") {
+        const multilineEnd = findMultilineTagEnd(content, index, quote);
+        return multilineEnd < 0 ? index : multilineEnd;
+      }
+      if (quote) {
+        if (character === quote) quote = "";
+      } else if (character === "`") {
+        return index;
+      } else if (character === "\"" || character === "'") {
+        quote = character;
+      } else if (character === ">") {
+        return index + 1;
+      }
+    }
+
+    return content.length;
+  };
+};
+
+const findMultilineTagEnd = (content, newlineIndex, quote) => {
+  let activeQuote = quote;
+  let lineStart = newlineIndex + 1;
+  if (content[newlineIndex] === "\r" && content[lineStart] === "\n") lineStart++;
+
+  while (lineStart < content.length) {
+    const indentStart = lineStart;
+    while (content[lineStart] === " " || content[lineStart] === "\t") lineStart++;
+    const isIndented = lineStart > indentStart;
+
+    let lineEnd = lineStart;
+    while (lineEnd < content.length && content[lineEnd] !== "\n" && content[lineEnd] !== "\r") lineEnd++;
+    if (lineStart === lineEnd) return -1;
+
+    const isClosingTag = content.startsWith(">", lineStart) || content.startsWith("/>", lineStart);
+    const hasAttributeAssignment = content.slice(lineStart, lineEnd).includes("=");
+    const isBooleanAttribute = isIndented && /^[a-z][\w:-]*(?:[ \t]+[a-z][\w:-]*)*[ \t]*$/i.test(
+      content.slice(lineStart, lineEnd),
+    );
+    if (activeQuote && !isIndented) return -1;
+    if (!isClosingTag && !hasAttributeAssignment && !isBooleanAttribute && !activeQuote) return -1;
+
+    for (let cursor = lineStart; cursor < lineEnd; cursor++) {
+      const character = content[cursor];
+      if (character === "<") return -1;
+      if (activeQuote) {
+        if (character === activeQuote) activeQuote = "";
+      } else if (character === "\"" || character === "'") {
+        activeQuote = character;
+      } else if (character === ">") {
+        return cursor + 1;
+      }
+    }
+
+    if (lineEnd === content.length) return -1;
+    lineStart = lineEnd + 1;
+    if (content[lineEnd] === "\r" && content[lineStart] === "\n") lineStart++;
+  }
+  return -1;
+};
+
+const transformRawHtmlTokens = (content, transformText, transformHtml) => {
+  const parts = [];
+  const findTokenEnd = createRawHtmlScanner(content);
+  let sourceIndex = 0;
+  for (let index = 0; index < content.length;) {
+    if (content[index] !== "<") {
+      index++;
+      continue;
+    }
+
+    const tokenEnd = findTokenEnd(index);
+    if (tokenEnd < 0) {
+      index++;
+      continue;
+    }
+
+    parts.push(transformText(content.slice(sourceIndex, index)));
+    parts.push(transformHtml(content.slice(index, tokenEnd)));
+    index = tokenEnd;
+    sourceIndex = tokenEnd;
+  }
+  parts.push(transformText(content.slice(sourceIndex)));
+  return parts.join("");
+};
+
+const escapeRawHtmlForText = (content) => transformRawHtmlTokens(
+  content,
+  escapeHtmlDelimiters,
+  escapeRawHtmlToken,
+);
+
+const preserveRawHtmlForLegacy = (content) => {
+  const preservedTokens = [];
+  const addMarker = (literal) => {
+    const marker = `${MARKER_START}${String(preservedTokens.length).padStart(10, "0")}${MARKER_END}`;
+    preservedTokens.push(literal);
+    return marker;
+  };
+  let lineHasContent = false;
+  const protectText = (text) => {
+    const parts = [];
+    let start = 0;
+    for (let index = 0; index < text.length; index++) {
+      const character = text[index];
+      if (character === MARKER_START) {
+        parts.push(text.slice(start, index), MARKER_START + MARKER_START);
+        start = index + 1;
+        lineHasContent = true;
+      } else if (character === ">" && (lineHasContent || !/\s/.test(text[index + 1] || ""))) {
+        parts.push(text.slice(start, index), addMarker(character));
+        start = index + 1;
+        lineHasContent = true;
+      } else if (character === "\n" || character === "\r") {
+        lineHasContent = false;
+      } else if (!/\s/.test(character)) {
+        lineHasContent = true;
+      }
+    }
+    parts.push(text.slice(start));
+    return parts.join("");
+  };
+  const preserveHtml = (html) => {
+    for (const character of html) {
+      if (character === "\n" || character === "\r") lineHasContent = false;
+      else if (!/\s/.test(character)) lineHasContent = true;
+    }
+    return addMarker(html);
+  };
+  const markdown = transformRawHtmlTokens(content, protectText, preserveHtml);
+  const markerPattern = new RegExp(`${MARKER_START}${MARKER_START}|${MARKER_START}(\\d{10})${MARKER_END}`, "g");
+  const restoreMarkers = (text) => text.replace(
+    markerPattern,
+    (marker, index) => index === undefined ? MARKER_START : preservedTokens[Number(index)] ?? marker,
+  );
+
+  return {
+    markdown,
+    restore(element) {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        walker.currentNode.textContent = restoreMarkers(walker.currentNode.textContent);
+      }
+      element.querySelectorAll("a[href]").forEach((link) => {
+        link.setAttribute("href", restoreMarkers(link.getAttribute("href")));
+      });
+    },
+  };
+};
 
 const detectBlockDirection = (text, fallbackDir = "ltr") => {
   if (!text || typeof text !== "string") {
@@ -168,30 +349,35 @@ export function renderMarkdownPreview(content, options = {}) {
   if (enableMarkdown) {
     try {
       if (shouldUseLegacySimpleMarkdown(content, isDictionary)) {
-        const markdownElement = SimpleMarkdown.render(content, fallbackDir, {
+        const legacyContent = preserveRawHtmlForLegacy(content);
+        const markdownElement = SimpleMarkdown.render(legacyContent.markdown, fallbackDir, {
           enableLabelFormatting: isDictionary,
         });
 
         if (markdownElement) {
+          legacyContent.restore(markdownElement);
           return normalizeRenderedHtml(markdownElement.outerHTML, false, fallbackDir);
         }
 
-        return normalizeRenderedHtml(content.replace(/\n/g, "<br>"), true, fallbackDir);
+        return normalizeRenderedHtml(escapeRawHtmlForText(content).replace(/\n/g, "<br>"), true, fallbackDir);
       }
 
+      const renderer = new Renderer();
+      renderer.html = ({ text }) => escapeRawHtmlToken(text);
       const markedHtml = marked.parse(content, {
         gfm: true,
         breaks: false,
         mangle: false,
+        renderer,
       });
 
       return normalizeRenderedHtml(markedHtml, true, fallbackDir);
     } catch {
-      return normalizeRenderedHtml(content.replace(/\n/g, "<br>"), true, fallbackDir);
+      return normalizeRenderedHtml(escapeRawHtmlForText(content).replace(/\n/g, "<br>"), true, fallbackDir);
     }
   }
 
-  return normalizeRenderedHtml(content.replace(/\n/g, "<br>"), true, fallbackDir);
+  return normalizeRenderedHtml(escapeRawHtmlForText(content).replace(/\n/g, "<br>"), true, fallbackDir);
 }
 
 function shouldUseLegacySimpleMarkdown(content, isDictionary) {

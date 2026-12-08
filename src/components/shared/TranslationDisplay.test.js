@@ -421,14 +421,14 @@ describe('TranslationDisplay.vue', () => {
     expect(wrapper.html()).not.toContain('javascript:');
   });
 
-  it('strips raw HTML XSS attributes from rendered content', async () => {
+  it('renders raw HTML-looking content as inert literal text', async () => {
     const wrapper = await mountDisplay({
       content: '<img src=x onerror=alert(1)>',
       lastTranslation: null,
     });
 
-    expect(wrapper.html()).not.toContain('onerror');
-    expect(wrapper.html()).not.toContain('alert(1)');
+    expect(wrapper.text()).toContain('<img src=x onerror=alert(1)>');
+    expect(wrapper.element.querySelector('img')).toBeNull();
     expect(wrapper.element.querySelector('[onerror]')).toBeNull();
   });
 
