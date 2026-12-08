@@ -890,6 +890,15 @@ export class FeatureManager extends ResourceTracker {
     });
   }
 
+  async reconcileInheritedUrlPolicy() {
+    const currentUrl = window.location.href;
+    if (window === window.top || !/^about:(blank|srcdoc)(?:[?#]|$)/i.test(currentUrl)) return false;
+    this.exclusionChecker.updateUrl(this.exclusionChecker.refreshInheritedParentUrl());
+    await this.reevaluateFeatures('inherited-url-policy-change');
+    this._notifyPolicyChanged('inherited-url-policy-change');
+    return true;
+  }
+
   async handleUrlChange(oldUrl, newUrl, expectedRevision = null, navigationIdentity = null) {
     if (expectedRevision !== null && this._isNavigationStale(expectedRevision)) return;
     let capturedRevision;

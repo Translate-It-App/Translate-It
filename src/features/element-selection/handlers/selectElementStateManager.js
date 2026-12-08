@@ -386,6 +386,13 @@ function buildDocumentAwareMessageTarget(frameId, documentId) {
   return { frameId };
 }
 
+function isSupportedAboutSubframe(frame) {
+  const url = typeof frame?.url === 'string' ? frame.url.trim().toLowerCase() : '';
+  return Number.isInteger(frame?.frameId)
+    && frame.frameId > 0
+    && /^about:(?:blank|srcdoc)(?:[?#].*)?$/.test(url);
+}
+
 function isStructurallyNonInjectableFrame(frame) {
   const url = typeof frame?.url === 'string' ? frame.url.trim().toLowerCase() : '';
   if (!url) return false;
@@ -394,7 +401,7 @@ function isStructurallyNonInjectableFrame(frame) {
     || url.startsWith('chrome://')
     || url.startsWith('chrome-extension://')
     || url.startsWith('moz-extension://')
-    || url.startsWith('about:')
+    || (url.startsWith('about:') && !isSupportedAboutSubframe(frame))
     || url.startsWith('edge://')
     || url.startsWith('opera://')
     || url.startsWith('vivaldi://')
@@ -668,9 +675,7 @@ async function isFrameStillAliveForDebt(tabId, frameId, documentId = null) {
 }
 
 async function isFrameKnownTooSmall(tabId, frameId) {
-  if (!Number.isInteger(frameId) || frameId <= 0) {
-    return false;
-  }
+  if (!Number.isInteger(frameId) || frameId <= 0) return false;
   if (typeof browser.scripting?.executeScript !== 'function') return false;
 
   try {
@@ -690,6 +695,7 @@ async function isFrameKnownTooSmall(tabId, frameId) {
 }
 
 async function isNoReceiverSafeForFrame(frame, tabId) {
+  if (isSupportedAboutSubframe(frame)) return false;
   if (isStructurallyNonInjectableFrame(frame)) return true;
   const url = typeof frame?.url === 'string' ? frame.url.trim() : '';
   if (url) {
@@ -699,10 +705,9 @@ async function isNoReceiverSafeForFrame(frame, tabId) {
       return false;
     }
   }
-  const frameId = frame?.frameId;
-  if (Number.isInteger(frameId) && frameId > 0) {
+  if (Number.isInteger(frame?.frameId) && frame.frameId > 0) {
     try {
-      if (await isFrameKnownTooSmall(tabId, frameId)) return true;
+      if (await isFrameKnownTooSmall(tabId, frame.frameId)) return true;
     } catch {
       return false;
     }
@@ -878,7 +883,9 @@ async function reconcileNewFrameIfActive(tabId, frameId, documentId) {
       removeProvisionalCleanupFrame(tabId, frameId, capturedGen);
       return false;
     }
-    removeProvisionalCleanupFrame(tabId, frameId, capturedGen);
+    if (resp?.activated === false) {
+      removeProvisionalCleanupFrame(tabId, frameId, capturedGen);
+    }
   } catch {
     // Unknown send state remains cleanup debt until authoritative cleanup settles it.
   }
@@ -1176,6 +1183,7 @@ export {
   isFrameDocumentLive,
   isFrameStillAliveForDebt,
   isStructurallyNonInjectableFrame,
+  isSupportedAboutSubframe,
   isNoReceiverSafeForFrame,
   isFrameKnownTooSmall,
   getActiveSessionRevision,

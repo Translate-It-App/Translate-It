@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     updateUrl: vi.fn(),
     isFeatureAllowed: vi.fn(),
     refreshSettings: vi.fn(),
+    refreshInheritedParentUrl: vi.fn(() => 'https://excluded.example/'),
   },
   settingsManager: {
     get: vi.fn(),
@@ -82,7 +83,70 @@ describe('FeatureManager SPA auto page command transport', () => {
     mocks.settingsManager.isExtensionEnabled.mockReturnValue(true);
     mocks.matchesAutoTranslateRule.mockReturnValue(true);
     mocks.exclusionChecker.isFeatureAllowed.mockResolvedValue(true);
+    mocks.exclusionChecker.refreshInheritedParentUrl.mockReturnValue('https://excluded.example/');
     mocks.sendRegularMessage.mockResolvedValue({ success: true });
+  });
+
+  it('reconciles allowed-excluded-allowed inherited routes without changing frame identity', async () => {
+    const location = Object.getOwnPropertyDescriptor(window, 'location');
+    const top = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'location', { configurable: true, value: { href: 'about:blank' } });
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const previousToken = window.__translateItPageDocumentToken;
+    window.__translateItPageDocumentToken = 'frame-document-token';
+    const manager = new FeatureManager();
+    try {
+      const cursor = { documentEpoch: 2, routeRevision: 4, url: 'about:blank' };
+      manager.navigationCursor = cursor;
+      const featureHandler = { activate: vi.fn().mockResolvedValue(true), deactivate: vi.fn().mockResolvedValue(undefined) };
+      manager.requestedFeatures.add('shortcut');
+      manager.activeFeatures.add('shortcut');
+      manager.featureHandlers.set('shortcut', featureHandler);
+      manager.loadFeatureHandler = vi.fn().mockResolvedValue(featureHandler);
+      let activePolicyUrl = 'https://allowed.example/';
+      mocks.exclusionChecker.updateUrl.mockImplementation(url => { activePolicyUrl = url; });
+      mocks.exclusionChecker.isFeatureAllowed.mockImplementation(async () => activePolicyUrl !== 'https://excluded.example/');
+
+      const inheritedRoutes = [
+        'https://allowed.example/',
+        'https://excluded.example/',
+        'https://allowed.example/',
+      ];
+      mocks.exclusionChecker.refreshInheritedParentUrl.mockReturnValue(inheritedRoutes[0]);
+      await manager.reconcileInheritedUrlPolicy();
+      expect(manager.activeFeatures.has('shortcut')).toBe(true);
+
+      mocks.exclusionChecker.refreshInheritedParentUrl.mockReturnValue(inheritedRoutes[1]);
+      await manager.reconcileInheritedUrlPolicy();
+      expect(manager.activeFeatures.has('shortcut')).toBe(false);
+      expect(featureHandler.deactivate).toHaveBeenCalledOnce();
+      expect(mocks.sendRegularMessage).not.toHaveBeenCalled();
+
+      // A feature activation requested while the inherited route is excluded
+      // must not reach the feature's activation or issue runtime requests.
+      await manager.activateFeature('shortcut');
+      expect(featureHandler.activate).not.toHaveBeenCalled();
+      expect(mocks.sendRegularMessage).not.toHaveBeenCalled();
+
+      for (const inheritedUrl of inheritedRoutes.slice(2)) {
+        mocks.exclusionChecker.refreshInheritedParentUrl.mockReturnValue(inheritedUrl);
+        await manager.reconcileInheritedUrlPolicy();
+      }
+
+      expect(mocks.exclusionChecker.updateUrl.mock.calls.map(([url]) => url)).toEqual(inheritedRoutes);
+      expect(manager.activeFeatures.has('shortcut')).toBe(true);
+      expect(featureHandler.activate).toHaveBeenCalledOnce();
+      expect(manager.navigationCursor).toBe(cursor);
+      expect(window.location.href).toBe('about:blank');
+      expect(window.__translateItPageDocumentToken).toBe('frame-document-token');
+      expect(mocks.sendRegularMessage).not.toHaveBeenCalled();
+    } finally {
+      await manager.cleanup();
+      if (previousToken === undefined) delete window.__translateItPageDocumentToken;
+      else window.__translateItPageDocumentToken = previousToken;
+      Object.defineProperty(window, 'location', location);
+      Object.defineProperty(window, 'top', top);
+    }
   });
 
   it('sends one auto command through runtime after matching SPA rule', async () => {

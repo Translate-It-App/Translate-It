@@ -4,6 +4,7 @@
 import { BaseContentScriptCore } from './BaseContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { installPageTranslationDocumentProbe } from './PageTranslationDocumentIdentity.js';
+import { pageEventBus } from '@/core/PageEventBus.js';
 
 /**
  * State source for Select Element in a frame that cannot load the full
@@ -114,6 +115,7 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
     // Tiny frames stay feature-free: no SPA navigation feature bootstrap.
     if (this.tinyFrame) return;
 
+    let inheritedPolicyRevision = 0;
     this.messageHandler.registerHandler(MessageActions.SPA_NAVIGATION, async (message) => {
       const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
       const featureManager = FeatureManager.getInstance();
@@ -123,6 +125,17 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
         navigationUnavailable: message?.data?.navigationUnavailable,
         restartFence: message?.data?.restartFence,
       });
+      return { success: true };
+    });
+    this.messageHandler.registerHandler(MessageActions.INHERITED_FRAME_POLICY_CHANGED, async () => {
+      if (!/^about:(blank|srcdoc)(?:[?#]|$)/i.test(window.location.href)) return { success: true };
+      const revision = ++inheritedPolicyRevision;
+      pageEventBus.emit('INHERITED_FRAME_POLICY_RECONCILIATION_PENDING', { revision });
+      const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
+      const featureManager = FeatureManager.getInstance();
+      await featureManager.initialize();
+      await featureManager.reconcileInheritedUrlPolicy();
+      pageEventBus.emit('INHERITED_FRAME_POLICY_RECONCILIATION_COMPLETE', { revision });
       return { success: true };
     });
   };

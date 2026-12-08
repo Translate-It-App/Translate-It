@@ -204,7 +204,7 @@ describe('Select Element authority races', () => {
     });
   });
 
-  it('accepts no-receiver only after proving the frame is too small to host Content', async () => {
+  it('accepts no-receiver when the ordinary child frame is too small to host Content', async () => {
     const tabId = 106;
     browser.webNavigation.getAllFrames.mockResolvedValue([
       { frameId: 5, documentId: 'doc-106', url: 'https://ads.example/frame' },
@@ -376,6 +376,31 @@ describe('Select Element authority races', () => {
     expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it('retains join cleanup debt for a mismatched activation ACK until cleanup is confirmed', async () => {
+    const tabId = 120;
+    const generation = establishActiveSession(tabId, 0, 'doc-top-120');
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'activateSelectElementMode') {
+        return {
+          success: true,
+          activated: true,
+          activationGeneration: generation + 1,
+          activationEpoch: getActivationEpoch(),
+        };
+      }
+      return { success: true, cleanupCompleted: true, activated: false };
+    });
+
+    await expect(reconcileNewFrameIfActive(tabId, 5, 'doc-5-120')).resolves.toBe(false);
+    expect(getProvisionalCleanupFrames(tabId)).toEqual([
+      { frameId: 5, generation, documentId: 'doc-5-120' },
+    ]);
+
+    await expect(handleDeactivateSelectElementMode({ data: { tabId } }, {}))
+      .resolves.toMatchObject({ success: true, active: false });
+    expect(getProvisionalCleanupFrames(tabId)).toEqual([]);
+  });
+
   it('removes D1 cleanup debt while preserving live D2 participant ownership', async () => {
     const tabId = 109;
     const d1Generation = establishProvisionalDebt(tabId, 5, 'doc-D1');
@@ -504,7 +529,7 @@ describe('Select Element authority races', () => {
     expect(getParticipants(tabId).size).toBe(0);
   });
 
-  it('large child excluded NO_RECEIVER is safe', async () => {
+  it('large excluded child NO_RECEIVER is safe', async () => {
     const tabId = 115;
     browser.webNavigation.getAllFrames.mockResolvedValue([
       { frameId: 5, documentId: 'doc-115', url: 'https://example.com/frame' },
@@ -522,7 +547,7 @@ describe('Select Element authority races', () => {
     });
   });
 
-  it('top excluded NO_RECEIVER is safe', async () => {
+  it('excluded top NO_RECEIVER is safe', async () => {
     const tabId = 116;
     browser.webNavigation.getAllFrames.mockResolvedValue([
       { frameId: 0, documentId: 'doc-116', url: 'https://example.com' },

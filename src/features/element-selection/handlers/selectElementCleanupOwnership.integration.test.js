@@ -242,6 +242,7 @@ import { handleDeactivateSelectElementMode } from './handleDeactivateSelectEleme
 
 const TAB_ID = 5501;
 const FRAME = { frameId: 0, url: 'https://example.com/watch', documentId: 'doc-top' };
+const ABOUT_FRAME = { frameId: 8, url: 'about:blank', documentId: 'doc-about' };
 
 let contentMessageHandler;
 let manager;
@@ -405,6 +406,30 @@ describe('failed cleanup keeps background cleanup ownership', () => {
 });
 
 describe('background recovery preserves cleanup ownership', () => {
+  it('discovers and acknowledges retained cleanup in an about subframe after background state is lost', async () => {
+    browser.webNavigation.getAllFrames.mockResolvedValue([FRAME, ABOUT_FRAME]);
+    routeToContentHandler();
+
+    manager.domTranslatorAdapter.cancelTranslation.mockRejectedValueOnce(new Error('cleanup exploded'));
+    await expect(manager.deactivate({ reason: 'cancel', fromBackground: true }))
+      .resolves.toMatchObject({ success: false, cleanupCompleted: false });
+    browser.tabs.sendMessage.mockClear();
+
+    const recovered = await handleDeactivateSelectElementMode({ data: { tabId: TAB_ID } }, { tab: { id: TAB_ID } });
+
+    expect(recovered).toMatchObject({ success: true, active: false });
+    expect(browser.tabs.sendMessage.mock.calls.some(([, msg, target]) => (
+      msg.action === 'getSelectElementFrameState'
+      && target?.frameId === ABOUT_FRAME.frameId
+      && target?.documentId === ABOUT_FRAME.documentId
+    ))).toBe(true);
+    expect(browser.tabs.sendMessage.mock.calls.some(([, msg, target]) => (
+      msg.action === 'deactivateSelectElementMode'
+      && target?.frameId === ABOUT_FRAME.frameId
+      && target?.documentId === ABOUT_FRAME.documentId
+    ))).toBe(true);
+  });
+
   it('does not report success before an in-progress cleanup completes', async () => {
     let notifyDeactivationDispatched;
     const deactivationDispatched = new Promise((resolve) => { notifyDeactivationDispatched = resolve; });
