@@ -17,6 +17,7 @@ describe("renderMarkdownPreview", () => {
     "<div class=\"x\">content</div> middle <img src=x onerror=alert(1)/>",
     "فارسی <input type=\"text\"/> English",
     "before <!-- literal comment --> after",
+    "text <input title=\"A&amp;B\"> end",
   ])("renders raw HTML literally: %s", (content) => {
     const html = renderMarkdownPreview(content);
     const document = parsePreview(html);
@@ -46,6 +47,26 @@ describe("renderMarkdownPreview", () => {
     expect(document.body.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
     expect(document.body.querySelector("input")).toBeNull();
     expect(html).not.toContain("&amp;amp;");
+  });
+
+  it("preserves HTML entities in tags across all rendering paths", () => {
+    const content = "<input title=\"&lt;name&gt;\">";
+    const legacyContent = `Noun: ${content}`;
+
+    expect(parsePreview(renderMarkdownPreview(content)).body.textContent).toBe(content);
+    expect(parsePreview(renderMarkdownPreview(content, { enableMarkdown: false })).body.textContent).toBe(content);
+
+    const parser = vi.spyOn(marked, "parse").mockImplementation(() => {
+      throw new Error("parser failed");
+    });
+    expect(parsePreview(renderMarkdownPreview(content)).body.textContent).toBe(content);
+    parser.mockRestore();
+
+    expect(parsePreview(renderMarkdownPreview(legacyContent, { isDictionary: true })).body.textContent).toBe(legacyContent);
+    vi.spyOn(SimpleMarkdown, "render").mockReturnValue("");
+    expect(parsePreview(renderMarkdownPreview(legacyContent, { isDictionary: true })).body.textContent).toBe(legacyContent);
+    expect(parsePreview(renderMarkdownPreview("&lt;name&gt;")).body.textContent.trim()).toBe("<name>");
+    expect(parsePreview(renderMarkdownPreview("&lt;name&gt;", { enableMarkdown: false })).body.textContent).toBe("<name>");
   });
 
   it("keeps dictionary formatting and displays raw HTML alongside it literally", () => {
@@ -86,6 +107,85 @@ describe("renderMarkdownPreview", () => {
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
     expect(html).not.toContain("RAWHTMLMARKER");
     expect(link?.getAttribute("href")).not.toContain("RAWHTMLMARKER");
+  });
+
+  it("preserves existing greater-than entities in legacy code and link destinations", () => {
+    const codeDocument = parsePreview(renderMarkdownPreview("Noun: `&gt;`", { isDictionary: true }));
+    expect(codeDocument.querySelector("code")?.textContent).toBe("&gt;");
+
+    const linkDocument = parsePreview(renderMarkdownPreview(
+      "Noun: [example](https://example.com/?q=&gt;)",
+      { isDictionary: true },
+    ));
+    expect(linkDocument.querySelector("a")?.getAttribute("href")).toBe("https://example.com/?q=&gt;");
+  });
+
+  it("preserves incomplete and numerous legacy HTML tokens without leaking markers", () => {
+    const incomplete = `Noun: <input title="${"x".repeat(2048)}`;
+    const manyTokens = `Noun: ${Array.from({ length: 128 }, (_, index) => `<span data-index="${index}"/>`).join(" ")}`;
+
+    for (const content of [incomplete, manyTokens]) {
+      const html = renderMarkdownPreview(content, { isDictionary: true });
+      const document = parsePreview(html);
+
+      expect(document.body.textContent).toBe(content);
+      expect(html).not.toContain("RAWHTMLMARKER");
+      expect(document.body.querySelector("input, span[data-index]")).toBeNull();
+      expect(document.body.querySelector("strong")?.textContent).toBe("Noun");
+    }
+  });
+
+  it("keeps dictionary labels on separate lines after an incomplete HTML token", () => {
+    const content = 'Noun: <input title="unfinished\nVerb: run\n# Heading';
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect(document.querySelectorAll("p")).toHaveLength(2);
+    expect([...document.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(["Noun", "Verb"]);
+    expect(document.querySelectorAll("p")[0].textContent).toBe('Noun: <input title="unfinished');
+    expect(document.querySelectorAll("p")[1].textContent).toBe("Verb: run");
+    expect(document.querySelector("h1")?.textContent).toBe("Heading");
+    expect(document.body.querySelector("input")).toBeNull();
+  });
+
+  it("preserves inline code and emphasis after an incomplete same-line HTML token", () => {
+    const content = "Noun: `<input` and *example* > 0";
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect(document.querySelector("code")?.textContent).toBe("<input");
+    expect(document.querySelector("em")?.textContent).toBe("example");
+    expect(document.body.textContent).toContain("Noun: <input and example > 0");
+    expect(document.body.querySelector("input")).toBeNull();
+  });
+
+  it("preserves complete tags with Markdown delimiters in unquoted attributes", () => {
+    const content = "Noun: <input pattern=[a-z]*> and *example*";
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect(document.body.textContent).toBe("Noun: <input pattern=[a-z]*> and example");
+    expect(document.querySelector("em")?.textContent).toBe("example");
+    expect(document.querySelector("input")).toBeNull();
+  });
+
+  it("handles repeated malformed tag fragments without losing Markdown", () => {
+    const fragmentCount = 256;
+    const content = `Noun: ${Array.from({ length: fragmentCount }, () => "<a`").join(" ")} *example*`;
+    const html = renderMarkdownPreview(content, { isDictionary: true });
+    const document = parsePreview(html);
+
+    expect((document.body.textContent.match(/<a/g) || []).length).toBe(fragmentCount);
+    expect(document.querySelector("em")?.textContent).toBe("example");
+    expect(document.querySelector("a")).toBeNull();
+    expect(html).not.toContain("RAWHTMLMARKER");
+  });
+
+  it("keeps later labels after many incomplete comments without timing assumptions", () => {
+    const content = Array.from({ length: 128 }, (_, index) => `Noun${index}: <!-- unfinished`).join("\n");
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect(document.querySelectorAll("p")).toHaveLength(128);
+    expect([...document.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(
+      Array.from({ length: 128 }, (_, index) => `Noun${index}`),
+    );
   });
 
   it("escapes raw HTML in Markdown-disabled and raw-text fallback paths", () => {

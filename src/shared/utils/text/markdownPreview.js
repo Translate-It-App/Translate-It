@@ -8,28 +8,137 @@ const NON_RTL_STRONG_CHAR_RE = /[a-zA-Z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u
 
 const countMatches = (text, regex) => (text.match(regex) || []).length;
 const escapeHtmlDelimiters = (text) => text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escapeRawHtmlToken = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const MARKER_PREFIX = "RAWHTMLMARKER";
+
+const createRawHtmlScanner = (content) => {
+  const commentEnds = [];
+  for (let index = 0; index < content.length - 2; index++) {
+    if (content.startsWith("-->", index)) {
+      commentEnds.push(index + 3);
+      index += 2;
+    }
+  }
+
+  let commentIndex = 0;
+  return (start) => {
+    if (content.startsWith("<!--", start)) {
+      while (commentIndex < commentEnds.length && commentEnds[commentIndex] < start + 4) commentIndex++;
+      if (commentIndex < commentEnds.length) return commentEnds[commentIndex];
+
+      for (let index = start; index < content.length; index++) {
+        if (content[index] === "\n" || content[index] === "\r") return index;
+      }
+      return content.length;
+    }
+
+    let index = start + 1;
+    if (content[index] === "/") index++;
+    if (!/[a-z]/i.test(content[index] || "")) return -1;
+
+    let quote = "";
+    for (; index < content.length; index++) {
+      const character = content[index];
+      if (character === "\n" || character === "\r") return index;
+      if (quote) {
+        if (character === quote) quote = "";
+      } else if (character === "`") {
+        return index;
+      } else if (character === "\"" || character === "'") {
+        quote = character;
+      } else if (character === ">") {
+        return index + 1;
+      }
+    }
+
+    return content.length;
+  };
+};
+
+const transformRawHtmlTokens = (content, transformText, transformHtml) => {
+  const parts = [];
+  const findTokenEnd = createRawHtmlScanner(content);
+  let sourceIndex = 0;
+  for (let index = 0; index < content.length;) {
+    if (content[index] !== "<") {
+      index++;
+      continue;
+    }
+
+    const tokenEnd = findTokenEnd(index);
+    if (tokenEnd < 0) {
+      index++;
+      continue;
+    }
+
+    parts.push(transformText(content.slice(sourceIndex, index)));
+    parts.push(transformHtml(content.slice(index, tokenEnd)));
+    index = tokenEnd;
+    sourceIndex = tokenEnd;
+  }
+  parts.push(transformText(content.slice(sourceIndex)));
+  return parts.join("");
+};
+
+const escapeRawHtmlForText = (content) => transformRawHtmlTokens(
+  content,
+  escapeHtmlDelimiters,
+  escapeRawHtmlToken,
+);
 
 const preserveRawHtmlForLegacy = (content) => {
-  let markerPrefix = "RAWHTMLMARKER";
-  while (content.includes(markerPrefix)) markerPrefix += "X";
+  let maxMarkerXs = -1;
+  for (let index = 0; index <= content.length - MARKER_PREFIX.length; index++) {
+    if (!content.startsWith(MARKER_PREFIX, index)) continue;
+    let suffixEnd = index + MARKER_PREFIX.length;
+    while (content[suffixEnd] === "X") suffixEnd++;
+    maxMarkerXs = Math.max(maxMarkerXs, suffixEnd - index - MARKER_PREFIX.length);
+    index = suffixEnd - 1;
+  }
+  const markerPrefix = `${MARKER_PREFIX}${"X".repeat(maxMarkerXs + 1)}`;
 
-  const htmlTokens = [];
-  const markdown = content.replace(
-    /<!--[\s\S]*?-->|<\/?[a-z][^\s/>]*(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*\/?>/gi,
-    (html) => {
-      const marker = `${markerPrefix}${htmlTokens.length}END`;
-      htmlTokens.push([marker, html]);
-      return marker;
-    },
+  const preservedTokens = [];
+  const addMarker = (literal) => {
+    const marker = `${markerPrefix}${preservedTokens.length}END`;
+    preservedTokens.push(literal);
+    return marker;
+  };
+  let lineHasContent = false;
+  const protectText = (text) => {
+    const parts = [];
+    let start = 0;
+    for (let index = 0; index < text.length; index++) {
+      const character = text[index];
+      if (character === ">" && (lineHasContent || !/\s/.test(text[index + 1] || ""))) {
+        parts.push(text.slice(start, index), addMarker(character));
+        start = index + 1;
+        lineHasContent = true;
+      } else if (character === "\n" || character === "\r") {
+        lineHasContent = false;
+      } else if (!/\s/.test(character)) {
+        lineHasContent = true;
+      }
+    }
+    parts.push(text.slice(start));
+    return parts.join("");
+  };
+  const preserveHtml = (html) => {
+    for (const character of html) {
+      if (character === "\n" || character === "\r") lineHasContent = false;
+      else if (!/\s/.test(character)) lineHasContent = true;
+    }
+    return addMarker(html);
+  };
+  const markdown = transformRawHtmlTokens(content, protectText, preserveHtml);
+  const markerPattern = new RegExp(`${markerPrefix}(\\d+)END`, "g");
+  const restoreMarkers = (text) => text.replace(
+    markerPattern,
+    (marker, index) => preservedTokens[Number(index)] ?? marker,
   );
 
   return {
     markdown,
     restore(element) {
-      const restoreMarkers = (text) => htmlTokens.reduce(
-        (result, [marker, html]) => result.replaceAll(marker, () => html),
-        text,
-      );
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) {
         walker.currentNode.textContent = restoreMarkers(walker.currentNode.textContent);
@@ -211,11 +320,11 @@ export function renderMarkdownPreview(content, options = {}) {
           return normalizeRenderedHtml(markdownElement.outerHTML, false, fallbackDir);
         }
 
-        return normalizeRenderedHtml(escapeHtmlDelimiters(content).replace(/\n/g, "<br>"), true, fallbackDir);
+        return normalizeRenderedHtml(escapeRawHtmlForText(content).replace(/\n/g, "<br>"), true, fallbackDir);
       }
 
       const renderer = new Renderer();
-      renderer.html = ({ text }) => escapeHtmlDelimiters(text);
+      renderer.html = ({ text }) => escapeRawHtmlToken(text);
       const markedHtml = marked.parse(content, {
         gfm: true,
         breaks: false,
@@ -225,11 +334,11 @@ export function renderMarkdownPreview(content, options = {}) {
 
       return normalizeRenderedHtml(markedHtml, true, fallbackDir);
     } catch {
-      return normalizeRenderedHtml(escapeHtmlDelimiters(content).replace(/\n/g, "<br>"), true, fallbackDir);
+      return normalizeRenderedHtml(escapeRawHtmlForText(content).replace(/\n/g, "<br>"), true, fallbackDir);
     }
   }
 
-  return normalizeRenderedHtml(escapeHtmlDelimiters(content).replace(/\n/g, "<br>"), true, fallbackDir);
+  return normalizeRenderedHtml(escapeRawHtmlForText(content).replace(/\n/g, "<br>"), true, fallbackDir);
 }
 
 function shouldUseLegacySimpleMarkdown(content, isDictionary) {
