@@ -149,6 +149,54 @@ describe('FeatureManager SPA auto page command transport', () => {
     }
   });
 
+  it('skips repeated same-URL inherited policy updates but reconciles a changed parent URL', async () => {
+    const location = Object.getOwnPropertyDescriptor(window, 'location');
+    const top = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'location', { configurable: true, value: { href: 'about:blank' } });
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const manager = FeatureManager.getInstance();
+    const previousPolicyUrl = manager._lastInheritedPolicyUrl;
+    const originalPolicyUrl = 'https://same.example/';
+    const changedPolicyUrl = 'https://changed.example/';
+    manager._lastInheritedPolicyUrl = originalPolicyUrl;
+    mocks.exclusionChecker.refreshInheritedParentUrl.mockReturnValue(originalPolicyUrl);
+    let finishEvaluation;
+    manager.reevaluateFeatures = vi.fn(() => new Promise(resolve => { finishEvaluation = resolve; }));
+    manager._notifyPolicyChanged = vi.fn();
+
+    try {
+      for (let update = 0; update < 20; update += 1) {
+        expect(await manager.reconcileInheritedUrlPolicy()).toBe(false);
+      }
+      expect(manager.reevaluateFeatures).not.toHaveBeenCalled();
+      expect(manager._notifyPolicyChanged).not.toHaveBeenCalled();
+      expect(mocks.exclusionChecker.updateUrl).not.toHaveBeenCalled();
+
+      mocks.exclusionChecker.refreshInheritedParentUrl.mockReturnValue(changedPolicyUrl);
+      const changedRoute = manager.reconcileInheritedUrlPolicy();
+      await Promise.resolve();
+      const duplicateChangedRoute = manager.reconcileInheritedUrlPolicy();
+      expect(manager.reevaluateFeatures).toHaveBeenCalledOnce();
+      finishEvaluation();
+      expect(await changedRoute).toBe(true);
+      expect(await duplicateChangedRoute).toBe(true);
+      expect(mocks.exclusionChecker.updateUrl).toHaveBeenCalledWith(changedPolicyUrl);
+      expect(manager.reevaluateFeatures).toHaveBeenCalledOnce();
+      expect(manager.reevaluateFeatures).toHaveBeenCalledWith('inherited-url-policy-change');
+      expect(manager._notifyPolicyChanged).toHaveBeenCalledOnce();
+
+      for (let update = 0; update < 20; update += 1) {
+        expect(await manager.reconcileInheritedUrlPolicy()).toBe(false);
+      }
+      expect(manager.reevaluateFeatures).toHaveBeenCalledOnce();
+      expect(manager._notifyPolicyChanged).toHaveBeenCalledOnce();
+    } finally {
+      manager._lastInheritedPolicyUrl = previousPolicyUrl;
+      Object.defineProperty(window, 'location', location);
+      Object.defineProperty(window, 'top', top);
+    }
+  });
+
   it('sends one auto command through runtime after matching SPA rule', async () => {
     const manager = new FeatureManager();
     const pageTranslationManager = {
