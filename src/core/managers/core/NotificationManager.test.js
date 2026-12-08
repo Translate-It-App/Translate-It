@@ -23,24 +23,48 @@ describe('NotificationManager top-frame routing', () => {
     vi.unstubAllGlobals();
   });
 
-  it('routes opted-in notifications through the accessible top frame bus', () => {
-    const topEmit = vi.fn();
+  it('dispatches opted-in notifications to a listener in the top frame', () => {
+    const topWindow = new EventTarget();
+    const received = vi.fn();
+    topWindow.addEventListener('show-notification', (event) => received(event.detail));
     vi.stubGlobal('window', {
-      top: { pageEventBus: { emit: topEmit } },
+      top: topWindow,
+      CustomEvent,
     });
     const manager = new NotificationManager();
 
     manager.show('warning', 'warning', 5000, { topFrame: true });
 
-    expect(topEmit).toHaveBeenCalledWith('show-notification', expect.objectContaining({
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({
       message: 'warning',
       type: 'warning',
     }));
     expect(localEmit).not.toHaveBeenCalled();
   });
 
+  it('routes extension-update warning notifications to the top frame', () => {
+    const topWindow = new EventTarget();
+    const received = vi.fn();
+    topWindow.addEventListener('show-notification', (event) => received(event.detail));
+    vi.stubGlobal('window', { top: topWindow, CustomEvent });
+
+    new NotificationManager().show(
+      'Extension updated',
+      'warning',
+      Infinity,
+      { id: 'extension-update-warning', persistent: true, topFrame: true },
+    );
+
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'extension-update-warning',
+      message: 'Extension updated',
+      type: 'warning',
+    }));
+    expect(localEmit).not.toHaveBeenCalled();
+  });
+
   it('falls back to the local bus when the top frame is inaccessible', () => {
-    const frame = { pageEventBus: { emit: localEmit } };
+    const frame = { CustomEvent };
     Object.defineProperty(frame, 'top', {
       get() { throw new Error('cross-origin'); },
     });

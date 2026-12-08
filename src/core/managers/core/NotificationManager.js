@@ -57,7 +57,16 @@ export default class NotificationManager extends ResourceTracker {
 
   getTopFrameEventBus() {
     try {
-      return window !== window.top ? window.top.pageEventBus : null;
+      const top = window.top;
+      return {
+        emit: (event, detail) => {
+          try {
+            top.dispatchEvent(new window.CustomEvent(event, { detail }));
+          } catch {
+            pageEventBus.emit(event, detail);
+          }
+        },
+      };
     } catch {
       return null;
     }

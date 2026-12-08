@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { pageEventBus, WINDOWS_MANAGER_EVENTS, WindowsManagerEvents } from './PageEventBus.js';
 
 // Mock logger
@@ -16,6 +16,11 @@ describe('PageEventBus', () => {
     vi.clearAllMocks();
     // Clear all listeners from the window to ensure test isolation
     // Since pageEventBus uses window as the bus
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
   });
 
   it('should subscribe to and emit events', () => {
@@ -62,6 +67,86 @@ describe('PageEventBus', () => {
 
     expect(callback1).toHaveBeenCalled();
     expect(callback2).toHaveBeenCalled();
+  });
+
+  it('keeps iframe-first initialization local, then creates an independent top-frame bus', async () => {
+    const topWindow = window;
+    const topDocument = document;
+    const originalBusDescriptor = Object.getOwnPropertyDescriptor(topWindow, 'pageEventBus');
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    delete topWindow.pageEventBus;
+    try {
+      const childWindow = iframe.contentWindow;
+      vi.stubGlobal('window', childWindow);
+      vi.stubGlobal('document', childWindow.document);
+      vi.resetModules();
+
+      const childBus = (await import('./PageEventBus.js')).pageEventBus;
+      expect(childWindow.pageEventBus).toBe(childBus);
+      expect(topWindow.pageEventBus).toBeUndefined();
+
+      iframe.remove();
+      vi.stubGlobal('window', topWindow);
+      vi.stubGlobal('document', topDocument);
+      vi.resetModules();
+      const topBus = (await import('./PageEventBus.js')).pageEventBus;
+
+      expect(topBus).not.toBe(childBus);
+      expect(topBus.bus).toBe(topWindow);
+      expect(topWindow.pageEventBus).toBe(topBus);
+    } finally {
+      iframe.remove();
+      if (originalBusDescriptor) {
+        Object.defineProperty(topWindow, 'pageEventBus', originalBusDescriptor);
+      } else {
+        delete topWindow.pageEventBus;
+      }
+      vi.stubGlobal('window', topWindow);
+      vi.stubGlobal('document', topDocument);
+    }
+  });
+
+  it('rejects a singleton owned by a replaced document after child navigation', async () => {
+    const originalWindow = window;
+    const originalDocument = document;
+    const topWindow = {};
+    const oldDocument = {};
+    const navigatedDocument = {};
+    const staleBus = {
+      bus: topWindow,
+      ownerDocument: oldDocument,
+      on: vi.fn(),
+      off: vi.fn(),
+      emit: vi.fn(),
+    };
+    topWindow.pageEventBus = staleBus;
+    vi.stubGlobal('window', topWindow);
+    vi.stubGlobal('document', navigatedDocument);
+
+    try {
+      vi.resetModules();
+      const { pageEventBus: currentBus } = await import('./PageEventBus.js');
+
+      expect(staleBus.bus).toBe(topWindow);
+      expect(staleBus.ownerDocument).not.toBe(navigatedDocument);
+      expect(currentBus).not.toBe(staleBus);
+      expect(currentBus.bus).toBe(topWindow);
+      expect(currentBus.ownerDocument).toBe(navigatedDocument);
+      expect(topWindow.pageEventBus).toBe(currentBus);
+    } finally {
+      vi.stubGlobal('window', originalWindow);
+      vi.stubGlobal('document', originalDocument);
+    }
+  });
+
+  it('reuses a valid same-frame singleton across duplicate module bundles', async () => {
+    vi.resetModules();
+    const firstBus = (await import('./PageEventBus.js')).pageEventBus;
+    vi.resetModules();
+    const duplicateBundleBus = (await import('./PageEventBus.js')).pageEventBus;
+
+    expect(duplicateBundleBus).toBe(firstBus);
   });
 });
 

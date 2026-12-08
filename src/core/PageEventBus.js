@@ -4,14 +4,12 @@
  * This is used for communication between our vanilla JS content scripts and the
  * in-page Vue UI Host application.
  */
-import { getScopedLogger } from "../shared/logging/logger.js";
-import { LOG_COMPONENTS } from "../shared/logging/logConstants.js";
-
 class EventBus {
   constructor() {
     // Use window as the global event bus. This is often more reliable than document
     // for cross-bundle communication in extension content scripts.
     this.bus = typeof window !== "undefined" ? window : null;
+    this.ownerDocument = typeof document !== "undefined" ? document : null;
 
     // Store wrapped callbacks for proper removal
     this.wrappedCallbacks = new Map();
@@ -67,8 +65,17 @@ class EventBus {
 
 // Create the instance, but favor an existing window instance for cross-bundle singleton behavior
 const createEventBusInstance = () => {
-  if (typeof window !== "undefined" && window.pageEventBus) {
-    return window.pageEventBus;
+  if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const candidate = window.pageEventBus;
+    if (
+      candidate?.bus === window &&
+      candidate.ownerDocument === document &&
+      typeof candidate.on === "function" &&
+      typeof candidate.off === "function" &&
+      typeof candidate.emit === "function"
+    ) {
+      return candidate;
+    }
   }
   return new EventBus();
 };
@@ -77,27 +84,7 @@ export const pageEventBus = createEventBusInstance();
 
 // Attach to window for global access (fix for cross-context event delivery)
 if (typeof window !== "undefined") {
-  const logger = getScopedLogger(LOG_COMPONENTS.CORE, "PageEventBus");
-
-  if (!window.pageEventBus) {
-    window.pageEventBus = pageEventBus;
-  }
-
-  // For iframe contexts, also ensure event bus is available in parent context
-  const isTopFrame = window === window.top;
-  if (!isTopFrame && window.parent) {
-    try {
-      // Try to share event bus with parent if possible (same origin)
-      if (!window.parent.pageEventBus) {
-        window.parent.pageEventBus = pageEventBus;
-      }
-    } catch {
-      // Cross-origin iframe, can't access parent - this is normal
-      logger.debug(
-        "Cannot access parent window (cross-origin), using local event bus",
-      );
-    }
-  }
+  window.pageEventBus = pageEventBus;
 }
 
 // WindowsManager essential event constants
