@@ -467,20 +467,10 @@ export class ContextMenuManager extends ResourceTracker {
       // Verify menus are cleared by waiting longer
       await new Promise(resolve => setTimeout(resolve, 200));
 
-      // Double-check that all menus are cleared
-      try {
-        const existingMenus = await browser.contextMenus.getAll();
-        if (existingMenus.length > 0) {
-          logger.warn(`Found ${existingMenus.length} menus still after removeAll(), clearing again`);
-          await browser.contextMenus.removeAll();
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-      } catch (e) {
-        logger.debug("Could not verify menu removal:", e);
-      }
-
+      // contextMenus has no API that lists menus (no getAll in Chrome or Firefox): removeAll() resolving is the
+      // confirmation, and createdMenus tracks the IDs this manager creates from here on.
       this.createdMenus.clear();
-      logger.debug("[ContextMenuManager] Cleared existing menus and verified");
+      logger.debug("[ContextMenuManager] Cleared existing menus");
 
       // --- 1. Create Page Context Menu (Select Element) ---
       if (isSelectElementEnabled && visibility.PAGE_CONTEXT_SELECT_ELEMENT) {

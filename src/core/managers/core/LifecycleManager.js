@@ -499,18 +499,15 @@ class LifecycleManager {
     try {
       logger.info("[LifecycleManager] ContextMenuManager failed, checking if menus exist...");
 
-      const browser = await import("webextension-polyfill");
-
-      // Check if any menus already exist before doing anything
-      try {
-        const existingMenus = await browser.contextMenus.getAll();
-        if (existingMenus && existingMenus.length > 0) {
-          logger.info("[LifecycleManager] Context menus already exist, skipping creation to avoid duplicates");
-          return;
-        }
-      } catch {
-        logger.debug("[LifecycleManager] Could not check existing menus, proceeding with caution");
+      // contextMenus can't list menus (no getAll in Chrome or Firefox), so go by the IDs ContextMenuManager
+      // created; a second emergency menu is refused by create() as a duplicate ID below.
+      const managedMenus = this.contextMenuManager?.getCreatedMenus?.() ?? [];
+      if (managedMenus.length > 0) {
+        logger.info("[LifecycleManager] Context menus already exist, skipping creation to avoid duplicates");
+        return;
       }
+
+      const { default: browser } = await import("webextension-polyfill");
 
       logger.warn("[LifecycleManager] Creating minimal fallback menus only if absolutely necessary...");
 
@@ -522,6 +519,10 @@ class LifecycleManager {
           contexts: ["action"]
         });
       } catch (createError) {
+        if (/duplicate id|already exists/i.test(String(createError?.message ?? createError))) {
+          logger.info("[LifecycleManager] Emergency context menu already exists");
+          return;
+        }
         logger.error("[LifecycleManager] Even emergency menu creation failed:", createError);
       }
 

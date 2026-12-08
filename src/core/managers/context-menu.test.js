@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => {
   const browser = {
     contextMenus: {
       removeAll: vi.fn().mockResolvedValue(undefined),
-      getAll: vi.fn().mockResolvedValue([]),
       create: vi.fn((menu, callback) => {
         callback?.();
         return menu.id;
@@ -660,6 +659,27 @@ describe('ContextMenuManager keyed storage reads', () => {
       { action: MessageActions.PAGE_TRANSLATE_GET_STATUS, context: 'context-menu' },
       { tab: { id: 43 } }
     );
+  });
+
+  it('sets up and rebuilds menus without contextMenus.getAll, which neither Chrome nor Firefox provides', async () => {
+    let getAllRead = false;
+    Object.defineProperty(mocks.browser.contextMenus, 'getAll', {
+      configurable: true,
+      get() { getAllRead = true; return undefined; }
+    });
+    try {
+      await manager._setupMenusInternal();
+      const firstIds = [...mocks.menuState.keys()];
+      await manager._setupMenusInternal();
+
+      expect(getAllRead).toBe(false);
+      expect(firstIds.length).toBeGreaterThan(0);
+      expect([...mocks.menuState.keys()]).toEqual(firstIds);
+      expect([...manager.createdMenus].sort()).toEqual([...firstIds].sort());
+      expect(mocks.browser.contextMenus.removeAll).toHaveBeenCalledTimes(2);
+    } finally {
+      delete mocks.browser.contextMenus.getAll;
+    }
   });
 
   it('removes page listeners and tab state during cleanup without duplication on forced rebuild', async () => {
