@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { marked, Renderer } from "marked";
 import DOMPurify from "dompurify";
 import { SimpleMarkdown } from "@/shared/utils/text/markdown.js";
 
@@ -7,6 +7,39 @@ const RTL_CHAR_RE = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50
 const NON_RTL_STRONG_CHAR_RE = /[a-zA-Z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/g;
 
 const countMatches = (text, regex) => (text.match(regex) || []).length;
+const escapeHtmlDelimiters = (text) => text.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const preserveRawHtmlForLegacy = (content) => {
+  let markerPrefix = "RAWHTMLMARKER";
+  while (content.includes(markerPrefix)) markerPrefix += "X";
+
+  const htmlTokens = [];
+  const markdown = content.replace(
+    /<!--[\s\S]*?-->|<\/?[a-z][^\s/>]*(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*\/?>/gi,
+    (html) => {
+      const marker = `${markerPrefix}${htmlTokens.length}END`;
+      htmlTokens.push([marker, html]);
+      return marker;
+    },
+  );
+
+  return {
+    markdown,
+    restore(element) {
+      const restoreMarkers = (text) => htmlTokens.reduce(
+        (result, [marker, html]) => result.replaceAll(marker, () => html),
+        text,
+      );
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        walker.currentNode.textContent = restoreMarkers(walker.currentNode.textContent);
+      }
+      element.querySelectorAll("a[href]").forEach((link) => {
+        link.setAttribute("href", restoreMarkers(link.getAttribute("href")));
+      });
+    },
+  };
+};
 
 const detectBlockDirection = (text, fallbackDir = "ltr") => {
   if (!text || typeof text !== "string") {
@@ -168,30 +201,35 @@ export function renderMarkdownPreview(content, options = {}) {
   if (enableMarkdown) {
     try {
       if (shouldUseLegacySimpleMarkdown(content, isDictionary)) {
-        const markdownElement = SimpleMarkdown.render(content, fallbackDir, {
+        const legacyContent = preserveRawHtmlForLegacy(content);
+        const markdownElement = SimpleMarkdown.render(legacyContent.markdown, fallbackDir, {
           enableLabelFormatting: isDictionary,
         });
 
         if (markdownElement) {
+          legacyContent.restore(markdownElement);
           return normalizeRenderedHtml(markdownElement.outerHTML, false, fallbackDir);
         }
 
-        return normalizeRenderedHtml(content.replace(/\n/g, "<br>"), true, fallbackDir);
+        return normalizeRenderedHtml(escapeHtmlDelimiters(content).replace(/\n/g, "<br>"), true, fallbackDir);
       }
 
+      const renderer = new Renderer();
+      renderer.html = ({ text }) => escapeHtmlDelimiters(text);
       const markedHtml = marked.parse(content, {
         gfm: true,
         breaks: false,
         mangle: false,
+        renderer,
       });
 
       return normalizeRenderedHtml(markedHtml, true, fallbackDir);
     } catch {
-      return normalizeRenderedHtml(content.replace(/\n/g, "<br>"), true, fallbackDir);
+      return normalizeRenderedHtml(escapeHtmlDelimiters(content).replace(/\n/g, "<br>"), true, fallbackDir);
     }
   }
 
-  return normalizeRenderedHtml(content.replace(/\n/g, "<br>"), true, fallbackDir);
+  return normalizeRenderedHtml(escapeHtmlDelimiters(content).replace(/\n/g, "<br>"), true, fallbackDir);
 }
 
 function shouldUseLegacySimpleMarkdown(content, isDictionary) {

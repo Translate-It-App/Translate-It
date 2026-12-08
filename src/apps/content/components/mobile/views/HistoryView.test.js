@@ -129,9 +129,8 @@ describe('HistoryView', () => {
 
     const translatedText = wrapper.find('.ti-m-target-preview');
     expect(translatedText.exists()).toBe(true);
-    expect(translatedText.html()).not.toContain('onerror');
-    expect(translatedText.html()).not.toContain('alert(1)');
-    expect(translatedText.find('img').exists()).toBe(true);
-    expect(translatedText.element.querySelector('img')?.getAttribute('onerror')).toBeNull();
+    expect(translatedText.text()).toContain('<img src=x onerror=alert(1)>');
+    expect(translatedText.find('img').exists()).toBe(false);
+    expect(translatedText.element.querySelector('[onerror]')).toBeNull();
   });
 });

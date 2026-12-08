@@ -66,6 +66,7 @@ The shared markdown preview pipeline is:
 8. Pass the sanitized result to `SafeMarkdownPreview`.
 
 If the content matches a legacy dictionary shape, the helper falls back to the legacy `SimpleMarkdown` path to preserve compatibility.
+Raw HTML tokens and plain-text fallback content are escaped and displayed literally; Markdown code content is left to its normal code renderer.
 
 ## History Rendering
 
