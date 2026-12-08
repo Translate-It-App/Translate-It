@@ -25,6 +25,8 @@ export class FeatureManager extends ResourceTracker {
     this.requestedFeatures = new Set();
     this.featureHandlers = new Map();
     this.exclusionChecker = ExclusionChecker.getInstance();
+    this._lastInheritedPolicyUrl = this.exclusionChecker.currentUrl;
+    this._inheritedPolicyReconciliation = null;
     this.initialized = false;
     this.settingsListener = null;
     this._initializationPromise = null;
@@ -888,6 +890,32 @@ export class FeatureManager extends ResourceTracker {
       navigationCursor: capturedNavigation ? { ...navigationCursor } : null,
       restartFence,
     });
+  }
+
+  async reconcileInheritedUrlPolicy() {
+    const currentUrl = window.location.href;
+    if (window === window.top || !/^about:(blank|srcdoc)(?:[?#]|$)/i.test(currentUrl)) return false;
+    const inheritedUrl = this.exclusionChecker.refreshInheritedParentUrl();
+    const pending = this._inheritedPolicyReconciliation;
+    if (pending?.url === inheritedUrl) return pending.promise;
+    if (!pending && inheritedUrl === this._lastInheritedPolicyUrl) return false;
+    this.exclusionChecker.updateUrl(inheritedUrl);
+
+    const reconciliation = { url: inheritedUrl, promise: null };
+    reconciliation.promise = Promise.resolve()
+      .then(() => this.reevaluateFeatures('inherited-url-policy-change'))
+      .then(() => {
+        this._lastInheritedPolicyUrl = inheritedUrl;
+        this._notifyPolicyChanged('inherited-url-policy-change');
+        return true;
+      })
+      .finally(() => {
+        if (this._inheritedPolicyReconciliation === reconciliation) {
+          this._inheritedPolicyReconciliation = null;
+        }
+      });
+    this._inheritedPolicyReconciliation = reconciliation;
+    return reconciliation.promise;
   }
 
   async handleUrlChange(oldUrl, newUrl, expectedRevision = null, navigationIdentity = null) {

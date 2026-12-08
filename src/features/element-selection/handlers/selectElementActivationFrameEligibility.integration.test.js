@@ -74,6 +74,8 @@ import {
   getParticipants,
   getProvisionalCleanupFrames,
   isDeactivationPending,
+  discoverAndReconcileActiveFrames,
+  isNoReceiverSafeForFrame,
 } from './selectElementStateManager.js';
 import { handleActivateSelectElementMode } from './handleActivateSelectElementMode.js';
 import { handleDeactivateSelectElementMode } from './handleDeactivateSelectElementMode.js';
@@ -82,8 +84,6 @@ const TAB_ID = 7701;
 
 const TOP_FRAME = { frameId: 0, url: 'https://www.youtube.com/watch?v=abc', documentId: 'doc-top' };
 const IFRAME_FRAME = { frameId: 7, url: 'https://www.youtube.com/embed/xyz', documentId: 'doc-iframe' };
-// Structurally non-injectable frames: they can never host the Select Element
-// content script, so they can never hold Select Element state.
 const BLANK_FRAME = { frameId: 138, url: 'about:blank', documentId: 'doc-blank' };
 const SRCDOC_FRAME = { frameId: 139, url: 'about:srcdoc', documentId: 'doc-srcdoc' };
 const CHROME_FRAME = { frameId: 200, url: 'chrome://extensions', documentId: 'doc-chrome' };
@@ -130,18 +130,16 @@ describe('activation dispatch only targets structurally eligible frames', () => 
     clearDeactivationPending(TAB_ID);
   });
 
-  it('excludes structurally non-injectable frames from dispatch and creates no provisional debt', async () => {
+  it('dispatches to inherited about subframes but excludes browser-internal frames', async () => {
     installFrames(
       [TOP_FRAME, IFRAME_FRAME, BLANK_FRAME, SRCDOC_FRAME, CHROME_FRAME],
-      { 0: eligibleResponder, 7: eligibleResponder, 138: silentResponder, 139: silentResponder, 200: silentResponder },
+      { 0: eligibleResponder, 7: eligibleResponder, 138: eligibleResponder, 139: eligibleResponder, 200: silentResponder },
     );
 
     const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, { tab: { id: TAB_ID } });
     expect(activation.success).toBe(true);
 
-    expect(dispatchedFrameIds()).toEqual([0, 7]);
-    expect(dispatchedFrameIds()).not.toContain(138);
-    expect(dispatchedFrameIds()).not.toContain(139);
+    expect(dispatchedFrameIds()).toEqual([0, 7, 138, 139]);
     expect(dispatchedFrameIds()).not.toContain(200);
 
     expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
@@ -173,22 +171,22 @@ describe('activation dispatch only targets structurally eligible frames', () => 
 
   it('activates eligible frames normally alongside filtered frames', async () => {
     installFrames(
-      [TOP_FRAME, IFRAME_FRAME, BLANK_FRAME],
-      { 0: eligibleResponder, 7: eligibleResponder, 138: silentResponder },
+      [TOP_FRAME, IFRAME_FRAME, BLANK_FRAME, SRCDOC_FRAME],
+      { 0: eligibleResponder, 7: eligibleResponder, 138: eligibleResponder, 139: eligibleResponder },
     );
 
     const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, { tab: { id: TAB_ID } });
     expect(activation.success).toBe(true);
     expect(activation.activated).toBe(true);
 
-    expect([...getParticipants(TAB_ID).keys()].sort()).toEqual([0, 7]);
+    expect([...getParticipants(TAB_ID).keys()].sort()).toEqual([0, 138, 139, 7]);
     expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
   });
 
   it('preserves document identity for dispatched frames', async () => {
     installFrames(
-      [TOP_FRAME, IFRAME_FRAME, BLANK_FRAME],
-      { 0: eligibleResponder, 7: eligibleResponder, 138: silentResponder },
+      [TOP_FRAME, IFRAME_FRAME, BLANK_FRAME, SRCDOC_FRAME],
+      { 0: eligibleResponder, 7: eligibleResponder, 138: eligibleResponder, 139: eligibleResponder },
     );
 
     await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, { tab: { id: TAB_ID } });
@@ -196,7 +194,26 @@ describe('activation dispatch only targets structurally eligible frames', () => 
     expect(dispatchedTargets()).toEqual([
       { frameId: 0, documentId: 'doc-top' },
       { frameId: 7, documentId: 'doc-iframe' },
+      { frameId: 138, documentId: 'doc-blank' },
+      { frameId: 139, documentId: 'doc-srcdoc' },
     ]);
+  });
+
+  it('keeps supported-about receivers unresolved but preserves ordinary exclusion safety', async () => {
+    const frame = BLANK_FRAME;
+    const ordinaryFrame = { frameId: 141, url: 'https://example.com/excluded', documentId: 'doc-excluded' };
+    const { checkUrlExclusionAsync } = await import('@/features/exclusion/utils/exclusion-utils.js');
+    checkUrlExclusionAsync.mockResolvedValueOnce(true);
+    browser.scripting.executeScript.mockResolvedValue([{ result: { width: 20, height: 20 } }]);
+    expect(await isNoReceiverSafeForFrame(frame, TAB_ID)).toBe(false);
+    expect(await isNoReceiverSafeForFrame(ordinaryFrame, TAB_ID)).toBe(true);
+
+    installFrames([frame], {});
+    browser.tabs.sendMessage.mockRejectedValueOnce(new Error('Receiving end does not exist'));
+    await expect(discoverAndReconcileActiveFrames(TAB_ID)).resolves.toMatchObject({
+      status: 'unknown',
+      fullyCleaned: false,
+    });
   });
 
   it('releases ownership of an eligible frame that navigated after activation', async () => {
@@ -222,7 +239,7 @@ describe('activation dispatch only targets structurally eligible frames', () => 
   it('does not leave stale ownership after concurrent activations', async () => {
     installFrames(
       [TOP_FRAME, IFRAME_FRAME, BLANK_FRAME],
-      { 0: eligibleResponder, 7: eligibleResponder, 138: silentResponder },
+      { 0: eligibleResponder, 7: eligibleResponder, 138: eligibleResponder },
     );
 
     const [first, second] = await Promise.all([

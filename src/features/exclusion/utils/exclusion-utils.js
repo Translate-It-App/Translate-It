@@ -3,6 +3,32 @@
  * This file MUST NOT have any imports to avoid side effects in early loading phases.
  */
 
+export function getPageUrlForExclusion(url) {
+  const pageUrl = url || (typeof window !== 'undefined' ? window.location.href : '');
+  if (!pageUrl || typeof window === 'undefined') return pageUrl;
+  if (pageUrl !== window.location.href || window === window.top
+      || !/^about:(blank|srcdoc)(?:[?#]|$)/i.test(pageUrl)) {
+    return pageUrl;
+  }
+
+  try {
+    let childWindow = window;
+    while (childWindow !== childWindow.top) {
+      const parentWindow = childWindow.parent;
+      if (parentWindow === childWindow) return null;
+      const parentUrl = parentWindow.location.href;
+      if (!/^about:(blank|srcdoc)(?:[?#]|$)/i.test(parentUrl)) {
+        return parentUrl || null;
+      }
+      childWindow = parentWindow;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 /**
  * Perform a fast, non-blocking check with the background script to see if the current page is excluded.
  * This is used for "Fast Fail" early in the content script lifecycle.
@@ -12,6 +38,9 @@
  */
 export async function checkUrlExclusionAsync(url) {
   try {
+    const pageUrl = getPageUrlForExclusion(url);
+    if (!pageUrl) return true;
+
     // Determine browser API (Chrome/Firefox compatible)
     const browserAPI = typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null);
     if (!browserAPI?.runtime?.sendMessage) return false;
@@ -19,7 +48,7 @@ export async function checkUrlExclusionAsync(url) {
     // Use raw sendMessage to avoid loading the entire messaging system early
     const response = await browserAPI.runtime.sendMessage({
       action: 'isCurrentPageExcluded',
-      data: { url: url || window.location.href }
+      data: { url: pageUrl }
     });
     
     return !!(response && response.success && response.excluded);
@@ -39,12 +68,15 @@ export async function checkUrlExclusionAsync(url) {
  */
 export async function isUrlAllowedAsync(url) {
   try {
+    const pageUrl = getPageUrlForExclusion(url);
+    if (!pageUrl) return false;
+
     const browserAPI = typeof browser !== "undefined" ? browser : (typeof chrome !== "undefined" ? chrome : null);
     if (!browserAPI?.runtime?.sendMessage) return false;
 
     const response = await browserAPI.runtime.sendMessage({
       action: 'isCurrentPageExcluded',
-      data: { url: url || window.location.href }
+      data: { url: pageUrl }
     });
 
     return response?.success === true && response.excluded === false;

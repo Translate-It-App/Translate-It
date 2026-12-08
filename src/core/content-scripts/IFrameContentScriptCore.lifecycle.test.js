@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { pageEventBus } from '@/core/PageEventBus.js';
 
 const mocks = vi.hoisted(() => {
   const m = {
@@ -9,6 +10,7 @@ const mocks = vi.hoisted(() => {
     requestedFeatures: new Set(),
     messageHandlers: new Map(),
     checkForUrlChange: vi.fn().mockResolvedValue(undefined),
+    reconcileInheritedUrlPolicy: vi.fn().mockResolvedValue(true),
     interactionInit: vi.fn().mockResolvedValue(undefined),
     getRelay: vi.fn(),
     loadFeature: vi.fn().mockResolvedValue({}),
@@ -69,6 +71,7 @@ vi.mock('@/shared/messaging/core/MessageActions.js', () => ({
     PAGE_TRANSLATE_FRAME_READY: 'page-translate-frame-ready',
     PAGE_TRANSLATE_FRAME_START: 'page-translate-frame-start',
     SPA_NAVIGATION: 'spaNavigation',
+    INHERITED_FRAME_POLICY_CHANGED: 'inheritedFramePolicyChanged',
   },
 }));
 vi.mock('./InteractionCoordinator.js', () => ({
@@ -84,6 +87,7 @@ vi.mock('@/core/managers/content/FeatureManager.js', () => ({
       set initialized(v) { mocks.fmInitialized = v; },
        initialize: mocks.fmInit,
        checkForUrlChange: mocks.checkForUrlChange,
+       reconcileInheritedUrlPolicy: mocks.reconcileInheritedUrlPolicy,
       onPolicyChanged: mocks.onPolicyChanged,
       requestedFeatures: mocks.requestedFeatures,
       getFeatureHandler: vi.fn(),
@@ -101,6 +105,21 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
+function setAboutFrameContext(url, parentUrl) {
+  const location = Object.getOwnPropertyDescriptor(window, 'location');
+  const top = Object.getOwnPropertyDescriptor(window, 'top');
+  const referrer = Object.getOwnPropertyDescriptor(document, 'referrer');
+  Object.defineProperty(window, 'location', { configurable: true, value: { href: url } });
+  Object.defineProperty(window, 'top', { configurable: true, value: {} });
+  Object.defineProperty(document, 'referrer', { configurable: true, value: parentUrl });
+  return () => {
+    Object.defineProperty(window, 'location', location);
+    Object.defineProperty(window, 'top', top);
+    if (referrer) Object.defineProperty(document, 'referrer', referrer);
+    else delete document.referrer;
+  };
+}
+
 describe('IFrameContentScriptCore lifecycle', () => {
   let addEventListenerSpy;
 
@@ -110,6 +129,7 @@ describe('IFrameContentScriptCore lifecycle', () => {
     mocks.requestedFeatures.clear();
     mocks.messageHandlers.clear();
     mocks.checkForUrlChange.mockReset().mockResolvedValue(undefined);
+    mocks.reconcileInheritedUrlPolicy.mockReset().mockResolvedValue(true);
     mocks.policyCbs.clear();
     mocks.fmInitialized = false;
     mocks.loadFeature.mockResolvedValue({});
@@ -208,6 +228,47 @@ describe('IFrameContentScriptCore lifecycle', () => {
     // message listener installed once
     const messageCalls = addEventListenerSpy.mock.calls.filter(([ev]) => ev === 'message');
     expect(messageCalls.length).toBe(1);
+  });
+
+  it.each(['about:blank', 'about:srcdoc'])(
+    'starts the allowed runtime for non-excluded %s subframes',
+    async (url) => {
+      const restore = setAboutFrameContext(url, 'https://example.com/page');
+      try {
+        mocks.check.mockResolvedValue(false);
+        const { IFrameContentScriptCore } = await import('./IFrameContentScriptCore.js');
+        const core = new IFrameContentScriptCore();
+        await core.initializeBase();
+
+        await expect(core.initializeCritical()).resolves.toBe(true);
+
+        expect(mocks.check.mock.calls).toEqual([[], []]);
+        expect(core._allowedRuntimeStarted).toBe(true);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it('keeps inherited-parent exclusions effective for about subframes', async () => {
+    const parentUrl = 'https://excluded.example/private';
+    const restore = setAboutFrameContext('about:blank', parentUrl);
+    try {
+      mocks.check.mockResolvedValue(true);
+      const { IFrameContentScriptCore } = await import('./IFrameContentScriptCore.js');
+      const core = new IFrameContentScriptCore();
+      await core.initializeBase();
+
+      await expect(core.initializeCritical()).resolves.toBe(true);
+
+      expect(mocks.check).toHaveBeenCalledTimes(1);
+      expect(mocks.check.mock.calls).toEqual([[]]);
+      expect(core.initialized).toBe(true);
+      expect(core._allowedRuntimeStarted).toBe(false);
+      expect(mocks.loadFeature).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
   });
 
   it('answers document probes with its own nonce and starts only the returned ticket once', async () => {
@@ -337,6 +398,56 @@ describe('IFrameContentScriptCore lifecycle', () => {
       navigationUnavailable,
       restartFence,
     });
+  });
+
+  it('uses policy-only reconciliation for inherited URL wakeups', async () => {
+    const restore = setAboutFrameContext('about:blank', 'https://example.test/');
+    try {
+      const core = new (await import('./IFrameContentScriptCore.js')).IFrameContentScriptCore();
+      await core.initializeBase();
+      await core.initializeCritical();
+      const handler = mocks.messageHandlers.get('inheritedFramePolicyChanged');
+
+      await expect(handler()).resolves.toEqual({ success: true });
+
+      expect(mocks.reconcileInheritedUrlPolicy).toHaveBeenCalledOnce();
+      expect(mocks.checkForUrlChange).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('gates inherited-frame translation synchronously until policy reconciliation succeeds', async () => {
+    const restore = setAboutFrameContext('about:blank', 'https://example.test/');
+    try {
+      const core = new (await import('./IFrameContentScriptCore.js')).IFrameContentScriptCore();
+      await core.initializeBase();
+      await core.initializeCritical();
+      const handler = mocks.messageHandlers.get('inheritedFramePolicyChanged');
+      const reconciliation = deferred();
+      mocks.reconcileInheritedUrlPolicy.mockReturnValueOnce(reconciliation.promise);
+      const emitSpy = vi.spyOn(pageEventBus, 'emit');
+
+      const result = handler();
+      expect(emitSpy).toHaveBeenCalledWith(
+        'INHERITED_FRAME_POLICY_RECONCILIATION_PENDING',
+        { revision: 1 },
+      );
+      await vi.waitFor(() => expect(mocks.reconcileInheritedUrlPolicy).toHaveBeenCalledOnce());
+      expect(emitSpy).not.toHaveBeenCalledWith(
+        'INHERITED_FRAME_POLICY_RECONCILIATION_COMPLETE',
+        expect.anything(),
+      );
+
+      reconciliation.resolve(true);
+      await expect(result).resolves.toEqual({ success: true });
+      expect(emitSpy).toHaveBeenCalledWith(
+        'INHERITED_FRAME_POLICY_RECONCILIATION_COMPLETE',
+        { revision: 1 },
+      );
+    } finally {
+      restore();
+    }
   });
 
   it('I3 concurrent ensureAllowedRuntime dedupes styles/listener/runtime', async () => {

@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
     state,
     settingsListeners,
     settingsManager,
+    getPageUrlForExclusion: vi.fn((url) => url),
     logger,
     pageEventBus: { emit: vi.fn() },
     utilsFactory: {
@@ -83,7 +84,8 @@ vi.mock('@/core/managers/content/FeatureConfig.js', () => ({
 }));
 
 vi.mock('../utils/exclusion-utils.js', () => ({
-  checkUrlExclusionAsync: vi.fn().mockResolvedValue(false)
+  checkUrlExclusionAsync: vi.fn().mockResolvedValue(false),
+  getPageUrlForExclusion: mocks.getPageUrlForExclusion,
 }));
 
 import { ExclusionChecker } from './ExclusionChecker.js';
@@ -96,6 +98,7 @@ describe('ExclusionChecker.refreshSettings', () => {
     vi.clearAllMocks();
     mocks.state.EXCLUDED_SITES = ['old.example'];
     mocks.settingsListeners.length = 0;
+    mocks.getPageUrlForExclusion.mockReset().mockImplementation((url) => url);
     mocks.settingsManager.initialize.mockResolvedValue(mocks.settingsManager);
     mocks.settingsManager.refreshSettings.mockResolvedValue(undefined);
     checker = ExclusionChecker.getInstance();
@@ -121,6 +124,83 @@ describe('ExclusionChecker.refreshSettings', () => {
     expect(checker.currentUrl).toBe(newUrl);
     expect(mocks.pageEventBus.emit).toHaveBeenCalledTimes(1);
     expect(mocks.pageEventBus.emit).toHaveBeenCalledWith('FEATURE_STATUS_CHANGED');
+  });
+
+  it('preserves an explicitly updated ordinary URL during feature checks', async () => {
+    mocks.state.EXCLUDED_SITES = ['new.example'];
+    checker.updateUrl('https://new.example/path');
+
+    await expect(checker.isUrlExcludedForFeature('shortcut')).resolves.toBe(true);
+    expect(checker.currentUrl).toBe('https://new.example/path');
+  });
+
+  it('uses the resolved parent URL for feature-specific exclusions', async () => {
+    const location = Object.getOwnPropertyDescriptor(window, 'location');
+    const parentUrl = 'https://old.example/private';
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { href: 'about:blank' },
+    });
+    mocks.getPageUrlForExclusion.mockReturnValue(parentUrl);
+    ExclusionChecker.resetInstance();
+
+    try {
+      checker = ExclusionChecker.getInstance();
+      await checker.initialize();
+
+      expect(checker.currentUrl).toBe(parentUrl);
+      await expect(checker.isUrlExcludedForFeature('testFeature')).resolves.toBe(true);
+    } finally {
+      Object.defineProperty(window, 'location', location);
+    }
+  });
+
+  it('refreshes feature-specific exclusions after the effective parent URL changes', async () => {
+    const location = Object.getOwnPropertyDescriptor(window, 'location');
+    const top = Object.getOwnPropertyDescriptor(window, 'top');
+    let effectiveUrl = 'https://allowed.example/page';
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { href: 'about:srcdoc' },
+    });
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    mocks.state.EXCLUDED_SITES = ['blocked.example'];
+    mocks.getPageUrlForExclusion.mockImplementation(() => effectiveUrl);
+    ExclusionChecker.resetInstance();
+    mocks.getPageUrlForExclusion.mockClear();
+    checker = ExclusionChecker.getInstance();
+    await checker.initialize();
+
+    try {
+      await expect(checker.isUrlExcludedForFeature('shortcut')).resolves.toBe(false);
+      expect(checker.currentUrl).toBe(effectiveUrl);
+
+      effectiveUrl = 'https://blocked.example/page';
+      await expect(checker.isUrlExcludedForFeature('shortcut')).resolves.toBe(true);
+      expect(checker.currentUrl).toBe(effectiveUrl);
+      expect(mocks.getPageUrlForExclusion).toHaveBeenCalledTimes(3);
+    } finally {
+      Object.defineProperty(window, 'location', location);
+      Object.defineProperty(window, 'top', top);
+    }
+  });
+
+  it('fails closed for feature-specific exclusions when the parent URL is unresolved', async () => {
+    const location = Object.getOwnPropertyDescriptor(window, 'location');
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { href: 'about:blank' },
+    });
+    mocks.getPageUrlForExclusion.mockReturnValue(null);
+    ExclusionChecker.resetInstance();
+
+    try {
+      checker = ExclusionChecker.getInstance();
+      await expect(checker.isUrlExcludedForFeature('testFeature')).resolves.toBe(true);
+      expect(mocks.utilsFactory.getUIUtils).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, 'location', location);
+    }
   });
 
   it('does not emit a feature status event when URL is unchanged', () => {

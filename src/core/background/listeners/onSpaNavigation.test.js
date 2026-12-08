@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   historyStateAddListener: vi.fn(),
   referenceFragmentAddListener: vi.fn(),
+  getAllFrames: vi.fn(async () => []),
   debug: vi.fn(),
   saved: {},
   set: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('webextension-polyfill', () => ({
       onCommitted: { addListener: mocks.committedAddListener },
       onHistoryStateUpdated: { addListener: mocks.historyStateAddListener },
       onReferenceFragmentUpdated: { addListener: mocks.referenceFragmentAddListener },
+      getAllFrames: mocks.getAllFrames,
     },
   },
 }));
@@ -56,6 +58,7 @@ describe('SPA navigation listener', () => {
     pageNavigationTracker.pending = Promise.resolve();
     await pageNavigationTracker.seed(42, [0, 3, 27].map(frameId => ({ frameId, url: 'https://example.com/route-a' })));
     mocks.sendMessage.mockClear();
+    mocks.getAllFrames.mockReset().mockResolvedValue([]);
     mocks.debug.mockClear();
     mocks.sendMessage.mockResolvedValue(undefined);
   });
@@ -137,6 +140,76 @@ describe('SPA navigation listener', () => {
     }, {
       frameId: 27,
     });
+  });
+
+  it('wakes supported inherited about descendants without forwarding navigation evidence', async () => {
+    mocks.getAllFrames.mockResolvedValue([
+      { frameId: 0, parentFrameId: -1, url: 'https://example.com/excluded' },
+      { frameId: 3, parentFrameId: 0, url: 'about:blank' },
+      { frameId: 4, parentFrameId: 3, url: 'about:srcdoc' },
+      { frameId: 5, parentFrameId: 3, url: 'https://other.example/' },
+    ]);
+
+    await handleSpaNavigation({ tabId: 42, frameId: 0, url: 'https://example.com/excluded' });
+
+    const sent = mocks.sendMessage.mock.calls.map(([, message, options]) => [message, options.frameId]);
+    expect(sent).toHaveLength(3);
+    expect(sent).toEqual(expect.arrayContaining([
+      [{ action: MessageActions.SPA_NAVIGATION, data: expect.any(Object) }, 0],
+      [{ action: MessageActions.INHERITED_FRAME_POLICY_CHANGED }, 3],
+      [{ action: MessageActions.INHERITED_FRAME_POLICY_CHANGED }, 4],
+    ]));
+    expect(sent.filter(([message]) => message.action === MessageActions.INHERITED_FRAME_POLICY_CHANGED)
+      .every(([message]) => !Object.hasOwn(message, 'data'))).toBe(true);
+  });
+
+  it('delivers inherited policy wakeups before a slow primary frame receiver settles', async () => {
+    mocks.getAllFrames.mockResolvedValue([
+      { frameId: 0, parentFrameId: -1, url: 'https://example.com/excluded' },
+      { frameId: 3, parentFrameId: 0, url: 'about:blank' },
+    ]);
+    let releasePrimary;
+    mocks.sendMessage.mockImplementation((tabId, message) => {
+      if (message.action === MessageActions.SPA_NAVIGATION) {
+        return new Promise(resolve => { releasePrimary = resolve; });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    const navigation = handleSpaNavigation({ tabId: 42, frameId: 0, url: 'https://example.com/excluded' });
+    await vi.waitFor(() => expect(mocks.sendMessage.mock.calls.some(
+      ([, message]) => message.action === MessageActions.INHERITED_FRAME_POLICY_CHANGED
+    )).toBe(true));
+
+    expect(mocks.sendMessage.mock.calls.some(
+      ([, message, options]) => message.action === MessageActions.INHERITED_FRAME_POLICY_CHANGED && options.frameId === 3
+    )).toBe(true);
+    expect(releasePrimary).toBeTypeOf('function');
+    releasePrimary();
+    await navigation;
+  });
+
+  it('continues waking inherited descendants after one frame receiver rejects', async () => {
+    mocks.getAllFrames.mockResolvedValue([
+      { frameId: 0, parentFrameId: -1, url: 'https://example.com/excluded' },
+      { frameId: 3, parentFrameId: 0, url: 'about:blank' },
+      { frameId: 4, parentFrameId: 3, url: 'about:srcdoc' },
+    ]);
+    mocks.sendMessage.mockImplementation((tabId, message, options) => {
+      if (message.action === MessageActions.INHERITED_FRAME_POLICY_CHANGED && options.frameId === 3) {
+        return Promise.reject(new Error('frame receiver unavailable'));
+      }
+      return Promise.resolve(undefined);
+    });
+
+    await handleSpaNavigation({ tabId: 42, frameId: 0, url: 'https://example.com/excluded' });
+
+    expect(mocks.sendMessage).toHaveBeenCalledWith(42, {
+      action: MessageActions.INHERITED_FRAME_POLICY_CHANGED,
+    }, { frameId: 3 });
+    expect(mocks.sendMessage).toHaveBeenCalledWith(42, {
+      action: MessageActions.INHERITED_FRAME_POLICY_CHANGED,
+    }, { frameId: 4 });
   });
 
   it.each([

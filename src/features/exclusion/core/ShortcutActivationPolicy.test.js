@@ -27,6 +27,7 @@ vi.mock('@/utils/UtilsFactory.js', () => ({
 
 vi.mock('../utils/exclusion-utils.js', () => ({
   checkUrlExclusionAsync: vi.fn().mockResolvedValue(false),
+  getPageUrlForExclusion: (url) => url,
 }));
 
 vi.mock('@/shared/logging/logger.js', () => ({

@@ -61,6 +61,7 @@ vi.mock('@/shared/managers/SettingsManager.js', () => ({
 
 vi.mock('@/features/exclusion/utils/exclusion-utils.js', () => ({
   checkUrlExclusionAsync: vi.fn(() => Promise.resolve(false)),
+  getPageUrlForExclusion: (url) => url,
 }));
 
 vi.mock('@/shared/storage/core/StorageCore.js', () => ({

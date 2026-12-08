@@ -246,11 +246,8 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       const frameDetails = new Map();
       for (const f of Array.isArray(rawFrames) ? rawFrames : []) {
         if (!Number.isInteger(f?.frameId) || f.frameId < 0) continue;
-        // A structurally non-injectable frame (for example about:blank) can
-        // never host the Select Element content script, so it can never hold
-        // Select Element state and can never acknowledge cleanup. Dispatching
-        // to it would create permanent provisional cleanup debt and block the
-        // next activation. Filter before dispatch and ownership registration.
+        // Filter browser/internal documents before dispatch and ownership
+        // registration; inherited about:blank/srcdoc subframes are injectable.
         if (isStructurallyNonInjectableFrame(f)) continue;
         frameDetails.set(f.frameId, f.documentId && typeof f.documentId === 'string' && f.documentId.trim() ? f.documentId : null);
       }

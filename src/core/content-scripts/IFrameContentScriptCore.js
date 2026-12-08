@@ -4,6 +4,7 @@
 import { BaseContentScriptCore } from './BaseContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { installPageTranslationDocumentProbe } from './PageTranslationDocumentIdentity.js';
+import { pageEventBus } from '@/core/PageEventBus.js';
 
 /**
  * State source for Select Element in a frame that cannot load the full
@@ -114,6 +115,7 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
     // Tiny frames stay feature-free: no SPA navigation feature bootstrap.
     if (this.tinyFrame) return;
 
+    let inheritedPolicyRevision = 0;
     this.messageHandler.registerHandler(MessageActions.SPA_NAVIGATION, async (message) => {
       const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
       const featureManager = FeatureManager.getInstance();
@@ -125,6 +127,17 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
       });
       return { success: true };
     });
+    this.messageHandler.registerHandler(MessageActions.INHERITED_FRAME_POLICY_CHANGED, async () => {
+      if (!/^about:(blank|srcdoc)(?:[?#]|$)/i.test(window.location.href)) return { success: true };
+      const revision = ++inheritedPolicyRevision;
+      pageEventBus.emit('INHERITED_FRAME_POLICY_RECONCILIATION_PENDING', { revision });
+      const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
+      const featureManager = FeatureManager.getInstance();
+      await featureManager.initialize();
+      await featureManager.reconcileInheritedUrlPolicy();
+      pageEventBus.emit('INHERITED_FRAME_POLICY_RECONCILIATION_COMPLETE', { revision });
+      return { success: true };
+    });
   };
 
   core._allowedRuntimeStarted = false;
@@ -132,7 +145,7 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
 
   core.reconcileAllowedRuntime = async function() {
     const { checkUrlExclusionAsync } = await import('@/features/exclusion/utils/exclusion-utils.js');
-    const isExcluded = await checkUrlExclusionAsync(window.location.href);
+    const isExcluded = await checkUrlExclusionAsync();
     if (isExcluded) return false;
     return await this.ensureAllowedRuntime();
   };
@@ -143,7 +156,7 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
 
     const bootstrap = (async () => {
       const { checkUrlExclusionAsync } = await import('@/features/exclusion/utils/exclusion-utils.js');
-      if (await checkUrlExclusionAsync(window.location.href)) {
+      if (await checkUrlExclusionAsync()) {
         return false;
       }
 

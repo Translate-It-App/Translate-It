@@ -16,6 +16,8 @@ import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { mapCanonicalTranslationError } from '@/shared/error-management/PublicTranslationErrorPolicy.js';
 import { createLegacyDisplayError } from '@/shared/error-management/PublicTranslationErrorAdapter.js';
 import { ModifierTriggerController } from './ModifierTriggerController.js';
+import { getPageUrlForExclusion } from '@/features/exclusion/utils/exclusion-utils.js';
+import { isUrlExcluded } from '@/utils/ui/exclusion.js';
 
 // Import CSS as inline string
 import hoverStyles from './HoverHighlight.scss?inline';
@@ -64,6 +66,7 @@ export class HoverTranslationManager extends ResourceTracker {
     this.sourceLeaveElement = null;
     this.sourceLeaveTarget = null;
     this.sourceLeaveHandler = null;
+    this.inheritedPolicyRevision = null;
     this.modifierTriggerController = new ModifierTriggerController();
 
     // Bind handlers
@@ -113,6 +116,12 @@ export class HoverTranslationManager extends ResourceTracker {
       this.addEventListener(pageEventBus, 'MOUSE_HOVER_TOOLTIP_POINTER_ENTER', this.handleTooltipPointerEnter);
       this.addEventListener(pageEventBus, 'MOUSE_HOVER_TOOLTIP_POINTER_LEAVE', this.handleTooltipPointerLeave);
       this.addEventListener(pageEventBus, 'hide-translation', this.handleTranslationHide);
+      this.addEventListener(pageEventBus, 'INHERITED_FRAME_POLICY_RECONCILIATION_PENDING', ({ revision } = {}) => {
+        this.inheritedPolicyRevision = revision;
+      });
+      this.addEventListener(pageEventBus, 'INHERITED_FRAME_POLICY_RECONCILIATION_COMPLETE', ({ revision } = {}) => {
+        if (this.inheritedPolicyRevision === revision) this.inheritedPolicyRevision = null;
+      });
 
       return true;
     } catch (error) {
@@ -611,6 +620,11 @@ export class HoverTranslationManager extends ResourceTracker {
    * @private
    */
   async _processHover(event) {
+    if (this.inheritedPolicyRevision !== null) return;
+    if (window !== window.top && /^about:(blank|srcdoc)(?:[?#]|$)/i.test(window.location.href)) {
+      const pageUrl = getPageUrlForExclusion();
+      if (!pageUrl || isUrlExcluded(pageUrl, settingsManager.get('EXCLUDED_SITES', []))) return;
+    }
     const trigger = settingsManager.get('MOUSE_HOVER_TRIGGER', CONFIG.MOUSE_HOVER_TRIGGER);
     const hit = HoverTextDetector.getHitTestInfo(event.clientX, event.clientY);
     if (this._isBlockedTargets(hit?.elements || []) || (trigger !== 'hover' && this._isEditableFocus())) {
@@ -926,6 +940,7 @@ export class HoverTranslationManager extends ResourceTracker {
   cleanup() {
     this._cancelExitGrace();
     this._resetHoverState();
+    this.inheritedPolicyRevision = null;
     this.modifierTriggerController.reset();
     this.lastPosition = { x: 0, y: 0 };
     this.lastMouseEvent = null;

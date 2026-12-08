@@ -23,6 +23,7 @@ export async function handleSpaNavigation(details) {
   // Mint before storage/settings awaits so a subsequently delivered explicit
   // Stop/Restore can revoke this exact queued navigation.
   const restartFence = pageNavigationTracker.getOrMintRestartFence(tabId);
+  const inheritedPolicyPromise = notifyInheritedAboutFrames(tabId, frameId);
   try {
     let data;
     try {
@@ -53,6 +54,38 @@ export async function handleSpaNavigation(details) {
       frameId,
       error: error?.message || String(error),
     });
+  }
+  await inheritedPolicyPromise;
+}
+
+async function notifyInheritedAboutFrames(tabId, ancestorFrameId) {
+  try {
+    const frames = await browser.webNavigation?.getAllFrames?.({ tabId });
+    if (!Array.isArray(frames)) return;
+    const byId = new Map(frames.filter(frame => Number.isInteger(frame?.frameId))
+      .map(frame => [frame.frameId, frame]));
+    for (const frame of frames) {
+      if (!Number.isInteger(frame?.frameId) || frame.frameId === ancestorFrameId
+          || !/^about:(blank|srcdoc)(?:[?#]|$)/i.test(frame.url || '')) continue;
+      let current = frame;
+      let inherited = false;
+      while (current && current.frameId !== ancestorFrameId) {
+        if (!/^about:(blank|srcdoc)(?:[?#]|$)/i.test(current.url || '')) break;
+        current = byId.get(current.parentFrameId);
+        if (current?.frameId === ancestorFrameId) inherited = true;
+      }
+      if (inherited) {
+        try {
+          await browser.tabs.sendMessage(tabId, {
+            action: MessageActions.INHERITED_FRAME_POLICY_CHANGED,
+          }, { frameId: frame.frameId });
+        } catch {
+          // A missing receiver in one frame must not suppress sibling wakeups.
+        }
+      }
+    }
+  } catch {
+    // Policy wakeups are best-effort; native navigation delivery remains independent.
   }
 }
 

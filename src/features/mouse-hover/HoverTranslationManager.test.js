@@ -117,6 +117,69 @@ describe('HoverTranslationManager', () => {
     expect(addEventListenerSpy).toHaveBeenCalledWith('keydown', expect.any(Function), expect.any(Object));
   });
 
+  it('gates hover during pending policy reconciliation and recovers after policy-driven reactivation', async () => {
+    await manager.activate();
+    settingsManager.get.mockImplementation((key, def) => key === 'MOUSE_HOVER_TRIGGER' ? 'hover' : def);
+    const element = document.createElement('p');
+    HoverTextDetector.detect.mockReturnValue({
+      text: 'hover text',
+      element,
+      rect: { top: 0, left: 0, bottom: 20, right: 100 },
+    });
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValue({ translatedText: 'translated' });
+
+    pageEventBus.emit('INHERITED_FRAME_POLICY_RECONCILIATION_PENDING', { revision: 1 });
+    await manager._processHover({ clientX: 10, clientY: 10, target: element });
+    expect(contentScriptIntegration.sendTranslationRequest).not.toHaveBeenCalled();
+
+    await manager.deactivate();
+    expect(manager.isActive).toBe(false);
+    expect(manager.inheritedPolicyRevision).toBeNull();
+
+    // The completion event can be missed after teardown; policy reconciliation
+    // controls whether activate() is called again.
+    await manager.activate();
+    expect(manager.isActive).toBe(true);
+    await manager._processHover({ clientX: 10, clientY: 10, target: element });
+    expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['excluded parent route', ['example.com'], false],
+    ['allowed parent route', [], true]
+  ])('checks the live inherited policy before dispatch in about:srcdoc (%s)', async (_label, excludedSites, allowed) => {
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location');
+    const originalParent = Object.getOwnPropertyDescriptor(window, 'parent');
+    const originalTop = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'location', { configurable: true, value: { href: 'about:srcdoc' } });
+    Object.defineProperty(window, 'parent', {
+      configurable: true,
+      value: { location: { href: 'https://example.com/page' } }
+    });
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    settingsManager.get.mockImplementation((key, def) => {
+      if (key === 'MOUSE_HOVER_TRIGGER') return 'hover';
+      if (key === 'EXCLUDED_SITES') return excludedSites;
+      return def;
+    });
+    HoverTextDetector.detect.mockReturnValue({
+      text: 'eligible hover text',
+      element: document.createElement('p'),
+      rect: { top: 0, left: 0, bottom: 20, right: 100 }
+    });
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValue({});
+
+    try {
+      expect(manager.inheritedPolicyRevision).toBeNull();
+      await manager._processHover({ clientX: 10, clientY: 10 });
+      expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    } finally {
+      if (originalLocation) Object.defineProperty(window, 'location', originalLocation);
+      if (originalParent) Object.defineProperty(window, 'parent', originalParent);
+      if (originalTop) Object.defineProperty(window, 'top', originalTop);
+    }
+  });
+
   it('should deactivate and cleanup', async () => {
     await manager.activate();
     manager.displayedHoverId = 'displayed-id';
