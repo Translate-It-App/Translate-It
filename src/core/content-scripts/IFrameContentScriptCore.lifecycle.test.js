@@ -101,6 +101,21 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
+function setAboutFrameContext(url, parentUrl) {
+  const location = Object.getOwnPropertyDescriptor(window, 'location');
+  const top = Object.getOwnPropertyDescriptor(window, 'top');
+  const referrer = Object.getOwnPropertyDescriptor(document, 'referrer');
+  Object.defineProperty(window, 'location', { configurable: true, value: { href: url } });
+  Object.defineProperty(window, 'top', { configurable: true, value: {} });
+  Object.defineProperty(document, 'referrer', { configurable: true, value: parentUrl });
+  return () => {
+    Object.defineProperty(window, 'location', location);
+    Object.defineProperty(window, 'top', top);
+    if (referrer) Object.defineProperty(document, 'referrer', referrer);
+    else delete document.referrer;
+  };
+}
+
 describe('IFrameContentScriptCore lifecycle', () => {
   let addEventListenerSpy;
 
@@ -208,6 +223,47 @@ describe('IFrameContentScriptCore lifecycle', () => {
     // message listener installed once
     const messageCalls = addEventListenerSpy.mock.calls.filter(([ev]) => ev === 'message');
     expect(messageCalls.length).toBe(1);
+  });
+
+  it.each(['about:blank', 'about:srcdoc'])(
+    'starts the allowed runtime for non-excluded %s subframes',
+    async (url) => {
+      const restore = setAboutFrameContext(url, 'https://example.com/page');
+      try {
+        mocks.check.mockResolvedValue(false);
+        const { IFrameContentScriptCore } = await import('./IFrameContentScriptCore.js');
+        const core = new IFrameContentScriptCore();
+        await core.initializeBase();
+
+        await expect(core.initializeCritical()).resolves.toBe(true);
+
+        expect(mocks.check.mock.calls).toEqual([[], []]);
+        expect(core._allowedRuntimeStarted).toBe(true);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it('keeps inherited-parent exclusions effective for about subframes', async () => {
+    const parentUrl = 'https://excluded.example/private';
+    const restore = setAboutFrameContext('about:blank', parentUrl);
+    try {
+      mocks.check.mockResolvedValue(true);
+      const { IFrameContentScriptCore } = await import('./IFrameContentScriptCore.js');
+      const core = new IFrameContentScriptCore();
+      await core.initializeBase();
+
+      await expect(core.initializeCritical()).resolves.toBe(true);
+
+      expect(mocks.check).toHaveBeenCalledTimes(1);
+      expect(mocks.check.mock.calls).toEqual([[]]);
+      expect(core.initialized).toBe(true);
+      expect(core._allowedRuntimeStarted).toBe(false);
+      expect(mocks.loadFeature).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
   });
 
   it('answers document probes with its own nonce and starts only the returned ticket once', async () => {

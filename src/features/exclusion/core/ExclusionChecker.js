@@ -1,6 +1,6 @@
 import { settingsManager } from '@/shared/managers/SettingsManager.js';
 import { utilsFactory } from '@/utils/UtilsFactory.js';
-import { checkUrlExclusionAsync } from '../utils/exclusion-utils.js';
+import { checkUrlExclusionAsync, getPageUrlForExclusion } from '../utils/exclusion-utils.js';
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
@@ -20,7 +20,7 @@ export class ExclusionChecker {
       return exclusionCheckerInstance;
     }
 
-    this.currentUrl = window.location.href;
+    this.currentUrl = getPageUrlForExclusion(window.location.href);
     this.settings = null;
     this.initialized = false;
     this.settingsListeners = [];
@@ -81,6 +81,7 @@ export class ExclusionChecker {
   }
 
   updateUrl(newUrl) {
+    newUrl = getPageUrlForExclusion(newUrl);
     if (this.currentUrl !== newUrl) {
       this.currentUrl = newUrl;
       pageEventBus.emit('FEATURE_STATUS_CHANGED');
@@ -178,16 +179,27 @@ export class ExclusionChecker {
     return false;
   }
 
+  refreshInheritedParentUrl() {
+    const pageUrl = window.location.href;
+    if (window !== window.top && /^about:(blank|srcdoc)(?:[?#]|$)/i.test(pageUrl)) {
+      this.currentUrl = getPageUrlForExclusion(pageUrl);
+    }
+    return this.currentUrl;
+  }
+
   async isUrlExcludedForFeature(featureName) {
     try {
+      const pageUrl = this.refreshInheritedParentUrl();
+      if (!pageUrl) return true;
+
       const { isUrlExcluded, isUrlExcluded_TEXT_FIELDS_ICON } = await utilsFactory.getUIUtils();
       const excludedSites = settingsManager.get('EXCLUDED_SITES', []);
 
       if (featureName === 'textFieldIcon') {
-        return isUrlExcluded_TEXT_FIELDS_ICON(this.currentUrl, excludedSites);
+        return isUrlExcluded_TEXT_FIELDS_ICON(pageUrl, excludedSites);
       }
 
-      return isUrlExcluded(this.currentUrl, excludedSites);
+      return isUrlExcluded(pageUrl, excludedSites);
     } catch (error) {
       logger.error('Error checking URL exclusion:', error);
       return true;
@@ -199,6 +211,7 @@ export class ExclusionChecker {
       await this.initialize();
     }
 
+    this.refreshInheritedParentUrl();
     const isExtensionEnabled = settingsManager.get('EXTENSION_ENABLED', true);
     const status = {
       initialized: true,
@@ -233,13 +246,16 @@ export class ExclusionChecker {
 
   // Static method to check if feature should be considered for a URL
   static async shouldConsiderFeature(featureName, url) {
-    const isExcluded = await checkUrlExclusionAsync(url);
+    const effectiveUrl = getPageUrlForExclusion(url);
+    if (!effectiveUrl) return false;
+
+    const isExcluded = await checkUrlExclusionAsync(effectiveUrl);
     if (isExcluded) return false;
 
     try {
       const { isUrlExcluded_TEXT_FIELDS_ICON } = await utilsFactory.getUIUtils();
       if (featureName === 'textFieldIcon') {
-        return !isUrlExcluded_TEXT_FIELDS_ICON(url);
+        return !isUrlExcluded_TEXT_FIELDS_ICON(effectiveUrl);
       }
     } catch (error) {
       logger.error('Error in shouldConsiderFeature:', error);

@@ -134,7 +134,9 @@ export function getRestrictedUrlMessage(url) {
 export function checkContentScriptAccess() {
   try {
     const url = window.location.href;
-    let isRestricted = isRestrictedUrl(url);
+    const isInheritedOriginSubframe = window !== window.top &&
+      /^about:(blank|srcdoc)(?:[?#]|$)/i.test(url);
+    let isRestricted = isRestrictedUrl(url) && !isInheritedOriginSubframe;
     let errorMessage = null;
 
     // Special handling for local files

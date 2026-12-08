@@ -168,6 +168,11 @@ export class FieldShortcutManager {
       return false;
     }
 
+    if (this.featureManager?.shouldActivateFeature
+        && !(await this.featureManager.shouldActivateFeature('shortcut'))) {
+      return false;
+    }
+
     this.pendingRequests.set(event, {
       target,
       snapshot,

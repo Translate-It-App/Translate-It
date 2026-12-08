@@ -244,6 +244,25 @@ describe('FieldShortcutManager', () => {
       document.body.removeChild(el);
     });
 
+    it('rechecks shortcut policy after the parent SPA URL changes', async () => {
+      let effectiveParentUrl = 'https://allowed.example/page';
+      const shouldActivateFeature = vi.fn(async () => !effectiveParentUrl.includes('/blocked'));
+      manager.initialize({ featureManager: { shouldActivateFeature } });
+
+      const field = document.createElement('textarea');
+      field.value = 'test content';
+      document.body.appendChild(field);
+      field.focus();
+
+      expect(await manager.shouldExecute(createShortcutEvent(field))).toBe(true);
+      effectiveParentUrl = 'https://allowed.example/blocked';
+      expect(await manager.shouldExecute(createShortcutEvent(field))).toBe(false);
+      expect(shouldActivateFeature).toHaveBeenNthCalledWith(1, 'shortcut');
+      expect(shouldActivateFeature).toHaveBeenNthCalledWith(2, 'shortcut');
+
+      field.remove();
+    });
+
     it('blocks a field shortcut after autocomplete changes to a sensitive token', async () => {
       const field = document.createElement('textarea');
       field.value = 'private text';
@@ -391,6 +410,41 @@ describe('FieldShortcutManager', () => {
       }));
       first.remove();
       second.remove();
+    });
+
+    it('captures the source snapshot before awaiting policy when the selection changes', async () => {
+      const field = document.createElement('textarea');
+      field.value = 'original source';
+      document.body.append(field);
+      field.focus();
+      field.setSelectionRange(0, 8);
+
+      let resolvePolicy;
+      const policyResult = new Promise((resolve) => {
+        resolvePolicy = resolve;
+      });
+      const shouldActivateFeature = vi.fn(() => policyResult);
+      manager.featureManager = { shouldActivateFeature };
+      const event = createShortcutEvent(field);
+      const request = manager.shouldExecute(event);
+
+      expect(shouldActivateFeature).toHaveBeenCalledWith('shortcut');
+      field.setSelectionRange(8, 14);
+      resolvePolicy(true);
+
+      await expect(request).resolves.toBe(true);
+      await manager.execute(event);
+      expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledWith(expect.objectContaining({
+        text: 'original',
+        target: field,
+        selectionRange: { start: 0, end: 8 },
+        sourceSnapshot: {
+          scope: 'selection',
+          targetKind: 'native',
+          expectedSourceText: 'original',
+        },
+      }));
+      field.remove();
     });
 
     it('uses only the coordinator snapshot for cold activation', async () => {

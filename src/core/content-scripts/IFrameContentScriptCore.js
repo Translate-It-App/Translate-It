@@ -132,7 +132,7 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
 
   core.reconcileAllowedRuntime = async function() {
     const { checkUrlExclusionAsync } = await import('@/features/exclusion/utils/exclusion-utils.js');
-    const isExcluded = await checkUrlExclusionAsync(window.location.href);
+    const isExcluded = await checkUrlExclusionAsync();
     if (isExcluded) return false;
     return await this.ensureAllowedRuntime();
   };
@@ -143,7 +143,7 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
 
     const bootstrap = (async () => {
       const { checkUrlExclusionAsync } = await import('@/features/exclusion/utils/exclusion-utils.js');
-      if (await checkUrlExclusionAsync(window.location.href)) {
+      if (await checkUrlExclusionAsync()) {
         return false;
       }
 

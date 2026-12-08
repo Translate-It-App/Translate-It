@@ -14,12 +14,14 @@ const MEDIA_OBSERVER_CONTENT_SCRIPT_FILE = 'src/features/live-dubbing/content/in
  * @param {string} url - Frame URL reported by the browser.
  * @returns {boolean} True when the frame is a valid subframe injection target.
  */
-function isInjectableSubframeUrl(url) {
+function isInjectableSubframeUrl(url, frameId) {
   if (!url || typeof url !== 'string') {
     return false;
   }
 
-  if (isRestrictedUrl(url)) {
+  const isInheritedOriginSubframe = frameId > 0 &&
+    /^about:(blank|srcdoc)(?:[?#]|$)/i.test(url);
+  if (isRestrictedUrl(url) && !isInheritedOriginSubframe) {
     return false;
   }
 
@@ -100,8 +102,8 @@ export async function injectIframeContentScriptsForTab(tabId) {
   }
 
   const frames = await browser.webNavigation.getAllFrames({ tabId }).catch(() => []);
-  const injectableFrames = frames.filter((frame) =>
-    frame.frameId > 0 && isInjectableSubframeUrl(frame.url)
+  const injectableFrames = frames.filter(({ frameId, url }) =>
+    frameId > 0 && isInjectableSubframeUrl(url, frameId)
   );
 
   if (injectableFrames.length === 0) {
@@ -169,5 +171,5 @@ export function shouldInjectIframeScript(details) {
     return false;
   }
 
-  return isInjectableSubframeUrl(details.url);
+  return isInjectableSubframeUrl(details.url, details.frameId);
 }
