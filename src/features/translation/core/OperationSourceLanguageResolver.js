@@ -154,13 +154,20 @@ export const resolveOperationSourceLanguage = async ({
   }
 
   const sample = buildOperationDetectionSample(operationInput);
-  if (sample.length < 2) {
+  const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
+  const eligibleSingleCharacterPreference = sample.length === 1
+    && mode === TranslationMode.Select_Element
+    && originalMode !== TranslationMode.Page
+    && selectionPreferenceEligible === true
+    && supportsBilingual
+    && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
+  if (sample.length < 2 && !eligibleSingleCharacterPreference) {
     return {
       requestedSourceLanguage,
       detectedSourceLanguage: null,
       effectiveSourceLanguage: AUTO_DETECT_VALUE,
       effectiveTargetLanguage: targetLanguage,
-      detection: await LanguageDetectionService.detectDetailed(sample, { url, tabId }),
+      detection,
       swapApplied: false,
       canBypassSequentialGate: false,
       bypassReason: SOURCE_RESOLUTION_BYPASS_REASONS.INSUFFICIENT_SAMPLE,
@@ -171,7 +178,6 @@ export const resolveOperationSourceLanguage = async ({
     };
   }
 
-  const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
   const trusted = isTrustedSourceDetection(detection);
   const mixedLanguageRisk = detection.mixedLanguage === true
     || getRepresentativeScriptFamilies(

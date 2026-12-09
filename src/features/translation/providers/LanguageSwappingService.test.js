@@ -132,6 +132,34 @@ describe('LanguageSwappingService', () => {
     )).resolves.toEqual(['auto', 'fa']);
   });
 
+  it('allows the compatible one-character Select Element preference only when Bilingual is enabled', async () => {
+    nativeDetect.mockResolvedValue(native(false));
+    getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'chinese-script': 'zh' });
+    const detection = await LanguageDetectionService.detectDetailed('好');
+    expect(detection).toMatchObject({
+      language: 'zh-cn',
+      provenance: 'user-language',
+      confidence: 'low',
+      reliable: false,
+    });
+    const options = {
+      mode: Select_Element,
+      allowStructuredPreference: true,
+      detection,
+    };
+
+    await expect(LanguageSwappingService.applyLanguageSwapping('好', 'auto', 'zh', 'auto', options))
+      .resolves.toEqual(['zh', 'en']);
+    getBilingualTranslationEnabledAsync.mockResolvedValue(false);
+    await expect(LanguageSwappingService.applyLanguageSwapping('好', 'auto', 'zh', 'auto', options))
+      .resolves.toEqual(['auto', 'zh']);
+    getBilingualTranslationEnabledAsync.mockResolvedValue(true);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [Select_Element]: false });
+    await expect(LanguageSwappingService.applyLanguageSwapping('好', 'auto', 'zh', 'auto', options))
+      .resolves.toEqual(['auto', 'zh']);
+    expect(nativeDetect).toHaveBeenCalledTimes(1);
+  });
+
   it('never reverses Page translation even with trusted AUTO detection', async () => {
     nativeDetect.mockResolvedValue(native(true, ['fa', 99]));
     getBilingualTranslationEnabledAsync.mockResolvedValue(true);
