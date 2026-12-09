@@ -234,6 +234,26 @@ describe('DomTranslatorAdapter', () => {
     host.remove();
   });
 
+  it('uses the effective target for Select Element DOM direction', async () => {
+    const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+      success: true,
+      streaming: false,
+      targetLanguage: 'en',
+      translatedText: JSON.stringify([{ t: 'Great, keep this.', i: 'n1' }]),
+    });
+
+    await adapter.translateElement(testElement);
+
+    expect(contentScriptIntegration.sendTranslationRequest.mock.calls[0][0].data.selectionPreferenceEligible).toBe(true);
+    expect(applyNodeDirection).toHaveBeenCalledWith(
+      expect.any(Node),
+      'en',
+      testElement,
+      { shadowAware: false },
+    );
+  });
+
   it('keeps gate-off slotted marker/font writes transactional on V2 ownership failure', async () => {
     enableFontPolicyStyles();
     shadowDomGate.enabled = false;
@@ -357,6 +377,7 @@ describe('DomTranslatorAdapter', () => {
 
       const translation = adapter.translateElement(selectedRoot);
       await vi.waitFor(() => expect(callbacks).toBeDefined());
+      expect(contentScriptIntegration.sendTranslationRequest.mock.calls[0][0].data.selectionPreferenceEligible).toBe(true);
       callbacks.onStreamUpdate({ success: true, targetLanguage: 'fa', data: [{ t: 'سلام', i: unit.id }] });
       expect(source.nodeValue).toContain('سلام');
       expect(selectedRoot.style.getPropertyValue('max-width')).toBe('');
@@ -593,10 +614,57 @@ describe('DomTranslatorAdapter', () => {
       expect(contentScriptIntegration.sendTranslationRequest).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            sourceLanguage: 'auto'
+            sourceLanguage: 'auto',
+            selectionPreferenceEligible: true,
           })
         })
       );
+    });
+
+    it('marks multiple extracted text nodes ineligible for the preference exception', async () => {
+      testElement.innerHTML = '<p>Hello</p><p> world</p>';
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      collectTextNodes.mockReturnValueOnce([
+        { node: testElement.children[0].firstChild, text: 'Hello', uid: 'n1', blockId: 'b1', role: 'p' },
+        { node: testElement.children[1].firstChild, text: 'world', uid: 'n2', blockId: 'b2', role: 'p' },
+      ]);
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true,
+        streaming: false,
+        translatedText: JSON.stringify(['Uno', 'dos']),
+      });
+
+      await adapter.translateElement(testElement);
+
+      expect(contentScriptIntegration.sendTranslationRequest.mock.calls[0][0].data.selectionPreferenceEligible).toBe(false);
+    });
+
+    it.each([
+      ['within one group', 'g1', 'g1'],
+      ['across groups', 'g1', 'g2'],
+    ])('marks multiple V3 units %s ineligible for the preference exception', async (_label, firstBlock, secondBlock) => {
+      const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+      const { collectBlockGroups } = await import('./DomTranslatorUtils.js');
+      getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+      const nodes = [document.createTextNode('First'), document.createTextNode('Second')];
+      testElement.replaceChildren(...nodes);
+      collectBlockGroups.mockReturnValueOnce(nodes.map((node, index) => ({
+        id: `n${index + 1}`,
+        blockId: index === 0 ? firstBlock : secondBlock,
+        node,
+        text: node.nodeValue,
+        inlineParentTags: ['p'],
+        mode: 'standard',
+      })));
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true,
+        streaming: false,
+        translatedText: JSON.stringify(['Uno', 'Dos']),
+      });
+
+      await adapter.translateElement(testElement);
+
+      expect(contentScriptIntegration.sendTranslationRequest.mock.calls[0][0].data.selectionPreferenceEligible).toBe(false);
     });
 
     it('continues translation when font settings fail and does not read font family while disabled', async () => {

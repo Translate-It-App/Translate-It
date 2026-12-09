@@ -104,6 +104,29 @@ describe('ProviderCoordinator', () => {
       );
     });
 
+    it('dispatches the separate Select Element candidate source while keeping the pair unresolved', async () => {
+      const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
+      const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");
+
+      const result = await providerCoordinator.execute(
+        mockProvider,
+        'عالیه، همینو نگه دار.',
+        'fa',
+        'en',
+        { mode: TranslationMode.Select_Element, languagePairResolved: false },
+      );
+
+      expect(LanguageDetectionService.detectDetailed).not.toHaveBeenCalled();
+      expect(LanguageSwappingService.applyLanguageSwapping).not.toHaveBeenCalled();
+      expect(mockProvider.translate).toHaveBeenCalledWith(
+        expect.anything(),
+        'fa',
+        'en',
+        expect.objectContaining({ languagePairResolved: false }),
+      );
+      expect(result).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
+    });
+
     it('keeps DeepL Page AUTO per-item and skips local detection and swapping', async () => {
       const { LanguageDetectionService } = await import("@/shared/services/LanguageDetectionService.js");
       const { LanguageSwappingService } = await import("@/features/translation/providers/LanguageSwappingService.js");

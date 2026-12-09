@@ -99,6 +99,139 @@ describe('OperationSourceLanguageResolver', () => {
     },
   );
 
+  it('allows an explicitly eligible single-node Select Element preference to choose direction without bypassing the gate', async () => {
+    detectDetailed.mockResolvedValue(detection('fa', 'low', 'user-language', false, 100));
+    applyLanguageSwapping.mockResolvedValue(['fa', 'en']);
+
+    const result = await resolveOperationSourceLanguage({
+      text: 'عالیه، همینو نگه دار.',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      mode: 'select-element',
+      selectionPreferenceEligible: true,
+      supportsBilingual: true,
+    });
+
+    expect(result).toMatchObject({
+      detectedSourceLanguage: 'fa',
+      effectiveSourceLanguage: 'fa',
+      effectiveTargetLanguage: 'en',
+      swapApplied: true,
+      preferenceBasedSwap: true,
+      canBypassSequentialGate: false,
+    });
+    expect(result.detection).toMatchObject({ provenance: 'user-language', reliable: false, percentage: 100 });
+    expect(applyLanguageSwapping).toHaveBeenCalledWith(
+      'عالیه، همینو نگه دار.',
+      'auto',
+      'fa',
+      'auto',
+      expect.objectContaining({ allowStructuredPreference: true, requireTrustedDetection: false }),
+    );
+  });
+
+  it('allows the eligible Select Element preference exception for a single Han character', async () => {
+    detectDetailed.mockResolvedValue(detection('zh', 'low', 'user-language', false, 100));
+    applyLanguageSwapping.mockResolvedValue(['zh', 'en']);
+
+    const result = await resolveOperationSourceLanguage({
+      text: '好',
+      sourceLanguage: 'auto',
+      targetLanguage: 'zh',
+      mode: 'select-element',
+      selectionPreferenceEligible: true,
+    });
+
+    expect(detectDetailed).toHaveBeenCalledTimes(1);
+    expect(detectDetailed).toHaveBeenCalledWith('好', { url: undefined, tabId: undefined });
+    expect(result).toMatchObject({
+      effectiveSourceLanguage: 'zh',
+      effectiveTargetLanguage: 'en',
+      preferenceBasedSwap: true,
+      canBypassSequentialGate: false,
+    });
+    expect(result.detection).toMatchObject({ provenance: 'user-language', reliable: false });
+  });
+
+  it.each([
+    ['missing Select Element eligibility', { mode: 'select-element' }],
+    ['another mode', { mode: 'selection', selectionPreferenceEligible: true }],
+    ['non-Bilingual provider', { mode: 'select-element', selectionPreferenceEligible: true, supportsBilingual: false }],
+  ])('keeps a single character insufficient for %s', async (_reason, options) => {
+    detectDetailed.mockResolvedValue(detection('zh', 'low', 'user-language', false));
+
+    const result = await resolveOperationSourceLanguage({
+      text: '好',
+      targetLanguage: 'zh',
+      ...options,
+    });
+
+    expect(detectDetailed).toHaveBeenCalledTimes(1);
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      effectiveSourceLanguage: 'auto',
+      effectiveTargetLanguage: 'zh',
+      canBypassSequentialGate: false,
+      bypassReason: SOURCE_RESOLUTION_BYPASS_REASONS.INSUFFICIENT_SAMPLE,
+    });
+  });
+
+  it('keeps mixed-language single-character detection unresolved', async () => {
+    detectDetailed.mockResolvedValue({
+      ...detection('zh', 'low', 'user-language', false),
+      mixedLanguage: true,
+    });
+
+    const result = await resolveOperationSourceLanguage({
+      text: '好',
+      targetLanguage: 'zh',
+      mode: 'select-element',
+      selectionPreferenceEligible: true,
+    });
+
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      effectiveSourceLanguage: 'auto',
+      effectiveTargetLanguage: 'zh',
+      mixedLanguageRisk: true,
+      canBypassSequentialGate: false,
+      bypassReason: SOURCE_RESOLUTION_BYPASS_REASONS.MIXED_LANGUAGE_RISK,
+    });
+  });
+
+  it('fails closed when Select Element preference eligibility is absent', async () => {
+    detectDetailed.mockResolvedValue(detection('fa', 'low', 'user-language', false));
+    const result = await resolveOperationSourceLanguage({
+      text: 'عالیه، همینو نگه دار.',
+      targetLanguage: 'fa',
+      mode: 'select-element',
+    });
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      effectiveSourceLanguage: 'auto',
+      effectiveTargetLanguage: 'fa',
+      preferenceBasedSwap: false,
+      canBypassSequentialGate: false,
+    });
+  });
+
+  it.each([
+    ['provider restriction', { supportsBilingual: false }],
+    ['mixed-language evidence', { detection: { language: 'fa', confidence: 'low', provenance: 'user-language', reliable: false, mixedLanguage: true } }],
+  ])('denies the eligible preference exception for %s', async (_reason, overrides) => {
+    detectDetailed.mockResolvedValue(overrides.detection || detection('fa', 'low', 'user-language', false));
+    const result = await resolveOperationSourceLanguage({
+      text: 'عالیه، همینو نگه دار.',
+      targetLanguage: 'fa',
+      mode: 'select-element',
+      selectionPreferenceEligible: true,
+      supportsBilingual: overrides.supportsBilingual ?? true,
+    });
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
+    expect(result.effectiveTargetLanguage).toBe('fa');
+    expect(result.preferenceBasedSwap).toBe(false);
+  });
+
   it('keeps AUTO when detection is unknown', async () => {
     detectDetailed.mockResolvedValue(detection(null, 'unknown', 'unknown', false));
 

@@ -849,9 +849,64 @@ describe('OptimizedJsonHandler', () => {
 
       expect(result.success).toBe(true);
       expect(mockProvider.translate).toHaveBeenCalledTimes(3);
-
-      // First batch runs unresolved, then returns the effective fa→en pair.
       expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
+      expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
+      expect(mockProvider.translate.mock.calls[1].slice(1, 3)).toEqual(['fa', 'en']);
+      expect(mockProvider.translate.mock.calls[1][3].languagePairResolved).toBe(true);
+      const recoveryCall = mockProvider.translate.mock.calls[2];
+      expect(recoveryCall[3].callPurpose).toBe(TranslationCallPurpose.PARENT_RECOVERY);
+      expect(recoveryCall.slice(1, 3)).toEqual(['fa', 'en']);
+      expect(recoveryCall[3].languagePairResolved).toBe(true);
+    });
+
+    it('keeps the preference candidate through ordered fragments, recovery, and streaming', async () => {
+      const { getAIConversationHistoryEnabledAsync } = await import('@/shared/config/config.js');
+      const m2 = '@@TI_SEG_e_s_n2@@';
+      const m3 = '@@TI_SEG_e_s_n3@@';
+      const source = `A${m2}B ${m3}C`;
+      const fragment0 = { t: `A${m2}B`, i: 'n1', blockId: 'g1', isV3Fragment: true, parentId: 'g1', fragmentIndex: 0, fragmentCount: 2, fragmentJoinerBefore: '' };
+      const fragment1 = { t: `${m3}C`, i: 'n1', blockId: 'g1', isV3Fragment: true, parentId: 'g1', fragmentIndex: 1, fragmentCount: 2, fragmentJoinerBefore: ' ' };
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(true);
+      mockEngine.createIntelligentBatches = vi.fn(() => [[fragment0], [fragment1]]);
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        effectiveSourceLanguage: 'fa',
+        effectiveTargetLanguage: 'en',
+        preferenceBasedSwap: true,
+        mixedLanguageRisk: false,
+        detection: { language: 'fa', confidence: 'low', provenance: 'user-language', reliable: false, percentage: 100 },
+      });
+      mockProvider.translate
+        .mockResolvedValueOnce({
+          translatedText: [`A${m2}B`],
+          detectedLanguage: 'de',
+          providerDetectedSourceLanguage: 'ja',
+          sourceLanguage: 'fa',
+          targetLanguage: 'en',
+        })
+        .mockResolvedValueOnce({ translatedText: [`${m3}${m3}C`] })
+        .mockResolvedValueOnce({ translatedText: [
+          { id: 'parent-1-0', i: 'parent-1-0', text: 'A' },
+          { id: 'parent-1-1', i: 'parent-1-1', text: 'B' },
+          { id: 'parent-1-2', i: 'parent-1-2', text: 'C' },
+        ] });
+
+      const result = await handler.execute(
+        mockEngine,
+        {
+          ...mockData,
+          selectionPreferenceEligible: true,
+          text: JSON.stringify([{ t: source, blockId: 'g1', i: 'n1' }]),
+        },
+        mockProvider, 'auto', 'fa', 'msg-v3-auto-recovery', mockSender
+      );
+
+      expect(result.success).toBe(true);
+      expect(result).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
+      expect(mockProvider.translate).toHaveBeenCalledTimes(3);
+
+      // History preserves sequential dispatch while the candidate remains unresolved.
+      expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['fa', 'en']);
       expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
 
       // Second batch inherits the resolved pair.
@@ -864,6 +919,12 @@ describe('OptimizedJsonHandler', () => {
       expect(recoveryCall[3].callPurpose).toBe(TranslationCallPurpose.PARENT_RECOVERY);
       expect(recoveryCall.slice(1, 3)).toEqual(['fa', 'en']);
       expect(recoveryCall[3].languagePairResolved).toBe(true);
+      const browser = (await import('webextension-polyfill')).default;
+      const update = browser.tabs.sendMessage.mock.calls
+        .map(([, message]) => message)
+        .find((message) => message.action === MessageActions.TRANSLATION_STREAM_UPDATE);
+      expect(update.data).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
+      getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
     });
 
     it('keeps mixed-language AUTO through fallback batches and parent recovery', async () => {
@@ -2336,6 +2397,199 @@ describe('OptimizedJsonHandler', () => {
 
       expect(result.results).toEqual(['t1', 't2']);
       expect(result.results).not.toContain('de');
+    });
+
+    it('keeps a verified single-unit preference candidate unresolved through first dispatch', async () => {
+      const payload = [{ t: 'عالیه، همینو نگه دار.', i: 'n1', isV2Unit: true }];
+      mockEngine.createIntelligentBatches = vi.fn((segments) => [segments]);
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        effectiveSourceLanguage: 'fa',
+        effectiveTargetLanguage: 'en',
+        preferenceBasedSwap: true,
+        mixedLanguageRisk: false,
+        detection: { language: 'fa', provenance: 'user-language', reliable: false, percentage: 100 },
+      });
+      mockProvider.translate.mockResolvedValueOnce({ translatedText: ['Great, keep this.'] });
+
+      await handler.execute(
+        mockEngine,
+        {
+          text: JSON.stringify(payload),
+          sourceLanguage: 'auto',
+          targetLanguage: 'fa',
+          selectionPreferenceEligible: true,
+          mode: 'select_element',
+          messageId: 'msg-single-node-preference',
+        },
+        mockProvider,
+        'auto',
+        'fa',
+        'msg-single-node-preference',
+        mockSender,
+      );
+
+      expect(resolveOperationSourceLanguage).toHaveBeenCalledWith(expect.objectContaining({
+        selectionPreferenceEligible: true,
+      }));
+      expect(mockProvider.translate.mock.calls[0][1]).toBe('fa');
+      expect(mockProvider.translate.mock.calls[0][2]).toBe('en');
+      expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
+    });
+
+    it('holds parallel sibling batches until the first preference candidate settles', async () => {
+      const firstBatch = createDeferred();
+      const secondBatch = createDeferred();
+      const payload = [{ t: 'عالیه، همینو نگه دار.', i: 'n1', blockId: 'g1' }];
+      const fragment0 = {
+        t: 'Great,', i: 'n1', blockId: 'g1',
+        isV3Fragment: true, parentId: 'g1', fragmentIndex: 0, fragmentCount: 2, fragmentJoinerBefore: '',
+      };
+      const fragment1 = {
+        t: ' keep this.', i: 'n1', blockId: 'g1',
+        isV3Fragment: true, parentId: 'g1', fragmentIndex: 1, fragmentCount: 2, fragmentJoinerBefore: '',
+      };
+      mockEngine.createIntelligentBatches = vi.fn(() => [[fragment0], [fragment1]]);
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        effectiveSourceLanguage: 'fa',
+        effectiveTargetLanguage: 'en',
+        preferenceBasedSwap: true,
+        mixedLanguageRisk: false,
+      });
+      mockProvider.translate
+        .mockImplementationOnce(() => firstBatch.promise)
+        .mockImplementationOnce(() => secondBatch.promise);
+
+      const execution = handler.execute(
+        mockEngine,
+        { ...mockData, text: JSON.stringify(payload), selectionPreferenceEligible: true },
+        mockProvider, 'auto', 'fa', 'msg-preference-candidate-sequential-gate', mockSender,
+      );
+
+      await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(1));
+      expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['fa', 'en']);
+      expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
+      firstBatch.resolve({ translatedText: ['Great,'], sourceLanguage: 'fa', targetLanguage: 'en' });
+
+      await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(2));
+      expect(mockProvider.translate.mock.calls[1].slice(1, 3)).toEqual(['fa', 'en']);
+      expect(mockProvider.translate.mock.calls[1][3].languagePairResolved).toBe(true);
+      secondBatch.resolve({ translatedText: [' keep this.'], sourceLanguage: 'fa', targetLanguage: 'en' });
+      const result = await execution;
+
+      expect(result).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
+    });
+
+    it('fails closed for preference candidates on multiple original structured units', async () => {
+      const payload = [{ t: 'one', i: 'n1' }, { t: 'two', i: 'n2' }];
+      mockEngine.createIntelligentBatches = vi.fn((segments) => [segments]);
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        effectiveSourceLanguage: 'fa',
+        effectiveTargetLanguage: 'en',
+        preferenceBasedSwap: true,
+        mixedLanguageRisk: false,
+      });
+      mockProvider.translate.mockResolvedValueOnce({ translatedText: ['uno', 'dos'] });
+
+      await handler.execute(
+        mockEngine,
+        {
+          text: JSON.stringify(payload),
+          sourceLanguage: 'auto',
+          targetLanguage: 'fa',
+          selectionPreferenceEligible: true,
+          mode: 'select_element',
+          messageId: 'msg-multi-node-preference',
+        },
+        mockProvider, 'auto', 'fa', 'msg-multi-node-preference', mockSender,
+      );
+
+      expect(resolveOperationSourceLanguage).toHaveBeenCalledWith(expect.objectContaining({
+        selectionPreferenceEligible: false,
+      }));
+      expect(mockProvider.translate.mock.calls[0][2]).toBe('fa');
+    });
+
+    it('keeps the candidate pair for an oversized single unit after V3 fragmentation', async () => {
+      const source = 'word '.repeat(240);
+      const midpoint = 120;
+      const fragment0 = {
+        t: source.slice(0, midpoint * 5), i: 'n1', blockId: 'g1',
+        isV3Fragment: true, parentId: 'g1', fragmentIndex: 0, fragmentCount: 2, fragmentJoinerBefore: '',
+      };
+      const fragment1 = {
+        t: source.slice(midpoint * 5), i: 'n1', blockId: 'g1',
+        isV3Fragment: true, parentId: 'g1', fragmentIndex: 1, fragmentCount: 2, fragmentJoinerBefore: '',
+      };
+      mockEngine.createIntelligentBatches = vi.fn(() => [[fragment0], [fragment1]]);
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        effectiveSourceLanguage: 'fa',
+        effectiveTargetLanguage: 'en',
+        preferenceBasedSwap: true,
+        mixedLanguageRisk: false,
+        detection: { language: 'fa', confidence: 'low', provenance: 'user-language', reliable: false },
+      });
+      mockProvider.translate
+        .mockResolvedValueOnce({ translatedText: ['first half'], sourceLanguage: 'fa', targetLanguage: 'en' })
+        .mockResolvedValueOnce({ translatedText: ['second half'], sourceLanguage: 'fa', targetLanguage: 'en' });
+
+      const result = await handler.execute(
+        mockEngine,
+        {
+          ...mockData,
+          text: JSON.stringify([{ t: source, i: 'n1', blockId: 'g1' }]),
+          selectionPreferenceEligible: true,
+        },
+        mockProvider, 'auto', 'fa', 'msg-oversized-preference-fragments', mockSender,
+      );
+
+      expect(source.length).toBeGreaterThan(1000);
+      expect(resolveOperationSourceLanguage).toHaveBeenCalledWith(expect.objectContaining({
+        selectionPreferenceEligible: true,
+      }));
+      expect(mockProvider.translate.mock.calls.map((call) => call.slice(1, 3))).toEqual([
+        ['fa', 'en'],
+        ['fa', 'en'],
+      ]);
+      expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
+      expect(mockProvider.translate.mock.calls[1][3].languagePairResolved).toBe(true);
+      expect(result).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
+    });
+
+    it('cancels an in-flight candidate-pair batch without publishing late results', async () => {
+      const browser = (await import('webextension-polyfill')).default;
+      browser.tabs.sendMessage.mockClear();
+      const pending = createDeferred();
+      const payload = [{ t: 'عالیه، همینو نگه دار.', i: 'n1' }];
+      mockEngine.createIntelligentBatches = vi.fn((segments) => [segments]);
+      resolveOperationSourceLanguage.mockResolvedValueOnce({
+        canBypassSequentialGate: false,
+        effectiveSourceLanguage: 'fa',
+        effectiveTargetLanguage: 'en',
+        preferenceBasedSwap: true,
+        mixedLanguageRisk: false,
+        detection: { language: 'fa', provenance: 'user-language', reliable: false },
+      });
+      mockProvider.translate.mockReturnValueOnce(pending.promise);
+
+      const execution = handler.execute(
+        mockEngine,
+        { ...mockData, text: JSON.stringify(payload), selectionPreferenceEligible: true },
+        mockProvider, 'auto', 'fa', 'msg-cancel-preference-candidate', mockSender,
+      );
+      await vi.waitFor(() => expect(mockProvider.translate).toHaveBeenCalledTimes(1));
+      expect(mockProvider.translate.mock.calls[0].slice(1, 3)).toEqual(['fa', 'en']);
+      expect(mockProvider.translate.mock.calls[0][3].languagePairResolved).toBeUndefined();
+
+      mockAbortController.abort('user-cancelled');
+      pending.resolve({ translatedText: ['late'], sourceLanguage: 'fa', targetLanguage: 'en' });
+      const result = await execution;
+
+      expect(result.success).toBe(false);
+      expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
     });
 
     it('aborts pending source resolution without dispatch and consumes late settlement', async () => {

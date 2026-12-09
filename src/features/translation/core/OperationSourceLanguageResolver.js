@@ -126,6 +126,7 @@ export const resolveOperationSourceLanguage = async ({
   originalMode,
   providerName = 'OperationSourceLanguageResolver',
   supportsBilingual = true,
+  selectionPreferenceEligible = false,
   historyEnabled = false,
   url,
   tabId,
@@ -153,13 +154,20 @@ export const resolveOperationSourceLanguage = async ({
   }
 
   const sample = buildOperationDetectionSample(operationInput);
-  if (sample.length < 2) {
+  const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
+  const eligibleSingleCharacterPreference = sample.length === 1
+    && mode === TranslationMode.Select_Element
+    && originalMode !== TranslationMode.Page
+    && selectionPreferenceEligible === true
+    && supportsBilingual
+    && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
+  if (sample.length < 2 && !eligibleSingleCharacterPreference) {
     return {
       requestedSourceLanguage,
       detectedSourceLanguage: null,
       effectiveSourceLanguage: AUTO_DETECT_VALUE,
       effectiveTargetLanguage: targetLanguage,
-      detection: await LanguageDetectionService.detectDetailed(sample, { url, tabId }),
+      detection,
       swapApplied: false,
       canBypassSequentialGate: false,
       bypassReason: SOURCE_RESOLUTION_BYPASS_REASONS.INSUFFICIENT_SAMPLE,
@@ -170,14 +178,17 @@ export const resolveOperationSourceLanguage = async ({
     };
   }
 
-  const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
   const trusted = isTrustedSourceDetection(detection);
   const mixedLanguageRisk = detection.mixedLanguage === true
     || getRepresentativeScriptFamilies(
       operationInput,
       trusted ? detection.language : null,
     ).size > 1;
-  const swapResult = supportsBilingual && trusted && !mixedLanguageRisk
+  const preferenceEligible = mode === TranslationMode.Select_Element
+    && originalMode !== TranslationMode.Page
+    && selectionPreferenceEligible === true
+    && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
+  const swapResult = supportsBilingual && (trusted || preferenceEligible) && !mixedLanguageRisk
     ? await LanguageSwappingService.applyLanguageSwapping(
       sample,
       requestedSourceLanguage,
@@ -188,7 +199,8 @@ export const resolveOperationSourceLanguage = async ({
         mode,
         originalMode,
         detection,
-        requireTrustedDetection: true,
+        requireTrustedDetection: !preferenceEligible,
+        allowStructuredPreference: preferenceEligible,
       },
     )
     : [requestedSourceLanguage, targetLanguage];
@@ -230,6 +242,7 @@ export const resolveOperationSourceLanguage = async ({
     fallbackReason: canBypassSequentialGate ? null : bypassReason,
     sample,
     mixedLanguageRisk,
+    preferenceBasedSwap: preferenceEligible && effectiveTargetLanguage !== targetLanguage,
     historyEnabled,
   };
 };
