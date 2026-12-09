@@ -101,6 +101,37 @@ describe('LanguageSwappingService', () => {
     expect(nativeDetect).not.toHaveBeenCalled();
   });
 
+  it('allows only explicit single-node Select Element preference reversal', async () => {
+    nativeDetect.mockResolvedValue(native(false, ['fa', 100]));
+    getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });
+    const options = {
+      mode: Select_Element,
+      allowStructuredPreference: true,
+      detection: {
+        language: 'fa',
+        confidence: 'low',
+        provenance: 'user-language',
+        reliable: false,
+        percentage: 100,
+        mixedLanguage: false,
+      },
+    };
+    await expect(LanguageSwappingService.applyLanguageSwapping(
+      'عالیه، همینو نگه دار.', 'auto', 'fa', 'auto', options,
+    )).resolves.toEqual(['fa', 'en']);
+    expect(nativeDetect).not.toHaveBeenCalled();
+
+    getBilingualTranslationEnabledAsync.mockResolvedValue(false);
+    await expect(LanguageSwappingService.applyLanguageSwapping(
+      'عالیه، همینو نگه دار.', 'auto', 'fa', 'auto', options,
+    )).resolves.toEqual(['auto', 'fa']);
+    getBilingualTranslationEnabledAsync.mockResolvedValue(true);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [Select_Element]: false });
+    await expect(LanguageSwappingService.applyLanguageSwapping(
+      'عالیه، همینو نگه دار.', 'auto', 'fa', 'auto', options,
+    )).resolves.toEqual(['auto', 'fa']);
+  });
+
   it('never reverses Page translation even with trusted AUTO detection', async () => {
     nativeDetect.mockResolvedValue(native(true, ['fa', 99]));
     getBilingualTranslationEnabledAsync.mockResolvedValue(true);

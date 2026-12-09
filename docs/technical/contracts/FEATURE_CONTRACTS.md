@@ -34,7 +34,7 @@ Sibling contract: [TRANSLATION_IDENTITY_AND_FRAGMENT_CONTRACT.md](TRANSLATION_ID
 
 The following invariants hold for every feature unless a section below explicitly overrides them.
 
-**Interactive Bilingual Translation** can reverse an ordinary AUTO or explicit-source request when the provider and interaction allow it, trusted detection or a compatible language preference matches the target, and there is no known mixed-language risk. Select Element structured translation permits trusted AUTO reversal but not preference-based reversal; PDF policy is unchanged. Page Translation never reverses, regardless of persisted legacy settings. A reverse destination must be distinct from the target. See [Language Detection and Direction](../LANGUAGE_DETECTION.md#interactive-bilingual-direction).
+**Interactive Bilingual Translation** can reverse an ordinary AUTO or explicit-source request when the provider and interaction allow it, trusted detection or a compatible language preference matches the target, and there is no known mixed-language risk. Select Element structured translation permits trusted AUTO reversal plus the fail-closed, single-text-node AUTO preference exception (one adapter-eligible text node and exactly one original structured unit); the preference candidate does not bypass first-batch sequencing or resolve AUTO. Multi-node Select Element and PDF behavior are unchanged. Page Translation never reverses, regardless of persisted legacy settings. A reverse destination must be distinct from the target. See [Language Detection and Direction](../LANGUAGE_DETECTION.md#interactive-bilingual-direction).
 
 ```text
 valid complete result

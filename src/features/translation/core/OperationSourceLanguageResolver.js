@@ -126,6 +126,7 @@ export const resolveOperationSourceLanguage = async ({
   originalMode,
   providerName = 'OperationSourceLanguageResolver',
   supportsBilingual = true,
+  selectionPreferenceEligible = false,
   historyEnabled = false,
   url,
   tabId,
@@ -177,7 +178,11 @@ export const resolveOperationSourceLanguage = async ({
       operationInput,
       trusted ? detection.language : null,
     ).size > 1;
-  const swapResult = supportsBilingual && trusted && !mixedLanguageRisk
+  const preferenceEligible = mode === TranslationMode.Select_Element
+    && originalMode !== TranslationMode.Page
+    && selectionPreferenceEligible === true
+    && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
+  const swapResult = supportsBilingual && (trusted || preferenceEligible) && !mixedLanguageRisk
     ? await LanguageSwappingService.applyLanguageSwapping(
       sample,
       requestedSourceLanguage,
@@ -188,7 +193,8 @@ export const resolveOperationSourceLanguage = async ({
         mode,
         originalMode,
         detection,
-        requireTrustedDetection: true,
+        requireTrustedDetection: !preferenceEligible,
+        allowStructuredPreference: preferenceEligible,
       },
     )
     : [requestedSourceLanguage, targetLanguage];
@@ -230,6 +236,7 @@ export const resolveOperationSourceLanguage = async ({
     fallbackReason: canBypassSequentialGate ? null : bypassReason,
     sample,
     mixedLanguageRisk,
+    preferenceBasedSwap: preferenceEligible && effectiveTargetLanguage !== targetLanguage,
     historyEnabled,
   };
 };

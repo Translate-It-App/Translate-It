@@ -23,7 +23,7 @@ export class LanguageSwappingService {
   }
 
   static async applyLanguageSwapping(text, sourceLang, targetLang, originalSourceLang = 'English', options = {}) {
-    const { providerName = 'LanguageSwapping', mode, originalMode, requireTrustedDetection } = options;
+    const { providerName = 'LanguageSwapping', mode, originalMode, requireTrustedDetection, allowStructuredPreference } = options;
     const unchanged = [sourceLang, targetLang];
 
     try {
@@ -50,8 +50,13 @@ export class LanguageSwappingService {
       if (!detection?.language || detection.mixedLanguage) return unchanged;
 
       // A compatible preference can choose direction, but never resolve AUTO or enable a batch fast path.
+      const structuredPreference = allowStructuredPreference === true
+        && mode === TranslationMode.Select_Element
+        && effectiveMode === TranslationMode.Select_Element
+        && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
       if (!isTrustedSourceDetection(detection)
-        && !(bilingual && !strict && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE)) return unchanged;
+        && !(bilingual && !strict && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE)
+        && !(bilingual && structuredPreference)) return unchanged;
 
       const target = this._normalizeLangValue(targetLang);
       const targetCode = getCanonicalCode(target);

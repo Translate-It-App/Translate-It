@@ -237,6 +237,7 @@ export class OptimizedJsonHandler {
 
       let bypassAutoSequentialGate = false;
       let mixedLanguageRisk = false;
+      let preferenceCandidatePair = null;
       if ((mode === TranslationMode.Select_Element || !historyEnabled)
           && sourceLanguage === 'auto'
           && batches.length > 0) {
@@ -268,6 +269,10 @@ export class OptimizedJsonHandler {
             mode,
             providerName: providerInstance.providerName,
             supportsBilingual,
+            selectionPreferenceEligible: mode === TranslationMode.Select_Element
+              && data.selectionPreferenceEligible === true
+              && Array.isArray(segments)
+              && segments.length === 1,
             historyEnabled,
             url: options?.url ?? data.url,
             tabId: options?.tabId ?? tabId,
@@ -287,6 +292,17 @@ export class OptimizedJsonHandler {
           }
 
           mixedLanguageRisk = operationResolution.mixedLanguageRisk === true;
+          if (operationResolution.preferenceBasedSwap === true
+              && mode === TranslationMode.Select_Element
+              && data.selectionPreferenceEligible === true
+              && Array.isArray(segments)
+              && segments.length === 1
+              && !mixedLanguageRisk) {
+            preferenceCandidatePair = {
+              sourceLanguage: operationResolution.effectiveSourceLanguage,
+              targetLanguage: operationResolution.effectiveTargetLanguage,
+            };
+          }
           bypassAutoSequentialGate = !historyEnabled
             && operationResolution.canBypassSequentialGate === true
             && !mixedLanguageRisk;
@@ -301,6 +317,7 @@ export class OptimizedJsonHandler {
               batchCount: batches.length,
             });
           } else {
+            if (preferenceCandidatePair) targetLanguage = preferenceCandidatePair.targetLanguage;
             logger.debug('[JsonHandler] AUTO source using first-batch fallback', {
               bypassReason: operationResolution.bypassReason,
               batchCount: batches.length,
@@ -1081,7 +1098,11 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
 
       async function processBatch(batch, i, { parallelExecution = false } = {}) {
         let batchLanguagePair = {
-          sourceLanguage: detectedSourceLanguage,
+          // Carry the selected candidate without treating it as a settled pair;
+          // the operation-level source remains AUTO until first-batch success.
+          sourceLanguage: preferenceCandidatePair && !languagePairResolved
+            ? preferenceCandidatePair.sourceLanguage
+            : detectedSourceLanguage,
           targetLanguage,
           languagePairResolved,
         };
@@ -1232,7 +1253,7 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
                 batchExecutionContext,
                 null,
                  batchLanguagePair.languagePairResolved,
-                mixedLanguageRisk
+                 mixedLanguageRisk
             );
 
           // Guard provider promise so late rejection after timeout cannot become

@@ -1092,6 +1092,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
             targetLanguage: effectiveTargetLanguage,
             originalSourceLang: this.originalSettings.source,
             originalTargetLang: this.originalSettings.target,
+            selectionPreferenceEligible: textNodesData.length === 1,
             mode: TranslationMode.Select_Element,
             contextMetadata: isAIContextEnabled ? contextMetadata : null,
             contextSummary: contextSummary,
