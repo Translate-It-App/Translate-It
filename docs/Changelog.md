@@ -1,3 +1,16 @@
+#### v1.30.0 – Released on December 09, 2026
+
+##### Added
+
+- Automatically translate selected page text when opening the Popup.
+
+##### Changed
+
+- Enhanced privacy protection for sensitive input fields.
+- Improved translation reliability, website compatibility, and overall usability.
+
+---
+
 #### v1.29.1 – Released on December 05, 2026
 
 ##### Added
