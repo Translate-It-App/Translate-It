@@ -350,6 +350,33 @@ describe('BlockGroupReconstructor', () => {
   });
 
   describe('Validation Resilience & Unescaping', () => {
+    it('accepts functionally source-equal V3 units without changing their direction', () => {
+      const parent = textNodes[0].parentElement;
+      parent.setAttribute('dir', 'auto');
+      const originalStyle = parent.getAttribute('style');
+      const equalUnit = { ...units[0], text: 'Hello' };
+      const marked = BlockGroupReconstructor.injectMarkers(
+        [{ ...equalUnit, text: 'Hel\u200blo' }, ...units.slice(1)],
+        'source-equal',
+        'entropy'
+      );
+
+      const result = BlockGroupReconstructor.apply(
+        [equalUnit, ...units.slice(1)],
+        marked,
+        'fa',
+        document.body,
+        'source-equal',
+        'entropy'
+      );
+
+      expect(result.success).toBe(true);
+      expect(textNodes[0].nodeValue).toBe('Hello ');
+      expect(parent.getAttribute('dir')).toBe('auto');
+      expect(parent.getAttribute('style')).toBe(originalStyle);
+      expect(textNodes[0].nodeValue).not.toContain('\u200f');
+    });
+
     it('rejects stale exact source before any writes and preserves the concurrent edit', () => {
       units[0].sourceText = 'old source';
       const before = textNodes.map(node => node.nodeValue);

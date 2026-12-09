@@ -124,6 +124,19 @@ describe('DomDirectionManager', () => {
 
       expect(p.style.textAlign).toBe('right');
     });
+
+    it('preserves non-Select alignment behavior when detected content is RTL for an LTR target', () => {
+      const div = document.createElement('div');
+      div.appendChild(document.createTextNode('مرحبا'));
+      document.body.appendChild(div);
+
+      LanguageDetectionService.isRTL.mockReturnValue(false);
+      LanguageDetectionService.getDirection.mockReturnValue('rtl');
+      applyNodeDirection(div.firstChild, 'en');
+
+      expect(div.style.direction).toBe('rtl');
+      expect(div.style.textAlign).toBe('');
+    });
   });
 
   describe('Layout Barriers', () => {
@@ -399,6 +412,23 @@ describe('DomDirectionManager', () => {
       
       // Document body should NOT be affected because we stopped at root
       expect(document.body.style.direction).toBe('');
+    });
+
+    it('does not mutate an ancestor shared with another source unit', () => {
+      const root = document.createElement('div');
+      const changed = document.createElement('span');
+      const unchanged = document.createTextNode('Original');
+      const translated = document.createTextNode('ترجمه');
+      changed.appendChild(translated);
+      root.append(changed, unchanged);
+      document.body.appendChild(root);
+
+      LanguageDetectionService.isRTL.mockReturnValue(true);
+      LanguageDetectionService.getDirection.mockReturnValue('rtl');
+      applyNodeDirection(translated, 'fa', root, { blockedContainers: new Set([root]) });
+
+      expect(changed.style.direction).toBe('rtl');
+      expect(root.style.direction).toBe('');
     });
 
     it('should handle complex layout barriers (ARIA roles)', () => {

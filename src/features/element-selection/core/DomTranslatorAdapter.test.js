@@ -250,7 +250,11 @@ describe('DomTranslatorAdapter', () => {
       expect.any(Node),
       'en',
       testElement,
-      { shadowAware: false },
+      {
+        shadowAware: false,
+        blockedContainers: new Set(),
+        selectElementDirectionForContainer: expect.any(Function),
+      },
     );
   });
 
@@ -284,7 +288,11 @@ describe('DomTranslatorAdapter', () => {
     expect(source.nodeValue).toBe('Hello');
     expect(parent.hasAttribute('data-has-original')).toBe(false);
     expect(parent.style.fontFamily).toBe('serif');
-    expect(applyNodeDirection).toHaveBeenCalledWith(source, 'fa', testElement, { shadowAware: false });
+    expect(applyNodeDirection).toHaveBeenCalledWith(source, 'fa', testElement, {
+      shadowAware: false,
+      blockedContainers: new Set(),
+      selectElementDirectionForContainer: expect.any(Function),
+    });
     publish.mockRestore();
     testElement.remove();
   });
@@ -543,6 +551,7 @@ describe('DomTranslatorAdapter', () => {
     });
 
     it('preserves a committed parent on cancellation and ignores late results and ACKs', async () => {
+      const { applyNodeDirection, applyElementDirection } = await import('@/utils/dom/DomDirectionManager.js');
       const first = document.createTextNode('A');
       const second = document.createTextNode('B');
       testElement.replaceChildren(first, second);
@@ -569,10 +578,71 @@ describe('DomTranslatorAdapter', () => {
       expect(result).toMatchObject({ success: false, cancelled: true, committedParentCount: 1 });
       expect(first.nodeValue).toContain('Uno');
       expect(second.nodeValue).toBe('B');
+      const directionOptions = applyNodeDirection.mock.calls[0][3];
+      expect(applyNodeDirection).toHaveBeenCalledWith(first, 'fa', testElement, directionOptions);
+      expect(directionOptions.blockedContainers.has(testElement)).toBe(true);
+      expect(applyElementDirection).not.toHaveBeenCalled();
       expect(sendRegularMessage).not.toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ parentId: 'b2', accepted: true }) }),
         expect.anything()
       );
+    });
+
+    it('formats a shared ancestor when the last streaming unit commits changed output', async () => {
+      const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+      const first = document.createTextNode('A');
+      const second = document.createTextNode('B');
+      testElement.replaceChildren(first, second);
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      collectTextNodes.mockReturnValueOnce([
+        { node: first, text: 'A', uid: 'n1', blockId: 'b1', role: 'div' },
+        { node: second, text: 'B', uid: 'n2', blockId: 'b2', role: 'div' },
+      ]);
+      let callbacks;
+      registerTranslation.mockImplementationOnce((_id, registered) => { callbacks = registered; });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true, streaming: true, conversationAcceptance: true,
+      });
+
+      const translation = adapter.translateElement(testElement);
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+      callbacks.onStreamUpdate({ success: true, data: [{ t: 'Uno', i: 'n1' }] });
+      expect(applyNodeDirection.mock.calls[0][3].blockedContainers.has(testElement)).toBe(true);
+
+      callbacks.onStreamUpdate({ success: true, data: [{ t: 'Dos', i: 'n2' }] });
+      expect(applyNodeDirection.mock.calls[1][3].blockedContainers.has(testElement)).toBe(false);
+      callbacks.onStreamEnd({ success: true });
+      await expect(translation).resolves.toMatchObject({ success: true, committedParentCount: 2 });
+    });
+
+    it('keeps a valid streaming text commit when a pending unit is relocated', async () => {
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      const first = document.createTextNode('A');
+      const pending = document.createTextNode('B');
+      testElement.replaceChildren(first, pending);
+      collectTextNodes.mockReturnValueOnce([
+        { node: first, text: 'A', uid: 'n1', blockId: 'b1', role: 'div' },
+        { node: pending, text: 'B', uid: 'n2', blockId: 'b2', role: 'div' },
+      ]);
+      let callbacks;
+      registerTranslation.mockImplementationOnce((_id, registered) => { callbacks = registered; });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true, streaming: true, conversationAcceptance: true,
+      });
+
+      const translation = adapter.translateElement(testElement);
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+      const relocatedParent = document.createElement('section');
+      testElement.append(relocatedParent);
+      relocatedParent.append(pending);
+
+      callbacks.onStreamUpdate({ success: true, data: [{ t: 'Uno', i: 'n1' }] });
+      expect(first.nodeValue).toContain('Uno');
+      expect(pending.nodeValue).toBe('B');
+      callbacks.onStreamEnd({ success: true });
+      expect((await translation)).toMatchObject({ success: true, committedParentCount: 1 });
+      const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+      expect(applyNodeDirection).not.toHaveBeenCalled();
     });
 
     it('should initiate a translation request', async () => {
@@ -1275,7 +1345,7 @@ describe('DomTranslatorAdapter', () => {
       expect(result).toMatchObject({ success: false, committedParentCount: 0 });
     });
 
-    it('D: counts functionally identical direct result as committed', async () => {
+  it('D: counts functionally identical direct result as committed', async () => {
       contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
         success: true,
         streaming: false,
@@ -1284,8 +1354,30 @@ describe('DomTranslatorAdapter', () => {
 
       const result = await adapter.translateElement(testElement);
 
-      expect(result).toMatchObject({ success: true, committedParentCount: 1 });
+    expect(result).toMatchObject({ success: true, committedParentCount: 1 });
+  });
+
+  it('accepts an exact V2 source-equal result without changing dir=auto presentation', async () => {
+    const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+    testElement.setAttribute('dir', 'auto');
+    contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+      success: true,
+      streaming: false,
+      translatedText: JSON.stringify([{ t: 'Hello', i: 'n1' }]),
     });
+
+    const result = await adapter.translateElement(testElement);
+
+    expect(result).toMatchObject({ success: true, committedParentCount: 1 });
+    expect(testElement.textContent).toBe('Hello');
+    expect(testElement.getAttribute('dir')).toBe('auto');
+    expect(testElement.style.cssText).toBe('');
+    expect(applyNodeDirection).not.toHaveBeenCalled();
+
+    await adapter.revertTranslation();
+    expect(testElement.textContent).toBe('Hello');
+    expect(testElement.getAttribute('dir')).toBe('auto');
+  });
 
     it('E: commits non-grouping request after grouped request on same adapter', async () => {
       const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
@@ -3108,15 +3200,14 @@ describe('DomTranslatorAdapter', () => {
 
       await adapter.translateElement(testElement, { targetLanguage: 'fa' });
       
-      // The accepted result and root presentation use the stream's effective target,
-      // not the explicit request override.
+      // The accepted result uses the stream's effective target, not the request override.
       expect(applyNodeDirection).toHaveBeenCalledWith(
         expect.anything(),
         'ja',
         expect.anything(),
         expect.anything(),
       );
-      expect(applyElementDirection).toHaveBeenCalledWith(testElement, 'ja');
+      expect(applyElementDirection).not.toHaveBeenCalled();
     });
 
     it('preserves per-parent streamed targets without inventing a terminal operation target', async () => {
@@ -5460,10 +5551,10 @@ describe('DomTranslatorAdapter', () => {
       testElement.setAttribute('dir', 'rtl');
 
       const textNode = testElement.firstChild;
-      adapter._applyTranslationToNode(textNode, 'Hello', 'en', testElement);
+      adapter._applyTranslationToNode(textNode, 'Hello, translated', 'en', testElement);
 
       // LRM mark (\u200e) should be present
-      expect(textNode.nodeValue).toContain('\u200eHello\u200e');
+      expect(textNode.nodeValue).toContain('\u200eHello, translated\u200e');
 
       testElement.removeAttribute('dir');
       detectDirectionFromContent.mockReturnValue('rtl');
@@ -5475,7 +5566,7 @@ describe('DomTranslatorAdapter', () => {
       expect(textNode.nodeValue).toBe('Hello');
     });
 
-    it('should preserve original ZWNJ if translation is functionally identical (cleaned ZWNJ)', () => {
+  it('should preserve original ZWNJ if translation is functionally identical (cleaned ZWNJ)', () => {
       const textNode = testElement.firstChild;
       const originalWithZWNJ = 'می\u200cروم';
       textNode.nodeValue = originalWithZWNJ;
@@ -5487,8 +5578,24 @@ describe('DomTranslatorAdapter', () => {
       // Should return the original text with ZWNJ, and BiDi marks (because it still applies markers)
       // Wait, let's check the code: it re-adds bidiMark
       expect(textNode.nodeValue).toContain(originalWithZWNJ);
-      expect(textNode.nodeValue).toContain('\u200c');
-    });
+    expect(textNode.nodeValue).toContain('\u200c');
+  });
+
+  it('preserves source-equal text and skips direction and font mutation', async () => {
+    const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+    testElement.textContent = 'Nobody home زن می\u200cشه گفت';
+    testElement.setAttribute('dir', 'auto');
+    const source = testElement.firstChild;
+    const original = source.nodeValue;
+
+    adapter._applyTranslationToNode(source, 'Nobody home زن میشه گفت', 'fa', testElement, 'system-ui');
+
+    expect(source.nodeValue).toBe(original);
+    expect(testElement.style.cssText).toBe('');
+    expect(testElement.getAttribute('dir')).toBe('auto');
+    expect(applyNodeDirection).not.toHaveBeenCalled();
+    expect(hoverPreviewLookup.add).toHaveBeenCalledWith(source, original, original);
+  });
   });
 
   describe('Strategy X Subtree Exclusion and V3 Rollback integration tests', () => {
@@ -5499,6 +5606,7 @@ describe('DomTranslatorAdapter', () => {
       getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
       const nodes = [document.createTextNode('A'), document.createTextNode('B')];
       testElement.replaceChildren(...nodes);
+      testElement.setAttribute('dir', 'ltr');
       collectBlockGroups.mockReturnValueOnce(nodes.map((node, index) => ({
         id: `n${index + 1}`,
         blockId: 'g1',
@@ -5535,12 +5643,48 @@ describe('DomTranslatorAdapter', () => {
       ))).toHaveLength(1);
     });
 
+    it('accepts exact V3 source-equal results without changing dir=auto presentation', async () => {
+      const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
+      const { collectBlockGroups } = await import('./DomTranslatorUtils.js');
+      const { applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
+      getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+      testElement.textContent = '';
+      testElement.setAttribute('dir', 'auto');
+      const nodes = [document.createTextNode('A'), document.createTextNode('B')];
+      testElement.replaceChildren(...nodes);
+      collectBlockGroups.mockReturnValueOnce(nodes.map((node, index) => ({
+        id: `n${index + 1}`,
+        blockId: 'g1',
+        text: node.nodeValue,
+        leadingWS: '',
+        trailingWS: '',
+        inlineParentTags: ['span'],
+        mode: 'standard',
+        node,
+      })));
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true,
+        streaming: false,
+        translatedText: [{ t: 'A', i: 'n1' }, { t: 'B', i: 'n2' }],
+        conversationAcceptance: true,
+      });
+
+      const result = await adapter.translateElement(testElement);
+
+      expect(result).toMatchObject({ success: true, committedParentCount: 1 });
+      expect(nodes.map(node => node.nodeValue)).toEqual(['A', 'B']);
+      expect(testElement.getAttribute('dir')).toBe('auto');
+      expect(testElement.style.cssText).toBe('');
+      expect(applyNodeDirection).not.toHaveBeenCalled();
+    });
+
     it('waits for all standard V3 units across streamed batches before committing', async () => {
       const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
       const { collectBlockGroups } = await import('./DomTranslatorUtils.js');
       getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
       const nodes = [document.createTextNode('A'), document.createTextNode('B'), document.createTextNode('C')];
       testElement.replaceChildren(...nodes);
+      testElement.setAttribute('dir', 'ltr');
       collectBlockGroups.mockReturnValueOnce(nodes.map((node, index) => ({
         id: `n${index + 1}`,
         blockId: 'g1',

@@ -58,6 +58,8 @@ import { BlockGroupReconstructor, BlockGroupMutationFailure } from './BlockGroup
 import { getTranslationFontTarget, getSelectElementMixedFontTarget, isSelectElementFontTargetSafe } from '@/shared/fonts/TranslationFontPolicy.js';
 import { resolveTranslationFontFamily } from '@/shared/fonts/TranslationFontResolver.js';
 import { applySelectElementMixedFontStyle, restoreSelectElementMixedFontStyle } from './SelectElementFontStyles.js';
+import { isSourceTextEquivalent } from './sourceTextEquivalence.js';
+import { createSelectElementDirectionProtection } from './SelectElementDirectionProtection.js';
 import * as DirectionManager from '@/utils/dom/DomDirectionManager.js';
 
 // Import hover manager dependencies
@@ -259,6 +261,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
   async translateElement(element, options = {}) {
     const { onProgress, onComplete, onError } = options;
     let translationToken = null;
+    let directionProtection = null;
     let ownsActiveTranslationRoot = false;
     let getCurrentOutcome = () => ({ committedParentCount: 0, totalParentCount: 0, cancelled: false });
     let terminalStreamFailure = false;
@@ -439,6 +442,10 @@ export class DomTranslatorAdapter extends ResourceTracker {
         error.type = ErrorTypes.NO_TRANSLATABLE_CONTENT;
         throw error;
       }
+      directionProtection = createSelectElementDirectionProtection(
+        textNodesData.map(({ node }) => node),
+        element
+      );
       const shadowSpanning = textNodesData.some(({ node }) => (
         isSelectShadowNode(node) || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(node))
       ));
@@ -589,6 +596,17 @@ export class DomTranslatorAdapter extends ResourceTracker {
           cssFontTargets: new Map(),
           hoverNodes: plan.map(({ nodeData }) => ({ node: nodeData.node, value: hoverPreviewLookup.get(nodeData.node) })),
         };
+        const changedNodes = plan
+          .filter(({ nodeData, translatedText }) => !isSourceTextEquivalent(nodeData.text, translatedText))
+          .map(({ nodeData }) => nodeData.node);
+        const directionsByNode = new Map(plan
+          .filter(({ nodeData, translatedText }) => !isSourceTextEquivalent(nodeData.text, translatedText))
+          .map(({ nodeData, translatedText }) => [
+            nodeData.node,
+            DirectionManager.detectDirectionFromContent(translatedText, targetLanguage)
+              || (DirectionManager.isRTL(targetLanguage) ? 'rtl' : 'ltr'),
+          ]));
+        const directionCommit = directionProtection.prepareCommit(changedNodes, directionsByNode);
         const directionElements = new Set();
         for (const { nodeData } of plan) {
           const parentElement = nodeData.node.parentElement;
@@ -618,7 +636,8 @@ export class DomTranslatorAdapter extends ResourceTracker {
           for (const { nodeData, translatedText } of plan) {
             this._applyTranslationToNode(nodeData.node, translatedText, targetLanguage, element,
               getFontForTarget(targetLanguage),
-              mutationSnapshot.fontParents, mutationSnapshot.cssFontTargets);
+              mutationSnapshot.fontParents, mutationSnapshot.cssFontTargets,
+              directionCommit);
           }
           if (plan.some(({ nodeData }) => Array.isArray(nodeData.renderedPath)
             && !isSelectRenderedPathCurrent(element, nodeData.node, nodeData.renderedPath))) {
@@ -638,6 +657,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
             plan.map(({ translatedText }) => translatedText).join(''),
             translationToken
           );
+          directionCommit.commit();
         } catch (error) {
           parent.invalid = true;
           parent.applied = false;
@@ -863,7 +883,8 @@ export class DomTranslatorAdapter extends ResourceTracker {
           element,
           this.currentSessionId,
           this.currentEntropy,
-          getFontForTarget(group.effectiveTargetLanguage || targetLanguage)
+          getFontForTarget(group.effectiveTargetLanguage || targetLanguage),
+          directionProtection
         );
         this._commitBlockGroup(group, reconstruction, translatedBlock, processedUids, token);
       };
@@ -1190,7 +1211,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
       if (result?.success) settleTerminalParents(translationToken);
 
       const finalResult = await this._finalizeTranslation({
-        result, element, elementId, onComplete, sessionId, translationToken, committedParentCount, totalParentCount: getCurrentOutcome().totalParentCount, shadowSpanning
+        result, element, elementId, onComplete, sessionId, translationToken, committedParentCount, totalParentCount: getCurrentOutcome().totalParentCount
       });
 
       // --- Phase 6 Shadow Mode Validation Gate ---
@@ -1299,6 +1320,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
           this._cleanupCurrentSession(true, translationToken);
         }
       } finally {
+        directionProtection?.dispose();
         translationToken?.resolveSettled();
       }
     }
@@ -1402,7 +1424,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     );
   }
 
-  _applyTranslationToNode(textNode, translatedText, targetLanguage, rootElement, translationFontFamily = null, fontParents = null, cssFontTargets = null) {
+  _applyTranslationToNode(textNode, translatedText, targetLanguage, rootElement, translationFontFamily = null, fontParents = null, cssFontTargets = null, directionCommit = null) {
     if (!textNode || !translatedText) return;
     
     // Safety check: extract string content
@@ -1419,8 +1441,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     // OPTIMIZATION: Preserve ZWNJ, Tatweel, Dashes and BiDi marks if the provider 
     // returned a "cleaned" version of the same text.
     // We ignore: ZWSP(\u200b), ZWNJ(\u200c), ZWJ(\u200d), LRM(\u200e), RLM(\u200f), BOM(\ufeff), Tatweel(\u0640), EnDash(\u2013), EmDash(\u2014)
-    const normalizeForComparison = (s) => s ? s.replace(/[\u200b-\u200f\uFEFF\u0640\u2013\u2014]/g, '').replace(/\s+/g, ' ').trim() : '';
-    const isFunctionallyIdentical = normalizeForComparison(finalTranslation) === normalizeForComparison(trimmedOriginal);
+    const isFunctionallyIdentical = isSourceTextEquivalent(trimmedOriginal, finalTranslation);
     if (isFunctionallyIdentical) {
       finalTranslation = trimmedOriginal;
     } else {
@@ -1435,7 +1456,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
 
     // BiDi Text & Punctuation Support (Conditional & Context-Aware)
     let finalValue;
-    if (this._shouldInjectBidi(textNode, finalTranslation)) {
+    if (!isFunctionallyIdentical && this._shouldInjectBidi(textNode, finalTranslation)) {
       const detectedDir = DirectionManager.detectDirectionFromContent(finalTranslation);
       const bidiMark = detectedDir === 'rtl' ? DirectionManager.BIDI_MARKS.RLM : DirectionManager.BIDI_MARKS.LRM;
       finalValue = leadingWhitespace + bidiMark + finalTranslation + bidiMark + trailingWhitespace;
@@ -1448,12 +1469,16 @@ export class DomTranslatorAdapter extends ResourceTracker {
     // Register only after the DOM write so cache validation reflects the value actually applied.
     hoverPreviewLookup.add(textNode, originalText, textNode.nodeValue);
 
-    if (!(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode))) {
+    if (!isFunctionallyIdentical && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode))) {
       this._applyTranslationFont(textNode, translationFontFamily, fontParents, cssFontTargets);
     }
-    DirectionManager.applyNodeDirection(textNode, targetLanguage, rootElement, {
-      shadowAware: isSelectShadowNode(textNode) || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode)),
-    });
+    if (!isFunctionallyIdentical && directionCommit?.canFormat(textNode)) {
+      DirectionManager.applyNodeDirection(textNode, targetLanguage, rootElement, {
+        shadowAware: isSelectShadowNode(textNode) || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode)),
+        blockedContainers: directionCommit.blockedContainersFor(textNode),
+        selectElementDirectionForContainer: (container, fallback) => directionCommit.directionFor(container, fallback),
+      });
+    }
   }
 
   _applyTranslationFont(textNode, fontFamily, fontParents, cssFontTargets) {
@@ -1693,7 +1718,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     }
   }
 
-  async _finalizeTranslation({ result, element, elementId, onComplete, sessionId, translationToken, committedParentCount = 0, totalParentCount = 0, shadowSpanning = false }) {
+  async _finalizeTranslation({ result, element, elementId, onComplete, sessionId, translationToken, committedParentCount = 0, totalParentCount = 0 }) {
     this._assertCurrentTranslationContext(translationToken);
 
     const translationOutcome = {
@@ -1740,18 +1765,8 @@ export class DomTranslatorAdapter extends ResourceTracker {
       ? resultTarget
       : null;
     
-    // Non-streaming fallback already applied translations in _handleDirectResponse
-    
-      if (finalTarget && !shadowSpanning && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(element))) {
-        const directionSnapshot = DirectionManager.captureElementDirectionState(element);
-        DirectionManager.applyElementDirection(element, finalTarget);
-        const auxiliaryRecords = createAuxiliaryOwnershipRecords({
-          directionSnapshots: directionSnapshot ? [directionSnapshot] : [],
-        });
-        if (auxiliaryRecords.length > 0) {
-          this._publishCommittedOwnership([], auxiliaryRecords);
-        }
-      }
+    // Direction formatting is applied per changed unit; broad root formatting
+    // could also change unchanged, pending, or failed source units.
     
     // Update the existing state entry with finalized metadata
     this._assertCurrentTranslationContext(translationToken);
