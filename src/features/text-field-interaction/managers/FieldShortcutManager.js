@@ -15,6 +15,7 @@ import { captureFieldTranslationSource } from '@/features/text-field-interaction
 import { isFieldTranslationRequestError } from '@/handlers/smart-translation/translationErrorOwnership.js';
 import { getFieldTranslationErrorPresentation } from '@/features/text-field-interaction/utils/FieldTranslationErrorPresenter.js';
 import { matchesShortcutEvent, parseShortcut } from '@/core/managers/content/shortcuts/shortcutKeys.js';
+import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
 import {
   findTextField,
   getDeepActiveElement,
@@ -27,7 +28,7 @@ const SHORTCUT_EVENT_CONTEXT = Symbol.for('translate-it.shortcut-event-context')
 
 export class FieldShortcutManager {
   constructor() {
-    this.key = 'Ctrl+/';
+    this.key = TEXT_FIELD_SHORTCUT;
     this.description = 'Translate text in active field using keyboard shortcut';
     this.translationHandler = null;
     this.featureManager = null;
@@ -69,7 +70,7 @@ export class FieldShortcutManager {
    * Update shortcut from settings
    */
   updateShortcut() {
-    this.currentShortcut = settingsManager.get('TEXT_FIELD_SHORTCUT', 'Ctrl+/');
+    this.currentShortcut = settingsManager.get('TEXT_FIELD_SHORTCUT', TEXT_FIELD_SHORTCUT);
     this.parsedShortcut = this.parseShortcut(this.currentShortcut);
     this.logger.debug('Updated shortcut:', this.currentShortcut, this.parsedShortcut);
   }
@@ -81,7 +82,7 @@ export class FieldShortcutManager {
    */
   parseShortcut(shortcut) {
     if (!shortcut || typeof shortcut !== 'string') {
-      return this.parseShortcut('Ctrl+/'); // fallback
+      return this.parseShortcut(TEXT_FIELD_SHORTCUT); // fallback
     }
 
     return parseShortcut(shortcut);
@@ -261,7 +262,7 @@ export class FieldShortcutManager {
       };
 
     } catch (error) {
-      this.logger.warn('Error in Ctrl+/ handler:', error);
+      this.logger.warn('Error in text-field shortcut handler:', error);
 
       const failure = (message = 'Shortcut execution failed') => ({
         success: false,
@@ -361,7 +362,7 @@ export class FieldShortcutManager {
    * @returns {string} Current shortcut
    */
   getCurrentShortcut() {
-    return this.currentShortcut || 'Ctrl+/';
+    return this.currentShortcut || TEXT_FIELD_SHORTCUT;
   }
 
   /**

@@ -1026,7 +1026,7 @@
     "message": "Enable shortcut for text fields"
   },
   "enable_shortcut_for_text_fields_description": {
-    "message": "Allow using the Ctrl+/ keyboard shortcut to trigger translation when inside a text field."
+    "message": "Allow using the Ctrl+Shift+? keyboard shortcut to trigger translation inside a text field."
   },
   "translate_with_select_element_label": {
     "message": "Enable translation via select element"

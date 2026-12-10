@@ -1026,7 +1026,7 @@
     "message": "テキストフィールドのショートカットを有効にする"
   },
   "enable_shortcut_for_text_fields_description": {
-    "message": "テキストフィールド内でCtrl+/ショートカットを使って翻訳を呼び出せます。"
+    "message": "Ctrl+Shift+? のショートカットを使って、テキストフィールド内で翻訳を呼び出せます。"
   },
   "translate_with_select_element_label": {
     "message": "要素選択による翻訳を有効にする"

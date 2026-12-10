@@ -114,7 +114,7 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue"]);
 
 const { t } = useUnifiedI18n();
-const modifierKeys = ["Ctrl", "Alt", "Shift", "Cmd"];
+const modifierKeys = ["Ctrl", "Alt", "Option", "Shift", "Cmd"];
 const isRecording = ref(false);
 const currentKeys = ref([]);
 const pickerRef = ref(null);
@@ -237,6 +237,7 @@ const formatKey = (key) => {
     Alt: "Alt",
     Shift: "Shift",
     Cmd: "⌘",
+    Option: "⌥",
     Space: "Space",
   };
   return keyMap[key] || key;

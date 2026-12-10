@@ -1,7 +1,10 @@
+import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
+
 const MODIFIER_ALIASES = {
   ctrl: 'ctrl',
   control: 'ctrl',
   alt: 'alt',
+  option: 'alt',
   shift: 'shift',
   meta: 'meta',
   cmd: 'meta',
@@ -14,7 +17,7 @@ function normalizeKey(key) {
 }
 
 export function parseShortcut(shortcut) {
-  const parts = String(shortcut || 'Ctrl+/').split('+');
+  const parts = String(shortcut || TEXT_FIELD_SHORTCUT).split('+');
   if (parts.length > 1 && parts.at(-1) === '' && parts.at(-2) === '') {
     parts.splice(-2, 2, '+');
   }

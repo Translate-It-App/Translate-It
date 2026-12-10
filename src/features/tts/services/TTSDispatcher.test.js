@@ -60,7 +60,8 @@ vi.mock('@/shared/constants/tts.js', () => ({
   TTS_ENGINES: { GOOGLE: 'google', EDGE: 'edge' },
 }));
 
-vi.mock('@/shared/constants/core.js', () => ({
+vi.mock('@/shared/constants/core.js', async (importOriginal) => ({
+  ...(await importOriginal()),
   AUTO_DETECT_VALUE: 'auto',
 }));
 

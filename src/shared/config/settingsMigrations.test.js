@@ -61,16 +61,20 @@ describe('Settings Migrations', () => {
   });
 
   it('preserves existing text field shortcut preferences during defaults migration', async () => {
-    const currentSettings = {
-      ENABLE_SHORTCUT_FOR_TEXT_FIELDS: true,
-      TEXT_FIELD_SHORTCUT: 'Alt+T'
-    };
-    const { updates } = await runSettingsMigrations(currentSettings);
+    for (const shortcut of ['Alt+T', 'Ctrl+/', 'Ctrl+Alt+/', 'Cmd+Option+/']) {
+      for (const enabled of [true, false]) {
+        const currentSettings = {
+          ENABLE_SHORTCUT_FOR_TEXT_FIELDS: enabled,
+          TEXT_FIELD_SHORTCUT: shortcut
+        };
+        const { updates } = await runSettingsMigrations(currentSettings);
 
-    expect(updates.ENABLE_SHORTCUT_FOR_TEXT_FIELDS).toBeUndefined();
-    expect(updates.TEXT_FIELD_SHORTCUT).toBeUndefined();
-    expect(currentSettings.ENABLE_SHORTCUT_FOR_TEXT_FIELDS).toBe(true);
-    expect(currentSettings.TEXT_FIELD_SHORTCUT).toBe('Alt+T');
+        expect(updates.ENABLE_SHORTCUT_FOR_TEXT_FIELDS).toBeUndefined();
+        expect(updates.TEXT_FIELD_SHORTCUT).toBeUndefined();
+        expect(currentSettings.ENABLE_SHORTCUT_FOR_TEXT_FIELDS).toBe(enabled);
+        expect(currentSettings.TEXT_FIELD_SHORTCUT).toBe(shortcut);
+      }
+    }
   });
 
   it('removes legacy and canonical Page Bilingual keys without changing other modes', async () => {
