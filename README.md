@@ -66,7 +66,7 @@ Powered by **10+ translation providers**, Translate It focuses on privacy, flexi
 | **Screen Capture & OCR** | Capture and translate text from images, videos, PDFs, or other non-selectable content. |
 | **Mouse Hover** | Translate words, sentences, or text containers directly on hover. |
 | **Desktop & Mobile FAB** | Quick access to translation tools through a draggable floating action button. |
-| **In-Field (Ctrl+/)** | Translate text directly inside editable fields before sending it. |
+| **In-Field (Ctrl+Shift+?)** | Translate text directly inside editable fields before sending it. |
 | **Dictionary & TTS** | Look up words and listen to source or translated text. |
 | **History & Export** | Keep translation history and export it for later use. |
 

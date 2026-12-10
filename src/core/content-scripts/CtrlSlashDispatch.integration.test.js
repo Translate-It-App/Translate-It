@@ -107,6 +107,7 @@ vi.mock('@/shared/messaging/core/MessagingCore.js', () => ({
 }));
 
 vi.mock('@/shared/config/config.js', () => ({
+  CONFIG: { TEXT_FIELD_SHORTCUT: 'Ctrl+Shift+?' },
   TranslationMode: { Field: 'field' },
   getEffectiveProviderAsync: vi.fn(() => Promise.resolve('provider')),
 }));
@@ -161,7 +162,7 @@ function configureSettings() {
     if (mocks.settingValues.has(key)) return mocks.settingValues.get(key);
     if (key === 'EXTENSION_ENABLED') return true;
     if (key === 'ENABLE_SHORTCUT_FOR_TEXT_FIELDS') return true;
-    if (key === 'TEXT_FIELD_SHORTCUT') return 'Ctrl+/';
+    if (key === 'TEXT_FIELD_SHORTCUT') return 'Ctrl+Shift+?';
     if (key === 'SOURCE_LANGUAGE') return 'auto';
     if (key === 'TARGET_LANGUAGE') return 'fa';
     return fallback;
@@ -180,13 +181,13 @@ async function changeSettingAndWait(key, value) {
   )));
 }
 
-function createEvent(key = '/', modifiers = {}) {
+function createEvent(key = '?', modifiers = {}) {
   return new KeyboardEvent('keydown', {
     key,
-    code: key === '/' ? 'Slash' : `Key${key.toUpperCase()}`,
-    ctrlKey: modifiers.ctrlKey ?? key === '/',
+    code: ['/', '?'].includes(key) ? 'Slash' : `Key${key.toUpperCase()}`,
+    ctrlKey: modifiers.ctrlKey ?? key === '?',
     altKey: modifiers.altKey ?? false,
-    shiftKey: modifiers.shiftKey ?? false,
+    shiftKey: modifiers.shiftKey ?? key === '?',
     metaKey: modifiers.metaKey ?? false,
     repeat: modifiers.repeat ?? false,
     bubbles: true,
@@ -198,7 +199,7 @@ function dispatchFieldEvent(target, event) {
   target.dispatchEvent(event);
 }
 
-describe('Ctrl+/ dispatch characterization', () => {
+describe('Ctrl+Shift+? dispatch characterization', () => {
   let coordinator;
   let handler;
   let featureManager;
@@ -241,7 +242,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     await coordinator.initialize();
   }
 
-  it('dispatches one activated Ctrl+/ through canonical ownership', async () => {
+  it('dispatches one activated Ctrl+Shift+? through canonical ownership', async () => {
     await activateShortcutWiring();
     const event = createEvent();
     const preventDefault = vi.spyOn(event, 'preventDefault');
@@ -262,7 +263,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     expect(stopImmediatePropagation).toHaveBeenCalled();
   });
 
-  it('scales one canonical execution per separate physical Ctrl+/ event', async () => {
+  it('scales one canonical execution per separate Ctrl+Shift+? event', async () => {
     await activateShortcutWiring();
 
     dispatchFieldEvent(textarea, createEvent());
@@ -438,10 +439,10 @@ describe('Ctrl+/ dispatch characterization', () => {
 
   it('moves the registered shortcut when the setting changes', async () => {
     await activateShortcutWiring();
-    const fieldShortcut = shortcutManager.shortcuts.get('Ctrl+/');
+    const fieldShortcut = shortcutManager.shortcuts.get('Ctrl+Shift+?');
     changeSetting('TEXT_FIELD_SHORTCUT', 'Alt+T');
 
-    expect(shortcutManager.shortcuts.has('Ctrl+/')).toBe(false);
+    expect(shortcutManager.shortcuts.has('Ctrl+Shift+?')).toBe(false);
     expect(shortcutManager.shortcuts.get('Alt+t')).toBe(fieldShortcut);
     expect(shortcutManager.shortcuts.has('escape')).toBe(true);
     expect(shortcutManager.shortcuts.has('a')).toBe(false);
@@ -472,7 +473,7 @@ describe('Ctrl+/ dispatch characterization', () => {
     await activateShortcutWiring();
     const fieldShortcut = shortcutManager.ctrlSlashShortcut;
 
-    expect(shortcutManager.shortcuts.has('Ctrl+/')).toBe(false);
+    expect(shortcutManager.shortcuts.has('Ctrl+Shift+?')).toBe(false);
     expect(shortcutManager.shortcuts.get('Alt+t')).toBe(fieldShortcut);
 
     dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true }));

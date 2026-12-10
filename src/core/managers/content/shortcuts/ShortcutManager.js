@@ -1,6 +1,6 @@
 /**
  * Shortcut Manager - Modular keyboard shortcut system for content scripts
- * Handles ESC, Ctrl+/, and other shortcuts in an organized manner
+ * Handles ESC, the configured text-field shortcut, and other shortcuts
  */
 
 import { getScopedLogger } from '@/shared/logging/logger.js';
@@ -8,6 +8,7 @@ import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { KeyboardStateManager } from '../KeyboardStateManager.js';
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { canonicalShortcutKey, shortcutKeyForEvent } from './shortcutKeys.js';
+import { CONFIG } from '@/shared/config/config.js';
 
 export class ShortcutManager extends ResourceTracker {
   constructor() {
@@ -82,7 +83,7 @@ export class ShortcutManager extends ResourceTracker {
     this.revertShortcut = new RevertShortcut();
     this.registerShortcut('Escape', this.revertShortcut);
     
-    // Register Ctrl+/ shortcut for translation (will be updated dynamically)
+    // Register the configured text-field shortcut for translation.
     const ctrlSlashShortcut = new FieldShortcutManager();
     const currentShortcut = await this.getCurrentFieldShortcut();
     this.ctrlSlashShortcut = ctrlSlashShortcut;
@@ -142,7 +143,7 @@ export class ShortcutManager extends ResourceTracker {
       });
 
       // Reconcile after subscribing to cover changes made during FieldShortcutManager initialization.
-      const currentShortcut = settingsManager.get('TEXT_FIELD_SHORTCUT', 'Ctrl+/');
+      const currentShortcut = settingsManager.get('TEXT_FIELD_SHORTCUT', CONFIG.TEXT_FIELD_SHORTCUT);
       this.rebindFieldShortcut(currentShortcut);
       this.logger.debug(`Initial text field shortcut: ${currentShortcut}`);
 
@@ -184,15 +185,15 @@ export class ShortcutManager extends ResourceTracker {
   async getCurrentFieldShortcut() {
     try {
       const { settingsManager } = await import('@/shared/managers/SettingsManager.js');
-      return settingsManager.get('TEXT_FIELD_SHORTCUT', 'Ctrl+/');
+      return settingsManager.get('TEXT_FIELD_SHORTCUT', CONFIG.TEXT_FIELD_SHORTCUT);
     } catch {
-      return 'Ctrl+/';
+      return CONFIG.TEXT_FIELD_SHORTCUT;
     }
   }
 
   /**
    * Register a shortcut handler
-   * @param {string} key - Key combination (e.g., 'Escape', 'Ctrl+/', 'Alt+t')
+   * @param {string} key - Key combination (e.g., 'Escape', 'Ctrl+Shift+?', 'Alt+t')
    * @param {Object} handler - Shortcut handler instance
    */
   registerShortcut(key, handler) {
@@ -225,13 +226,12 @@ export class ShortcutManager extends ResourceTracker {
     if (!this.initialized) return;
 
     // Build key combination string
-    const keyCombo = shortcutKeyForEvent(event);
-
+    let keyCombo = shortcutKeyForEvent(event);
+    let handler = this.shortcuts.get(keyCombo);
     // If empty key combo (modifier only), ignore
     if (!keyCombo) return;
 
     // Check if we have a handler for this key combination
-    const handler = this.shortcuts.get(keyCombo);
     if (!handler) return;
 
     this.logger.debug(`Processing shortcut: ${keyCombo}`);

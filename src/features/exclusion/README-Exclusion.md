@@ -67,7 +67,7 @@ await handler.deactivate(); // غیرفعال‌سازی
 ### 4. Shortcut (`shortcut`)
 - **Setting**: `ENABLE_SHORTCUT_FOR_TEXT_FIELDS`
 - **Handler**: `ShortcutHandler`
-- **عملکرد**: میانبر Ctrl+/ برای ترجمه
+- **عملکرد**: میانبر Ctrl+Shift+? برای ترجمه
 
 ## Debugging
 

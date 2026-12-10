@@ -1182,7 +1182,7 @@ const handleFabDrawerKeydown = (e) => {
 // Text Fields
 const translateOnTextFields = createSetting('TRANSLATE_ON_TEXT_FIELDS', false)
 const enableShortcutForTextFields = createSetting('ENABLE_SHORTCUT_FOR_TEXT_FIELDS', false)
-const textFieldShortcut = createSetting('TEXT_FIELD_SHORTCUT', 'Ctrl+/')
+const textFieldShortcut = createSetting('TEXT_FIELD_SHORTCUT', CONFIG.TEXT_FIELD_SHORTCUT)
 const textFieldMode = createSetting('COPY_REPLACE', 'copy', {
   transformGet: (v) => v === 'replace' ? 'replace' : 'copy'
 })

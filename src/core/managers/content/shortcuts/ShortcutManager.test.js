@@ -5,7 +5,9 @@ vi.mock('@/shared/logging/logConstants.js', () => ({
 }));
 
 vi.mock('@/shared/logging/logger.js', () => ({
-  getScopedLogger: vi.fn(() => ({ debug: vi.fn(), error: vi.fn(), operation: vi.fn() })),
+  getScopedLogger: vi.fn(() => ({
+    debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), operation: vi.fn(),
+  })),
 }));
 
 vi.mock('@/core/memory/ResourceTracker.js', () => ({
@@ -44,12 +46,14 @@ describe('ShortcutManager event consumption', () => {
     expect(stopImmediatePropagation).not.toHaveBeenCalled();
   });
 
-  it('preserves consuming behavior for existing handlers', async () => {
+  it('dispatches and consumes the default logical question-mark shortcut', async () => {
     const manager = new ShortcutManager();
     manager.initialized = true;
     const execute = vi.fn();
-    manager.registerShortcut('Ctrl+/', { shouldExecute: vi.fn(async () => true), execute });
-    const event = new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true, cancelable: true });
+    manager.registerShortcut('Ctrl+Shift+?', { shouldExecute: vi.fn(async () => true), execute });
+    const event = new KeyboardEvent('keydown', {
+      key: '?', code: 'Slash', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    });
 
     await manager.handleKeyboardEvent(event);
 
@@ -73,6 +77,32 @@ describe('ShortcutManager event consumption', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(manager.buildKeyCombo(new KeyboardEvent('keydown', { key: 'T', metaKey: true, shiftKey: true })))
       .toBe('Shift+Meta+t');
+  });
+
+  it('dispatches custom logical punctuation from a Slash physical key', async () => {
+    const manager = new ShortcutManager();
+    manager.initialized = true;
+    const execute = vi.fn();
+    manager.registerShortcut('Ctrl+Shift+?', { shouldExecute: vi.fn(async () => true), execute });
+
+    await manager.handleKeyboardEvent(new KeyboardEvent('keydown', {
+      key: '?', code: 'Slash', ctrlKey: true, shiftKey: true, cancelable: true,
+    }));
+
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues dispatching a previously configured Ctrl+/ logical shortcut', async () => {
+    const manager = new ShortcutManager();
+    manager.initialized = true;
+    const execute = vi.fn();
+    manager.registerShortcut('Ctrl+/', { shouldExecute: vi.fn(async () => true), execute });
+
+    await manager.handleKeyboardEvent(new KeyboardEvent('keydown', {
+      key: '/', code: 'Slash', ctrlKey: true, cancelable: true,
+    }));
+
+    expect(execute).toHaveBeenCalledTimes(1);
   });
 
   it('dispatches Ctrl+Space using a stable canonical map key', async () => {
@@ -117,7 +147,7 @@ describe('ShortcutManager event consumption', () => {
     manager.revertShortcut = { cleanup: vi.fn() };
     const fieldShortcut = { cleanup: vi.fn() };
     manager.registerShortcut('Escape', manager.revertShortcut);
-    manager.registerShortcut('Ctrl+/', fieldShortcut);
+    manager.registerShortcut('Ctrl+Shift+?', fieldShortcut);
 
     manager.cleanup();
 

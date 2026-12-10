@@ -5,7 +5,7 @@
 The Text Field Interaction feature handles user interactions with text input fields, providing two main functionalities:
 
 1. **Text Field Icon**: Shows a translation icon when users focus on editable text fields
-2. **Ctrl+/ Shortcut**: Allows quick translation of text field content using keyboard shortcut
+2. **Shortcut**: `Ctrl+Shift+?` on all platforms
 
 ## 🏗️ Architecture
 
@@ -14,7 +14,7 @@ The Text Field Interaction feature handles user interactions with text input fie
 
 ### Managers  
 - `TextFieldIconManager.js` - Manages icon lifecycle, positioning, and events
-- `FieldShortcutManager.js` - Handles Ctrl+/ keyboard shortcut functionality
+- `FieldShortcutManager.js` - Handles the platform-specific text-field shortcut
 
 ### Composables
 - `useTextFieldIcon.js` - Vue composable for icon state management
@@ -56,8 +56,8 @@ The Text Field Interaction feature handles user interactions with text input fie
   - Clickable to trigger translation
   - Responsive to different field sizes
 
-### Ctrl+/ Shortcut
-- **Trigger**: Ctrl+/ (or Cmd+/ on Mac) in any editable field
+### Text-field shortcut
+- **Trigger**: Ctrl+Shift+? in an editable field
 - **Behavior**:
   - Validates field has content
   - Checks if translation is not already in progress
@@ -89,7 +89,7 @@ This feature integrates with the **Memory Garbage Collector** system to prevent 
 The feature respects these configuration flags:
 - `EXTENSION_ENABLED` - Overall extension enable/disable
 - `TEXT_FIELDS` - Text field icon feature toggle
-- `SHORTCUT_TEXT_FIELDS` - Ctrl+/ shortcut feature toggle
+- `ENABLE_SHORTCUT_FOR_TEXT_FIELDS` - shortcut feature toggle (disabled by default)
 
 ## 🚀 Integration
 

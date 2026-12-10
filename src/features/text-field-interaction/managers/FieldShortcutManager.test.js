@@ -49,7 +49,7 @@ vi.mock('@/shared/error-management/ErrorHandler.js', () => ({
 vi.mock('@/shared/managers/SettingsManager.js', () => ({
   settingsManager: {
     get: vi.fn((key, def) => {
-      if (key === 'TEXT_FIELD_SHORTCUT') return 'Ctrl+/';
+      if (key === 'TEXT_FIELD_SHORTCUT') return 'Ctrl+Shift+?';
       if (key === 'EXTENSION_ENABLED') return true;
       if (key === 'ENABLE_SHORTCUT_FOR_TEXT_FIELDS') return true;
       return def;
@@ -90,7 +90,7 @@ describe('FieldShortcutManager', () => {
     return manager.execute(event);
   };
   const createShortcutEvent = (origin = document.activeElement) => {
-    const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
+    const event = new KeyboardEvent('keydown', { ctrlKey: true, shiftKey: true, key: '?' });
     vi.spyOn(event, 'composedPath').mockReturnValue([origin]);
     return event;
   };
@@ -103,7 +103,7 @@ describe('FieldShortcutManager', () => {
     
     // Re-apply default mock implementations
     vi.mocked(settingsManager.get).mockImplementation((key, def) => {
-      if (key === 'TEXT_FIELD_SHORTCUT') return 'Ctrl+/';
+      if (key === 'TEXT_FIELD_SHORTCUT') return 'Ctrl+Shift+?';
       if (key === 'EXTENSION_ENABLED') return true;
       if (key === 'ENABLE_SHORTCUT_FOR_TEXT_FIELDS') return true;
       return def;
@@ -115,13 +115,13 @@ describe('FieldShortcutManager', () => {
 
   describe('parseShortcut', () => {
     it('should parse simple shortcut', () => {
-      const parsed = manager.parseShortcut('Ctrl+/');
+      const parsed = manager.parseShortcut('Ctrl+Shift+?');
       expect(parsed).toEqual({
         ctrl: true,
         alt: false,
-        shift: false,
+        shift: true,
         meta: false,
-        key: '/'
+        key: '?'
       });
     });
 
@@ -161,7 +161,7 @@ describe('FieldShortcutManager', () => {
       
       expect(newManager.initialized).toBe(true);
       expect(newManager.featureManager).toBe(featureManager);
-      expect(newManager.currentShortcut).toBe('Ctrl+/');
+      expect(newManager.currentShortcut).toBe('Ctrl+Shift+?');
     });
 
     it('should subscribe to settings changes', () => {
@@ -190,15 +190,16 @@ describe('FieldShortcutManager', () => {
   });
 
   describe('isShortcutEvent', () => {
-    it('should match Ctrl+/', () => {
-      const event = new KeyboardEvent('keydown', { ctrlKey: true, key: '/' });
+    it('should match Ctrl+Shift+?', () => {
+      const event = new KeyboardEvent('keydown', { ctrlKey: true, shiftKey: true, key: '?' });
       expect(manager.isShortcutEvent(event)).toBe(true);
     });
 
     it('should NOT match if modifier missing', () => {
       const event = new KeyboardEvent('keydown', {
         ctrlKey: false,
-        key: '/'
+        shiftKey: true,
+        key: '?'
       });
       expect(manager.isShortcutEvent(event)).toBe(false);
     });
@@ -206,6 +207,7 @@ describe('FieldShortcutManager', () => {
     it('should NOT match if key differs', () => {
       const event = new KeyboardEvent('keydown', {
         ctrlKey: true,
+        shiftKey: true,
         key: 'a'
       });
       expect(manager.isShortcutEvent(event)).toBe(false);
@@ -214,7 +216,8 @@ describe('FieldShortcutManager', () => {
     it('should return false for repeat events', () => {
       const event = new KeyboardEvent('keydown', {
         ctrlKey: true,
-        key: '/',
+        shiftKey: true,
+        key: '?',
         repeat: true
       });
       expect(manager.isShortcutEvent(event)).toBe(false);
@@ -669,7 +672,9 @@ describe('FieldShortcutManager', () => {
       field.value = 'page content';
       document.body.append(field);
       field.focus();
-      const event = new KeyboardEvent('keydown', { bubbles: true, ctrlKey: true, key: '/' });
+      const event = new KeyboardEvent('keydown', {
+        bubbles: true, ctrlKey: true, shiftKey: true, key: '?',
+      });
       vi.spyOn(event, 'composedPath').mockReturnValue([]);
       field.dispatchEvent(event);
 

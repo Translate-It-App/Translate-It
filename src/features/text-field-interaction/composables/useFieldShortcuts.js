@@ -8,6 +8,8 @@ import { useTextFieldInteractionStore } from '../stores/textFieldInteraction.js'
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { useResourceTracker } from '@/composables/core/useResourceTracker.js';
+import { CONFIG } from '@/shared/config/config.js';
+import { parseShortcut } from '@/core/managers/content/shortcuts/shortcutKeys.js';
 
 export function useFieldShortcuts() {
   // Use the new Vue composable for automatic cleanup
@@ -18,7 +20,7 @@ export function useFieldShortcuts() {
   const isProcessing = ref(false);
   const lastShortcutTime = ref(0);
   const shortcutManager = ref(null);
-  const currentShortcut = ref('Ctrl+/');
+  const currentShortcut = ref(CONFIG.TEXT_FIELD_SHORTCUT);
   
   // Computed properties
   const canExecuteShortcuts = computed(() => 
@@ -93,7 +95,7 @@ export function useFieldShortcuts() {
       isProcessing.value = true;
       store.incrementShortcutAttempt();
       
-      logger.debug('Processing Ctrl+/ shortcut');
+      logger.debug('Processing text-field shortcut');
       
       // Check if shortcut should be executed
       const shouldExecute = await shortcutManager.value.shouldExecute(event);
@@ -152,10 +154,14 @@ export function useFieldShortcuts() {
    */
   const createMockEvent = () => {
     if (!shortcutManager.value || typeof shortcutManager.value.getCurrentShortcut !== 'function') {
-      // Fallback to Ctrl+/
+      const parsed = parseShortcut(CONFIG.TEXT_FIELD_SHORTCUT);
       return new KeyboardEvent('keydown', {
-        key: '/',
-        ctrlKey: true,
+        key: parsed.key || '/',
+        code: parsed.key === '/' ? 'Slash' : undefined,
+        ctrlKey: parsed.ctrl,
+        altKey: parsed.alt,
+        shiftKey: parsed.shift,
+        metaKey: parsed.meta,
         bubbles: true,
         cancelable: true
       });
@@ -226,7 +232,7 @@ export function useFieldShortcuts() {
         initialized: shortcutManager.value.initialized,
         currentShortcut: typeof shortcutManager.value.getCurrentShortcut === 'function'
           ? shortcutManager.value.getCurrentShortcut()
-          : 'Ctrl+/'
+          : CONFIG.TEXT_FIELD_SHORTCUT
       } : null
     };
   };
