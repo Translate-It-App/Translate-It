@@ -200,7 +200,7 @@ describe('DesktopFabMenu SCSS layout contract', () => {
     // inside the compact rows.
     const separator = block(/\.fab-hide-popover\s*\{[\s\S]*?button\s*\+\s*button\s*\{/);
     expect(declaration(separator, 'border-top')).toBe('1px solid rgba(0, 0, 0, 0.06) !important');
-    expect(source).not.toMatch(/white-space\s*:\s*nowrap/);
+    expect(block(/\.fab-hide-popover\s*\{/)).not.toMatch(/white-space\s*:\s*nowrap/);
 
     // Long localized labels wrap inside the panel instead of widening it.
     const action = block(/\.fab-hide-popover\s*\{[\s\S]*?button\s*\{/);

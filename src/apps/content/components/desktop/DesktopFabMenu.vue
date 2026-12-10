@@ -94,6 +94,11 @@
             :aria-pressed="
               item.id === 'mouse_hover_toggle' ? isMouseHoverEnabled : null
             "
+            :aria-describedby="
+              item.id === 'mouse_hover_toggle' && mouseHoverTrigger
+                ? mouseHoverTriggerDescriptionId
+                : null
+            "
             :title="item.title"
             :onKeydown="
               item.id === 'mouse_hover_toggle'
@@ -156,6 +161,20 @@
             </div>
             <span class="fab-menu-item-text">
               {{ item.label }}
+            </span>
+            <span
+              v-if="item.id === 'mouse_hover_toggle' && mouseHoverTrigger"
+              class="ti-fab-trigger-keycap"
+              aria-hidden="true"
+            >
+              {{ mouseHoverTrigger.label }}
+            </span>
+            <span
+              v-if="item.id === 'mouse_hover_toggle' && mouseHoverTrigger"
+              :id="mouseHoverTriggerDescriptionId"
+              class="ti-fab-trigger-description"
+            >
+              {{ mouseHoverTrigger.description }}
             </span>
 
             <!-- Secondary Action (Auto-Translate Star Toggle) -->
@@ -471,6 +490,7 @@ import { useResourceTracker } from "@/composables/core/useResourceTracker";
 import { storageManager } from "@/shared/storage/core/StorageCore.js";
 import {
   getDesktopFabPositionAsync,
+  CONFIG,
   TranslationMode,
   SelectionTranslationMode,
 } from "@/shared/config/config.js";
@@ -481,7 +501,12 @@ import { useMouseHoverToggle } from "@/features/mouse-hover/composables/useMouse
 import useFabSelection from "@/apps/content/composables/useFabSelection.js";
 import ExclusionChecker from "@/features/exclusion/core/ExclusionChecker.js";
 import PageTranslationStatus from "@/components/shared/PageTranslationStatus.vue";
-import { deviceDetector } from "@/utils/browser/compatibility.js";
+import {
+  detectOS,
+  deviceDetector,
+  OS_PLATFORMS,
+} from "@/utils/browser/compatibility.js";
+import { getTriggerKeys } from "@/features/mouse-hover/ModifierTriggerController.js";
 import { getLanguageNameFromCode } from "@/shared/config/languageConstants.js";
 import {
   getProviderModeValidationError,
@@ -513,6 +538,47 @@ const mobileStore = useMobileStore();
 const settingsStore = useSettingsStore();
 const { t } = useUnifiedI18n();
 const { handleError } = useErrorHandler();
+const mouseHoverTriggerDescriptionId =
+  `mouse-hover-trigger-description-${getCurrentInstance().uid}`;
+const mouseHoverTrigger = computed(() => {
+  const trigger =
+    settingsStore.settings?.MOUSE_HOVER_TRIGGER ?? CONFIG.MOUSE_HOVER_TRIGGER;
+  if (trigger === "hover") return null;
+
+  const platform = detectOS();
+  const [key] = getTriggerKeys(trigger, platform);
+  if (!key) return null;
+
+  const labels =
+    platform === OS_PLATFORMS.MAC
+      ? { Meta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧" }
+      : { Control: "Ctrl", Alt: "Alt", Shift: "Shift" };
+  const descriptionKeys = {
+    primary:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_primary_mac"
+        : "mouse_hover_trigger_primary",
+    control:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_control"
+        : "mouse_hover_trigger_primary",
+    alt:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_alt_mac"
+        : "mouse_hover_trigger_alt",
+    shift:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_shift_mac"
+        : "mouse_hover_trigger_shift",
+  };
+  return labels[key]
+    ? {
+        key,
+        label: labels[key],
+        description: `${t("mouse_hover_trigger_label")}: ${t(descriptionKeys[trigger])}`,
+      }
+    : null;
+});
 let isUnmounted = false;
 const animationFrameOwnerId = getCurrentInstance().uid;
 const tracker = useResourceTracker(`desktop-fab-menu-${animationFrameOwnerId}`);
