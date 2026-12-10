@@ -16,7 +16,7 @@ import {
   isTextFieldIconEligible
 } from '@/utils/dom/textFieldSelection.js';
 import { captureFieldTranslationSource } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
-import { CONFIG } from '@/shared/config/config.js';
+import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT, 'InteractionCoordinator');
 const SHORTCUT_EVENT_CONTEXT = Symbol.for('translate-it.shortcut-event-context');
@@ -166,7 +166,7 @@ class InteractionCoordinator {
   }
 
   async _handleKeyboardInteraction(event) {
-    const configuredShortcut = parseShortcut(settingsManager.get('TEXT_FIELD_SHORTCUT', CONFIG.TEXT_FIELD_SHORTCUT));
+    const configuredShortcut = parseShortcut(settingsManager.get('TEXT_FIELD_SHORTCUT', TEXT_FIELD_SHORTCUT));
     const isMainShortcut = matchesShortcutEvent(event, configuredShortcut);
     const isEscape = event.key === 'Escape' || event.code === 'Escape';
 

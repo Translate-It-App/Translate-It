@@ -6,6 +6,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { MessageContexts } from '@/shared/messaging/core/MessagingConstants.js';
 import { TRANSLATION_HTML, MOBILE_CONSTANTS, TTS_ENGINES } from './constants.js';
+import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
 import { isMobile } from '@/shared/utils/device.js';
 import { LIVE_DUBBING_PROVIDER_ID } from '@/features/live-dubbing/constants.js';
 import { resolveModeProvider } from '@/features/translation/utils/providerSelection.js';
@@ -95,7 +96,7 @@ export const CONFIG = {
   COPY_REPLACE: "replace", // "copy",
   REPLACE_SPECIAL_SITES: true,
   TIMEOUT: 30000,
-  TEXT_FIELD_SHORTCUT: 'Ctrl+Shift+?',
+  TEXT_FIELD_SHORTCUT,
   CHANGELOG_URL: "https://raw.githubusercontent.com/Translate-It-App/Translate-It/main/docs/Changelog.md",
 
   // --- Character Limits ---

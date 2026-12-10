@@ -8,7 +8,7 @@ import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { KeyboardStateManager } from '../KeyboardStateManager.js';
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { canonicalShortcutKey, shortcutKeyForEvent } from './shortcutKeys.js';
-import { CONFIG } from '@/shared/config/config.js';
+import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
 
 export class ShortcutManager extends ResourceTracker {
   constructor() {
@@ -143,7 +143,7 @@ export class ShortcutManager extends ResourceTracker {
       });
 
       // Reconcile after subscribing to cover changes made during FieldShortcutManager initialization.
-      const currentShortcut = settingsManager.get('TEXT_FIELD_SHORTCUT', CONFIG.TEXT_FIELD_SHORTCUT);
+      const currentShortcut = settingsManager.get('TEXT_FIELD_SHORTCUT', TEXT_FIELD_SHORTCUT);
       this.rebindFieldShortcut(currentShortcut);
       this.logger.debug(`Initial text field shortcut: ${currentShortcut}`);
 
@@ -185,9 +185,9 @@ export class ShortcutManager extends ResourceTracker {
   async getCurrentFieldShortcut() {
     try {
       const { settingsManager } = await import('@/shared/managers/SettingsManager.js');
-      return settingsManager.get('TEXT_FIELD_SHORTCUT', CONFIG.TEXT_FIELD_SHORTCUT);
+      return settingsManager.get('TEXT_FIELD_SHORTCUT', TEXT_FIELD_SHORTCUT);
     } catch {
-      return CONFIG.TEXT_FIELD_SHORTCUT;
+      return TEXT_FIELD_SHORTCUT;
     }
   }
 

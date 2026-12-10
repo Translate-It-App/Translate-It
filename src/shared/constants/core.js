@@ -5,6 +5,7 @@
 
 export const AUTO_DETECT_VALUE = "auto";
 export const DEFAULT_TARGET_LANGUAGE = "fa";
+export const TEXT_FIELD_SHORTCUT = 'Ctrl+Shift+?';
 
 // ===== GLOBAL REPOSITORY URLS =====
 export const REPO_URLS = {

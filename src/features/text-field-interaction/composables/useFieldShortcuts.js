@@ -8,7 +8,7 @@ import { useTextFieldInteractionStore } from '../stores/textFieldInteraction.js'
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { useResourceTracker } from '@/composables/core/useResourceTracker.js';
-import { CONFIG } from '@/shared/config/config.js';
+import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
 import { parseShortcut } from '@/core/managers/content/shortcuts/shortcutKeys.js';
 
 export function useFieldShortcuts() {
@@ -20,7 +20,7 @@ export function useFieldShortcuts() {
   const isProcessing = ref(false);
   const lastShortcutTime = ref(0);
   const shortcutManager = ref(null);
-  const currentShortcut = ref(CONFIG.TEXT_FIELD_SHORTCUT);
+  const currentShortcut = ref(TEXT_FIELD_SHORTCUT);
   
   // Computed properties
   const canExecuteShortcuts = computed(() => 
@@ -154,7 +154,7 @@ export function useFieldShortcuts() {
    */
   const createMockEvent = () => {
     if (!shortcutManager.value || typeof shortcutManager.value.getCurrentShortcut !== 'function') {
-      const parsed = parseShortcut(CONFIG.TEXT_FIELD_SHORTCUT);
+      const parsed = parseShortcut(TEXT_FIELD_SHORTCUT);
       return new KeyboardEvent('keydown', {
         key: parsed.key || '/',
         code: parsed.key === '/' ? 'Slash' : undefined,
@@ -232,7 +232,7 @@ export function useFieldShortcuts() {
         initialized: shortcutManager.value.initialized,
         currentShortcut: typeof shortcutManager.value.getCurrentShortcut === 'function'
           ? shortcutManager.value.getCurrentShortcut()
-          : CONFIG.TEXT_FIELD_SHORTCUT
+          : TEXT_FIELD_SHORTCUT
       } : null
     };
   };

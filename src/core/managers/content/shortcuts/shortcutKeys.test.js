@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONFIG } from '@/shared/config/config.js';
+import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
 import {
   canonicalShortcutKey,
   matchesShortcutEvent,
@@ -9,8 +9,8 @@ import {
 
 describe('text field shortcut defaults and matching', () => {
   it('uses the centralized default for parsing and canonicalization', () => {
-    expect(CONFIG.TEXT_FIELD_SHORTCUT).toBe('Ctrl+Shift+?');
-    expect(parseShortcut('')).toEqual(parseShortcut(CONFIG.TEXT_FIELD_SHORTCUT));
+    expect(TEXT_FIELD_SHORTCUT).toBe('Ctrl+Shift+?');
+    expect(parseShortcut('')).toEqual(parseShortcut(TEXT_FIELD_SHORTCUT));
     expect(canonicalShortcutKey('')).toBe('Ctrl+Shift+?');
     expect(canonicalShortcutKey('Ctrl+Shift+?')).toBe('Ctrl+Shift+?');
   });
