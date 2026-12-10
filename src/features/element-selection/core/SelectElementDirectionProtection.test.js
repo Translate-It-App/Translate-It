@@ -133,6 +133,35 @@ describe('Select Element direction protection', () => {
     expect(protection.prepareCommit([selected]).canFormat(selected)).toBe(true);
   });
 
+  it('observes relevant Shadow Roots even when they contain no captured text nodes', () => {
+    const host = document.createElement('x-host');
+    const selected = document.createTextNode('Captured');
+    host.append(selected);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const container = document.createElement('section');
+    shadow.append(container);
+    document.body.append(host);
+    const protection = createSelectElementDirectionProtection([selected], host);
+    container.append(document.createTextNode('New shadow text'));
+
+    expect(protection.prepareCommit([selected]).canFormat(selected)).toBe(false);
+  });
+
+  it('observes an empty descendant Shadow Root beside captured light-DOM text', () => {
+    const selectedRoot = document.createElement('div');
+    const capturedText = document.createTextNode('Captured page text');
+    const host = document.createElement('x-empty-shadow');
+    const shadowRoot = host.attachShadow({ mode: 'open' });
+    selectedRoot.append(capturedText, host);
+    document.body.append(selectedRoot);
+    const protection = createSelectElementDirectionProtection([capturedText], selectedRoot);
+
+    shadowRoot.append(document.createTextNode('New shadow content'));
+
+    expect(protection.prepareCommit([capturedText]).canFormat(capturedText)).toBe(false);
+    protection.dispose();
+  });
+
   it('does not permit a shared font container while another captured unit is pending', () => {
     const root = document.createElement('div');
     const changed = document.createTextNode('Changed');

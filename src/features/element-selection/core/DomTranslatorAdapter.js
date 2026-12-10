@@ -612,10 +612,11 @@ export class DomTranslatorAdapter extends ResourceTracker {
             isSourceTextEquivalent(nodeData.text.trim(), translatedText)
             || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(nodeData.node))
           ) return [];
+          const fontFamily = getFontForTarget(targetLanguage);
+          if (!fontFamily) return [];
           const target = getTranslationFontTarget(nodeData.node)
             || getSelectElementMixedFontTarget(nodeData.node);
-          const fontFamily = getFontForTarget(targetLanguage);
-          return target && fontFamily ? [{ node: nodeData.node, target, fontFamily }] : [];
+          return target ? [{ node: nodeData.node, target, fontFamily }] : [];
         });
         const fontTargetsToApply = directionCommit.fontTargetsForCommit(fontRequests);
         const directionElements = new Set();

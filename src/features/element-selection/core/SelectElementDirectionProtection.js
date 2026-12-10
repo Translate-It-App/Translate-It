@@ -1,4 +1,4 @@
-import { iterateSelectRenderedElementAncestors } from '../utils/shadowDom.js';
+import { iterateSelectRenderedElementAncestors, iterateSelectRenderedNodes } from '../utils/shadowDom.js';
 
 function isSameRenderedPath(node, capturedPath) {
   let index = 0;
@@ -40,6 +40,11 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
       if (current.nodeType === Node.ELEMENT_NODE && current.shadowRoot) {
         relevantSlotRoots.add(current.shadowRoot);
       }
+    }
+  }
+  if (rootElement) {
+    for (const node of iterateSelectRenderedNodes(rootElement)) {
+      if (node.nodeType === Node.DOCUMENT_FRAGMENT_NODE && node.host) relevantSlotRoots.add(node);
     }
   }
 
@@ -111,6 +116,7 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
           if (root?.host) observe(root, true);
         }
       }
+      for (const root of relevantSlotRoots) observe(root, true);
       for (const node of nodes) {
         for (let current = node; current; current = current.parentNode || current.host) {
           if ([Node.ELEMENT_NODE, Node.DOCUMENT_NODE, Node.DOCUMENT_FRAGMENT_NODE].includes(current.nodeType)) {

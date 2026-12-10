@@ -784,6 +784,9 @@ describe('DomTranslatorAdapter', () => {
 
     it('continues translation when font settings fail and does not read font family while disabled', async () => {
       const { getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
+      const fontPolicy = await import('@/shared/fonts/TranslationFontPolicy.js');
+      const getFontTarget = vi.spyOn(fontPolicy, 'getTranslationFontTarget');
+      const getMixedFontTarget = vi.spyOn(fontPolicy, 'getSelectElementMixedFontTarget');
       getSelectElementUseTranslationFontAsync.mockResolvedValueOnce(false);
       contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
         success: true,
@@ -797,6 +800,10 @@ describe('DomTranslatorAdapter', () => {
       expect(testElement.style.getPropertyValue('font-family')).toBe('');
       expect(testElement.hasAttribute('data-ti-select-font-target')).toBe(false);
       expect(getTranslationFontFamilyAsync).not.toHaveBeenCalled();
+      expect(getFontTarget).not.toHaveBeenCalled();
+      expect(getMixedFontTarget).not.toHaveBeenCalled();
+      getFontTarget.mockRestore();
+      getMixedFontTarget.mockRestore();
     });
 
     it('continues translation when font toggle read fails', async () => {
