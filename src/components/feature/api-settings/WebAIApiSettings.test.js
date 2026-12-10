@@ -35,7 +35,10 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: key => ({
   webai_models_discovery_failed: 'Could not check available models.',
   webai_model_not_advertised: 'Saved model was not listed by the server.',
 }[key] || key) }) }))
-vi.mock('@/shared/constants/core.js', () => ({ REPO_URLS: { WEBAI_API: '#' } }))
+vi.mock('@/shared/constants/core.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, REPO_URLS: { ...actual.REPO_URLS, WEBAI_API: '#' } }
+})
 vi.mock('@/components/base/BaseInput.vue', () => ({ default: { props: ['modelValue'], emits: ['update:modelValue'], template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' } }))
 vi.mock('@/components/base/BaseSelect.vue', () => ({
   default: {

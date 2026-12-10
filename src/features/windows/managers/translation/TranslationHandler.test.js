@@ -55,7 +55,8 @@ vi.mock('@/shared/managers/SettingsManager.js', () => ({
   }
 }));
 
-vi.mock('@/shared/constants/core.js', () => ({
+vi.mock('@/shared/constants/core.js', async (importOriginal) => ({
+  ...(await importOriginal()),
   AUTO_DETECT_VALUE: 'auto'
 }));
 

@@ -24,7 +24,8 @@ vi.mock('@/shared/config/languageConstants.js', () => ({
   PROVIDER_LANGUAGE_PAIRS: {},
   PROVIDER_LANGUAGE_MAPPINGS: {}
 }));
-vi.mock('@/shared/constants/core.js', () => ({
+vi.mock('@/shared/constants/core.js', async (importOriginal) => ({
+  ...(await importOriginal()),
   AUTO_DETECT_VALUE: 'auto'
 }));
 vi.mock('@/features/translation/core/ProviderConfigurations.js', () => ({
