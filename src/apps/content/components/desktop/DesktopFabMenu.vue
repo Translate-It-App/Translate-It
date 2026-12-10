@@ -1074,6 +1074,35 @@ const menuItems = computed(() => {
     });
   }
 
+  if (allowedFeatures.value.screenCapture) {
+    items.push({
+      id: "screen_capture",
+      label: t("desktop_fab_screen_capture_label"),
+      icon: IconScreenCapture,
+      closeMenu: true,
+      action: async () => {
+        try {
+          await sendMessage({
+            action: MessageActions.START_SCREEN_CAPTURE,
+          });
+        } catch (err) {
+          if (ExtensionContextManager.isContextError(err)) {
+            ExtensionContextManager.handleContextError(
+              err,
+              "desktop-fab:screen-capture",
+              { notifyUser: true },
+            );
+          } else {
+            await handleError(err, {
+              context: "desktop-fab:screen-capture",
+              showToast: true,
+            });
+          }
+        }
+      },
+    });
+  }
+
   if (allowedFeatures.value.selectElement) {
     const provider = settingsStore.getEffectiveProvider(
       TranslationMode.Select_Element,
@@ -1103,35 +1132,6 @@ const menuItems = computed(() => {
           } else {
             await handleError(err, {
               context: "desktop-fab:select-element",
-              showToast: true,
-            });
-          }
-        }
-      },
-    });
-  }
-
-  if (allowedFeatures.value.screenCapture) {
-    items.push({
-      id: "screen_capture",
-      label: t("desktop_fab_screen_capture_label"),
-      icon: IconScreenCapture,
-      closeMenu: true,
-      action: async () => {
-        try {
-          await sendMessage({
-            action: MessageActions.START_SCREEN_CAPTURE,
-          });
-        } catch (err) {
-          if (ExtensionContextManager.isContextError(err)) {
-            ExtensionContextManager.handleContextError(
-              err,
-              "desktop-fab:screen-capture",
-              { notifyUser: true },
-            );
-          } else {
-            await handleError(err, {
-              context: "desktop-fab:screen-capture",
               showToast: true,
             });
           }
