@@ -692,6 +692,9 @@
   "tts_engine_desc": {
     "message": "既定の読み上げエンジンを選択します。Edge TTSは、より高品質で自然な音声を提供します。"
   },
+  "tts_speech_rate_label": { "message": "読み上げ速度" },
+  "tts_speech_rate_desc": { "message": "音程を変えずに再生速度を調整します。" },
+  "tts_speech_rate_reset": { "message": "リセット" },
   "tts_fallback_label": {
     "message": "フォールバックを有効にする"
   },

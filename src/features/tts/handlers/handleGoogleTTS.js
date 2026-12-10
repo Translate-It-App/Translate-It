@@ -34,6 +34,7 @@ const resolveGoogleTTSSpeak = async ({
   text,
   language,
   ttsId,
+  speechRate,
   previousRequest,
 }) => {
   const config = PROVIDER_CONFIGS[TTS_ENGINES.GOOGLE];
@@ -86,7 +87,8 @@ const resolveGoogleTTSSpeak = async ({
         sender,
         ttsId,
         language: targetLanguage,
-        text
+        text,
+        speechRate
       };
       playbackToken = await ttsStateManager.acquirePlaybackLease(playbackMetadata);
 
@@ -96,6 +98,7 @@ const resolveGoogleTTSSpeak = async ({
         playbackToken,
         text: finalText,
         language: targetLanguage,
+        speechRate,
         target: 'offscreen'
       });
 
@@ -112,6 +115,7 @@ const resolveGoogleTTSSpeak = async ({
         sender,
         ttsId,
         language: targetLanguage,
+        speechRate,
         text
       });
     }
@@ -140,6 +144,7 @@ export const handleGoogleTTSSpeak = (message, sender, overrideLanguage = null) =
   const { text, language: originalLanguage } = message?.data || {};
   const language = overrideLanguage || originalLanguage;
   const ttsId = message?.data?.ttsId || null;
+  const speechRate = message?.data?.speechRate;
   const requestKey = ttsStateManager.createPendingRequestKey({
     engine: TTS_ENGINES.GOOGLE,
     text,
@@ -156,6 +161,7 @@ export const handleGoogleTTSSpeak = (message, sender, overrideLanguage = null) =
     text,
     language,
     ttsId,
+    speechRate,
     previousRequest
   }).finally(() => {
     ttsStateManager.clearPendingRequest(requestKey, request);

@@ -149,7 +149,8 @@ export function useTTSSmart() {
           language: language,
           ttsId: request.id,
           preferredVoices,
-          engine: options.engine
+          engine: options.engine,
+          ...(options.speechRate === undefined ? {} : { speechRate: options.speechRate })
         },
         context: 'tts-smart',
         messageId: `tts-speak-${request.id}`

@@ -106,6 +106,22 @@ describe('Settings Store', () => {
     }));
   });
 
+  it('normalizes the speech rate on restore and before canonical save', async () => {
+    storageManager.get.mockImplementation(async defaults => ({ ...defaults, TTS_SPEECH_RATE: 9 }));
+    const store = useSettingsStore();
+    await store.loadSettings();
+    expect(store.settings.TTS_SPEECH_RATE).toBe(2);
+
+    store.updateSettingLocally('TTS_SPEECH_RATE', 1.4);
+    expect(storageManager.set).not.toHaveBeenCalled();
+    await store.saveAllSettings();
+    expect(storageManager.set.mock.calls.at(-1)[0].TTS_SPEECH_RATE).toBe(1.4);
+
+    store.settings.TTS_SPEECH_RATE = Number.NaN;
+    await store.saveAllSettings();
+    expect(storageManager.set.mock.calls.at(-1)[0].TTS_SPEECH_RATE).toBe(1);
+  });
+
   it('keeps reactive and async provider resolution in parity, including dictionary null inheritance', async () => {
     const store = useSettingsStore();
     const modeProviders = {

@@ -80,6 +80,7 @@ describe('useTTSSmart', () => {
 
     await expect(composable.speak('Preview text', 'auto', {
       engine: 'edge',
+      speechRate: 1.4,
       preferredVoices
     })).resolves.toBe(true)
 
@@ -92,7 +93,8 @@ describe('useTTSSmart', () => {
       data: {
         text: 'Preview text',
         language: 'auto',
-        engine: 'edge'
+        engine: 'edge',
+        speechRate: 1.4
       }
     })
     expect(message.messageId).toMatch(/^tts-speak-tts_/)

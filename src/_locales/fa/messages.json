@@ -692,6 +692,9 @@
   "tts_engine_desc": {
     "message": "موتور پیش‌فرض برای تلفظ متن را انتخاب کنید. موتور Edge صداهای بسیار باکیفیت و طبیعی ارائه می‌دهد."
   },
+  "tts_speech_rate_label": { "message": "سرعت گفتار" },
+  "tts_speech_rate_desc": { "message": "سرعت پخش را بدون تغییر زیر و بمی صدا تنظیم کنید." },
+  "tts_speech_rate_reset": { "message": "بازنشانی" },
   "tts_fallback_label": {
     "message": "فعال‌سازی موتور جایگزین"
   },

@@ -32,7 +32,7 @@
       <div class="section-separator" />
 
       <!-- Language Specific Voices Trigger Button -->
-      <div 
+      <div
         id="TTS_VOICES_TUNING_SECTION"
         class="setting-group"
       >
@@ -50,6 +50,49 @@
               @click="openVoicesDrawer"
             >
               {{ t('tts_manage_voices_btn') || 'Manage Voices & Accents ⚙️' }}
+            </BaseButton>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-separator" />
+
+      <div
+        id="TTS_SPEECH_RATE_SECTION"
+        class="setting-group"
+      >
+        <div class="setting-row">
+          <div class="setting-info">
+            <label
+              class="setting-label"
+              for="TTS_SPEECH_RATE"
+            >
+              {{ t('tts_speech_rate_label') || 'Speech rate' }}
+            </label>
+            <p class="setting-description">
+              {{ t('tts_speech_rate_desc') || 'Adjust playback speed without changing pitch.' }}
+            </p>
+          </div>
+          <div class="ti-tts-rate-control">
+            <input
+              id="TTS_SPEECH_RATE"
+              v-model.number="ttsSpeechRate"
+              type="range"
+              min="0.5"
+              max="2"
+              step="0.1"
+              :aria-valuetext="`${Number(ttsSpeechRate).toFixed(1)}x`"
+            >
+            <output
+              for="TTS_SPEECH_RATE"
+              dir="ltr"
+            >{{ Number(ttsSpeechRate).toFixed(1) }}x</output>
+            <BaseButton
+              id="TTS_SPEECH_RATE_RESET"
+              class="ti-rate-reset-button"
+              @click="ttsSpeechRate = 1"
+            >
+              {{ t('tts_speech_rate_reset') || 'Reset' }}
             </BaseButton>
           </div>
         </div>
@@ -258,7 +301,7 @@ import { useUnifiedI18n } from '@/composables/shared/useUnifiedI18n.js'
 import { useTabSettings } from '../composables/useTabSettings.js'
 import { getScopedLogger } from '@/shared/logging/logger.js'
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js'
-import { TTS_ENGINES } from '@/shared/constants/tts.js'
+import { TTS_ENGINES, normalizeTTSSpeechRate } from '@/shared/constants/tts.js'
 import { PROVIDER_CONFIGS } from '@/features/tts/constants/ttsProviders.js'
 import { ttsVoiceService } from '@/features/tts/services/TTSVoiceService.js'
 import { TTSLanguageService } from '@/features/tts/services/TTSLanguageService.js'
@@ -283,6 +326,7 @@ const engineOptions = computed(() => [
 
 // Settings using the new unified composable
 const ttsEngine = createSetting('TTS_ENGINE', TTS_ENGINES.GOOGLE)
+const ttsSpeechRate = createSetting('TTS_SPEECH_RATE', 1, { transformGet: normalizeTTSSpeechRate })
 const ttsFallbackEnabled = createSetting('TTS_FALLBACK_ENABLED', true)
 const ttsAutoDetectEnabled = createSetting('TTS_AUTO_DETECT_ENABLED', true)
 
@@ -557,7 +601,8 @@ const previewVoice = async (langCode) => {
   try {
     const success = await speak(text, langCode, { 
       preferredVoices: tempPreferredVoices.value,
-      engine: ttsEngine.value
+      engine: ttsEngine.value,
+      speechRate: normalizeTTSSpeechRate(ttsSpeechRate.value)
     })
     if (!success) {
       playingLangCode.value = null

@@ -56,10 +56,6 @@ vi.mock('@/features/tts/services/TTSQueueManager.js', () => ({
   ttsQueueManager: { start: mocks.queueStart },
 }));
 
-vi.mock('@/shared/constants/tts.js', () => ({
-  TTS_ENGINES: { GOOGLE: 'google', EDGE: 'edge' },
-}));
-
 vi.mock('@/shared/constants/core.js', async (importOriginal) => ({
   ...(await importOriginal()),
   AUTO_DETECT_VALUE: 'auto',
@@ -90,6 +86,7 @@ beforeEach(() => {
     TTS_FALLBACK_ENABLED: true,
     TTS_AUTO_DETECT_ENABLED: true,
     TTS_PREFERRED_VOICES: {},
+    TTS_SPEECH_RATE: 1,
   });
   mocks.detect.mockReset();
   mocks.isAllowed.mockReset().mockResolvedValue(true);
@@ -98,6 +95,36 @@ beforeEach(() => {
 });
 
 describe('TTSDispatcher successor resolution', () => {
+  it('snapshots a normalized speech rate onto the queue session', async () => {
+    mocks.storageGet.mockResolvedValueOnce({
+      TTS_ENGINE: 'google',
+      TTS_FALLBACK_ENABLED: true,
+      TTS_AUTO_DETECT_ENABLED: true,
+      TTS_PREFERRED_VOICES: {},
+      TTS_SPEECH_RATE: 1.3,
+    });
+    const message = { data: { text: 'hello', language: 'en', ttsId: 'rate-test' } };
+    await TTSDispatcher.dispatchTTSRequest(message, {});
+    expect(mocks.queueStart.mock.calls[0][3].data.speechRate).toBe(1.3);
+    expect(message.data.speechRate).toBeUndefined();
+  });
+
+  it('prefers a staged preview rate over the persisted setting', async () => {
+    mocks.storageGet.mockResolvedValueOnce({
+      TTS_ENGINE: 'google',
+      TTS_FALLBACK_ENABLED: true,
+      TTS_AUTO_DETECT_ENABLED: true,
+      TTS_PREFERRED_VOICES: {},
+      TTS_SPEECH_RATE: 1.1,
+    });
+
+    await TTSDispatcher.dispatchTTSRequest({
+      data: { text: 'preview', language: 'en', speechRate: 1.7 },
+    }, {});
+
+    expect(mocks.queueStart.mock.calls[0][3].data.speechRate).toBe(1.7);
+  });
+
   it('keeps active metadata unchanged while broadcasting successor detection', async () => {
     const detection = deferred();
     mocks.detect.mockReturnValue(detection.promise);
@@ -196,7 +223,13 @@ describe('TTSDispatcher successor resolution', () => {
 
     await TTSDispatcher.dispatchTTSRequest(message, sender);
 
-    expect(mocks.queueStart).toHaveBeenCalledWith('fallback text', 'fr', 'edge', message, sender);
+    expect(mocks.queueStart).toHaveBeenCalledWith(
+      'fallback text',
+      'fr',
+      'edge',
+      { ...message, data: { ...message.data, speechRate: 1 } },
+      sender
+    );
     expect(mocks.resolveTTSSettings).toHaveBeenCalledTimes(1);
   });
 

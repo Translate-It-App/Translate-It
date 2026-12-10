@@ -21,6 +21,9 @@ class FakeAudio {
     this.src = src;
     this.paused = true;
     this.currentTime = 0;
+    this.playbackRate = 1;
+    this.preservesPitch = false;
+    this.playObservations = [];
     this.listeners = new Map();
     state.audios.push(this);
   }
@@ -39,6 +42,10 @@ class FakeAudio {
 
   play() {
     this.paused = false;
+    this.playObservations.push({
+      playbackRate: this.playbackRate,
+      preservesPitch: this.preservesPitch,
+    });
     return Promise.resolve();
   }
 
@@ -229,6 +236,25 @@ describe('offscreen TTS terminal playback lifecycle', () => {
     }]);
   });
 
+  it('sets Google URL playback rate and pitch preservation before play', async () => {
+    await loadOffscreen();
+    fetch.mockResolvedValue({ ok: true, blob: async () => new Blob(['audio']) });
+
+    const response = sendMessage({
+      target: 'offscreen',
+      action: 'playOffscreenAudio',
+      url: 'https://example.test/google-audio',
+      speechRate: 1.4,
+      playbackToken: 'google-rate-token',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await response;
+    expect(state.audios[0].playObservations).toEqual([
+      { playbackRate: 1.4, preservesPitch: true },
+    ]);
+  });
+
   it('emits one completed token for cached audio', async () => {
     await loadOffscreen();
 
@@ -249,6 +275,22 @@ describe('offscreen TTS terminal playback lifecycle', () => {
     });
   });
 
+  it('sets Edge cached-audio playback rate and pitch preservation before play', async () => {
+    await loadOffscreen();
+
+    const response = sendMessage({
+      target: 'offscreen',
+      action: 'playCachedAudio',
+      audioData: [1, 2, 3],
+      speechRate: 1.4,
+      playbackToken: 'edge-rate-token',
+    });
+    await response;
+    expect(state.audios[0].playObservations).toEqual([
+      { playbackRate: 1.4, preservesPitch: true },
+    ]);
+  });
+
   it('emits tokenized Web Speech completion after retry', async () => {
     await loadOffscreen();
     fetch.mockRejectedValue(new Error('network failure'));
@@ -259,6 +301,7 @@ describe('offscreen TTS terminal playback lifecycle', () => {
       url: 'https://example.test/audio',
       text: 'fallback text',
       language: 'de-DE',
+      speechRate: 1.4,
       playbackToken: 'speech-token',
     });
     await Promise.resolve();
@@ -272,6 +315,7 @@ describe('offscreen TTS terminal playback lifecycle', () => {
 
     expect(state.utterances[0].text).toBe('fallback text');
     expect(state.utterances[0].lang).toBe('de-DE');
+    expect(state.utterances.map(utterance => utterance.rate)).toEqual([1.4, 1.4]);
     expect(terminalMessages()).toEqual([expect.objectContaining({
       playbackToken: 'speech-token',
       reason: 'completed',

@@ -1867,8 +1867,13 @@ describe('TTSStateManager Firefox audio lifecycle', () => {
       constructor(url) {
         this.url = url;
         this.src = url;
+        this.preservesPitch = false;
         this.pause = vi.fn();
-        this.play = vi.fn().mockResolvedValue(undefined);
+        this.play = vi.fn(() => {
+          expect(this.playbackRate).toBe(audios.length === 1 ? 1.4 : 1);
+          expect(this.preservesPitch).toBe(true);
+          return Promise.resolve(undefined);
+        });
         audios.push(this);
       }
     });
@@ -1886,6 +1891,7 @@ describe('TTSStateManager Firefox audio lifecycle', () => {
       sender: { tab: { id: 1 }, frameId: 0 },
       ttsId: 'old',
       language: 'en',
+      speechRate: 1.4,
       text: 'old text'
     });
     const oldAudio = audios[0];

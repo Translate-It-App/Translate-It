@@ -263,6 +263,7 @@ export const CONFIG = {
   // --- Translation Activation Settings ---
   EXTENSION_ENABLED: true, // فعال بودن افزونه (کلی)
   TTS_ENGINE: TTS_ENGINES.EDGE, // موتور پیش‌فرض تلفظ صوتی (google یا edge)
+  TTS_SPEECH_RATE: 1.0,
   TTS_FALLBACK_ENABLED: true, // استفاده از صدای جایگزین (مثل عربی برای فارسی) در صورت عدم پشتیبانی موتور
   TTS_AUTO_DETECT_ENABLED: true, // تشخیص خودکار زبان متن قبل از پخش صوتی
   TTS_PREFERRED_VOICES: {}, // لهجه‌ها و صداهای ترجیحی کاربر برای هر زبان

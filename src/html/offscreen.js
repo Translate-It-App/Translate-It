@@ -9,6 +9,7 @@ import { isAuthorizedOffscreenRouterSender, isAuthorizedLiveDubbingOffscreenCont
 import { getScopedLogger } from '../shared/logging/logger.js';
 import { LOG_COMPONENTS } from '../shared/logging/logConstants.js';
 import { debugModeBridge } from '../shared/logging/DebugModeBridge.js';
+import { normalizeTTSSpeechRate } from '../shared/constants/tts.js';
 
 const gatedLogger = getScopedLogger(LOG_COMPONENTS.BACKGROUND, 'Offscreen');
 const logger = {
@@ -417,7 +418,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   else if (action === "playOffscreenAudio" && cleanMessage.url) {
     const ttsData = {
       text: cleanMessage.text || "TTS Audio",
-      language: cleanMessage.language || "en"
+      language: cleanMessage.language || "en",
+      rate: normalizeTTSSpeechRate(cleanMessage.speechRate)
     };
     handleAudioPlaybackWithFallback(cleanMessage.url, ttsData, sendResponse, cleanMessage.playbackToken);
     return true;
@@ -431,7 +433,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   else if (action === "playCachedAudio" && cleanMessage.audioData) {
-    handleCachedAudioPlayback(cleanMessage.audioData, sendResponse, cleanMessage.playbackToken);
+    handleCachedAudioPlayback(cleanMessage.audioData, sendResponse, cleanMessage.playbackToken, cleanMessage.speechRate);
     return true;
   }
   else if (action === "OCR_PROCESS" && cleanMessage.data) {
@@ -574,6 +576,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
  */
 function handleTTSSpeak(data, sendResponse) {
   try {
+    data = { ...data, rate: normalizeTTSSpeechRate(data?.rate ?? data?.speechRate) };
     logger.info('Starting TTS speak', {
       hasText: typeof data?.text === 'string',
       hasLanguage: typeof (data?.language || data?.lang) === 'string',
@@ -880,6 +883,8 @@ function handleAudioPlaybackWithFallback(url, ttsData, sendResponse, playbackTok
         const audioUrl = URL.createObjectURL(audioBlob);
         playback.audioUrl = audioUrl;
         playback.audio.src = audioUrl;
+        playback.audio.playbackRate = normalizeTTSSpeechRate(ttsData.rate);
+        if ('preservesPitch' in playback.audio) playback.audio.preservesPitch = true;
 
         resourceTracker.addEventListener(playback.audio, "ended", () => {
           URL.revokeObjectURL(audioUrl);
@@ -971,7 +976,7 @@ function handleWebSpeechFallback(data, sendResponse, playback) {
 
     const voiceLang = data.language || data.lang;
     if (voiceLang) utterance.lang = voiceLang;
-    utterance.rate = retry ? 1 : (data.rate ? Math.max(0.1, Math.min(10, data.rate)) : 1);
+    utterance.rate = normalizeTTSSpeechRate(data.rate);
     utterance.pitch = retry ? 1 : (data.pitch ? Math.max(0, Math.min(2, data.pitch)) : 1);
     utterance.volume = retry ? 1 : (data.volume ? Math.max(0, Math.min(1, data.volume)) : 1);
 
@@ -1067,7 +1072,7 @@ function handleAudioStop(sendResponse) {
  * @param {Function} sendResponse - Response callback
  * @param {string} playbackToken - Playback generation token
  */
-function handleCachedAudioPlayback(audioData, sendResponse, playbackToken) {
+function handleCachedAudioPlayback(audioData, sendResponse, playbackToken, speechRate) {
   let playback = null;
   try {
     logger.info("Playing cached audio blob (bytes):", audioData.length);
@@ -1085,6 +1090,8 @@ function handleCachedAudioPlayback(audioData, sendResponse, playbackToken) {
     // Create and setup audio element
     playback.audioUrl = audioUrl;
     playback.audio = new Audio(audioUrl);
+    playback.audio.playbackRate = normalizeTTSSpeechRate(speechRate);
+    if ('preservesPitch' in playback.audio) playback.audio.preservesPitch = true;
     currentAudio = playback.audio;
     
     // NO crossOrigin needed for local Blobs, can cause issues in some environments

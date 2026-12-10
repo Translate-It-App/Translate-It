@@ -2,6 +2,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { initializebrowserAPI } from '@/features/tts/core/useBrowserAPI.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { normalizeTTSSpeechRate } from '@/shared/constants/tts.js';
 import { ttsQueueManager } from '@/features/tts/services/TTSQueueManager.js';
 import { offscreenRuntimeLeaseManager } from '@/shared/runtime/OffscreenRuntimeLeaseManager.js';
 
@@ -47,6 +48,8 @@ export class TTSStateManager {
 
         this.activeFirefoxAudioUrl = url;
         const audio = new Audio(url);
+        audio.playbackRate = normalizeTTSSpeechRate(metadata.speechRate);
+        if ('preservesPitch' in audio) audio.preservesPitch = true;
         this.activeFirefoxAudio = audio;
 
         const isCurrentAudio = () =>
