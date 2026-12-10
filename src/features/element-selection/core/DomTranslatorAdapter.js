@@ -607,6 +607,17 @@ export class DomTranslatorAdapter extends ResourceTracker {
               || (DirectionManager.isRTL(targetLanguage) ? 'rtl' : 'ltr'),
           ]));
         const directionCommit = directionProtection.prepareCommit(changedNodes, directionsByNode);
+        const fontRequests = plan.flatMap(({ nodeData, translatedText }) => {
+          if (
+            isSourceTextEquivalent(nodeData.text.trim(), translatedText)
+            || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(nodeData.node))
+          ) return [];
+          const target = getTranslationFontTarget(nodeData.node)
+            || getSelectElementMixedFontTarget(nodeData.node);
+          const fontFamily = getFontForTarget(targetLanguage);
+          return target && fontFamily ? [{ node: nodeData.node, target, fontFamily }] : [];
+        });
+        const fontTargetsToApply = directionCommit.fontTargetsForCommit(fontRequests);
         const directionElements = new Set();
         for (const { nodeData } of plan) {
           const parentElement = nodeData.node.parentElement;
@@ -635,9 +646,13 @@ export class DomTranslatorAdapter extends ResourceTracker {
           }
           for (const { nodeData, translatedText } of plan) {
             this._applyTranslationToNode(nodeData.node, translatedText, targetLanguage, element,
-              getFontForTarget(targetLanguage),
+              null,
               mutationSnapshot.fontParents, mutationSnapshot.cssFontTargets,
               directionCommit);
+          }
+          for (const { node, target, fontFamily } of fontTargetsToApply) {
+            this._applyTranslationFont(node, fontFamily, mutationSnapshot.fontParents,
+              mutationSnapshot.cssFontTargets, directionCommit, target);
           }
           if (plan.some(({ nodeData }) => Array.isArray(nodeData.renderedPath)
             && !isSelectRenderedPathCurrent(element, nodeData.node, nodeData.renderedPath))) {
@@ -657,7 +672,10 @@ export class DomTranslatorAdapter extends ResourceTracker {
             plan.map(({ translatedText }) => translatedText).join(''),
             translationToken
           );
-          directionCommit.commit();
+          directionCommit.commit(fontRequests, [
+            ...mutationSnapshot.fontParents.keys(),
+            ...mutationSnapshot.cssFontTargets.keys(),
+          ]);
         } catch (error) {
           parent.invalid = true;
           parent.applied = false;
@@ -1481,10 +1499,11 @@ export class DomTranslatorAdapter extends ResourceTracker {
     }
   }
 
-  _applyTranslationFont(textNode, fontFamily, fontParents, cssFontTargets, directionProtection = null) {
+  _applyTranslationFont(textNode, fontFamily, fontParents, cssFontTargets, directionProtection = null, expectedTarget = null) {
     if (!fontFamily || !fontParents) return;
     const target = getTranslationFontTarget(textNode);
     if (target) {
+      if (expectedTarget && target !== expectedTarget) return;
       if (directionProtection && !directionProtection.canMutateContainer(textNode, target)) return;
       if (!isSelectElementFontTargetSafe(target) || fontParents.has(target)) return;
       try {
@@ -1498,6 +1517,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     }
     if (!target) {
       const mixedTarget = getSelectElementMixedFontTarget(textNode);
+      if (expectedTarget && mixedTarget !== expectedTarget) return;
       if (directionProtection && mixedTarget && !directionProtection.canMutateContainer(textNode, mixedTarget)) return;
       if (mixedTarget) applySelectElementMixedFontStyle(mixedTarget, fontFamily, cssFontTargets);
     }

@@ -11,8 +11,10 @@ function isSameRenderedPath(node, capturedPath) {
 
 export function createSelectElementDirectionProtection(nodes, rootElement = null) {
   const ancestorsByNode = new Map();
+  const renderedPathsByNode = new Map();
   const blockersByContainer = new Map();
   const committedDirectionsByContainer = new Map();
+  const deferredFontTargets = new Map();
   const capturedNodes = new Set();
   const relevantSlotRoots = new Set();
   let ownershipValid = true;
@@ -21,10 +23,13 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
 
   for (const node of nodes) {
     if (node) capturedNodes.add(node);
-    const ancestors = [...iterateSelectRenderedElementAncestors(node)];
+    const renderedPath = [...iterateSelectRenderedElementAncestors(node)];
+    renderedPathsByNode.set(node, renderedPath);
+    const rootIndex = renderedPath.indexOf(rootElement);
+    const ancestors = rootIndex >= 0 ? renderedPath.slice(0, rootIndex + 1) : renderedPath;
     ancestorsByNode.set(node, ancestors);
+    for (const ancestor of renderedPath) capturedNodes.add(ancestor);
     for (const ancestor of ancestors) {
-      capturedNodes.add(ancestor);
       if (!blockersByContainer.has(ancestor)) blockersByContainer.set(ancestor, new Set());
       blockersByContainer.get(ancestor).add(node);
     }
@@ -40,6 +45,18 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
 
   const containsSlot = node => node.nodeType === Node.ELEMENT_NODE
     && (node.tagName === 'SLOT' || Boolean(node.querySelector('slot')));
+  const containsMeaningfulText = node => (
+    node.nodeType === Node.TEXT_NODE
+      ? Boolean(node.nodeValue?.trim())
+      : [...(node.childNodes || [])].some(containsMeaningfulText)
+  );
+  const isWithinFormattingContainer = target => {
+    const start = target.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? target.host : target;
+    for (const ancestor of iterateSelectRenderedElementAncestors(start)) {
+      if (blockersByContainer.has(ancestor)) return true;
+    }
+    return false;
+  };
   const affectsSlotOwnership = record => {
     const shadowRoot = record.target.nodeType === Node.DOCUMENT_FRAGMENT_NODE
       ? record.target
@@ -50,7 +67,7 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
       : record.type === 'childList'
       && [...record.addedNodes, ...record.removedNodes].some(containsSlot);
     return slotStructureChanged
-      && nodes.some(node => !isSameRenderedPath(node, ancestorsByNode.get(node) || []));
+      && nodes.some(node => !isSameRenderedPath(node, renderedPathsByNode.get(node) || []));
   };
 
   const containsCapturedNode = changedNode => {
@@ -66,6 +83,8 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
     if (affectsSlotOwnership(record)) return true;
     if (record.type === 'attributes') return capturedNodes.has(record.target);
     if (record.type !== 'childList') return false;
+    if (isWithinFormattingContainer(record.target)
+      && [...record.addedNodes].some(containsMeaningfulText)) return true;
     return [...record.addedNodes, ...record.removedNodes].some(containsCapturedNode);
   };
 
@@ -137,7 +156,7 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
 
       return {
         canFormat(node) {
-          if (!isValid() || !isSameRenderedPath(node, ancestorsByNode.get(node) || [])) {
+          if (!isValid() || !isSameRenderedPath(node, renderedPathsByNode.get(node) || [])) {
             ownershipValid = false;
             return false;
           }
@@ -156,10 +175,17 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
           return Boolean(blockers)
             && blockers.size <= (changedCountsByContainer.get(container) || 0);
         },
+        fontTargetsForCommit(requests = []) {
+          const candidates = new Map(deferredFontTargets);
+          for (const request of requests) candidates.set(request.target, request);
+          return [...candidates.values()].filter(({ node, target }) => (
+            this.canMutateContainer(node, target)
+          ));
+        },
         directionFor(container, fallback) {
           return changedDirectionByContainer.get(container) || fallback;
         },
-        commit() {
+        commit(fontRequests = [], appliedFontTargets = []) {
           if (!isValid()) return;
           for (const node of changedNodes) {
             for (const ancestor of ancestorsByNode.get(node) || []) {
@@ -169,6 +195,12 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
           for (const [container, direction] of changedDirectionByContainer) {
             committedDirectionsByContainer.set(container, direction);
           }
+          for (const request of fontRequests) {
+            if (!appliedFontTargets.includes(request.target)) {
+              deferredFontTargets.set(request.target, request);
+            }
+          }
+          for (const target of appliedFontTargets) deferredFontTargets.delete(target);
         },
       };
     },

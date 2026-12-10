@@ -259,6 +259,8 @@ export class BlockGroupReconstructor {
         || (isRTL(targetLanguage) ? 'rtl' : 'ltr'),
     ]));
     let directionCommit;
+    let fontRequests;
+    let fontTargetsToApply;
 
     // --- Mutation Phase (Synchronous DOM writes) ---
     const classTargetUnit = SELECT_ELEMENT_SHADOW_DOM_ENABLED
@@ -363,6 +365,17 @@ export class BlockGroupReconstructor {
     try {
       directionProtection ??= createSelectElementDirectionProtection(expectedUnits.map(unit => unit.node), rootElement);
       directionCommit = directionProtection.prepareCommit(changedNodes, directionsByNode);
+      fontRequests = commitPlan.flatMap(task => {
+        if (
+          task.sourceEqual
+          || !translationFontFamily
+          || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node))
+        ) return [];
+        const target = getTranslationFontTarget(task.unit.node)
+          || getSelectElementMixedFontTarget(task.unit.node);
+        return target ? [{ node: task.unit.node, target, fontFamily: translationFontFamily }] : [];
+      });
+      fontTargetsToApply = directionCommit.fontTargetsForCommit(fontRequests);
     } catch (error) {
       disposeOwnedDirectionProtection();
       throw error;
@@ -416,6 +429,33 @@ export class BlockGroupReconstructor {
           selectElementDirectionForContainer: (container, fallback) => directionCommit.directionFor(container, fallback),
         });
       }
+      for (const { node, target, fontFamily } of fontTargetsToApply) {
+        if (
+          directionCommit.canMutateContainer(node, target)
+          && getTranslationFontTarget(node) === target
+          && isSelectElementFontTargetSafe(target)
+        ) {
+          if (!fontParents.has(target)) {
+            try {
+              fontParents.set(target, {
+                present: target.style.getPropertyValue('font-family') !== '',
+                value: target.style.getPropertyValue('font-family'),
+                priority: target.style.getPropertyPriority('font-family'),
+              });
+              target.style.setProperty('font-family', fontFamily);
+            } catch (fontError) {
+              fontParents.delete(target);
+              logger.debug('[Reconstructor] Select Element font enhancement skipped', fontError);
+            }
+          }
+        } else if (
+          directionCommit.canMutateContainer(node, target)
+          && !getTranslationFontTarget(node)
+          && getSelectElementMixedFontTarget(node) === target
+        ) {
+          applySelectElementMixedFontStyle(target, fontFamily, cssFontTargets);
+        }
+      }
       restoreTranslatingClass();
 
       return {
@@ -428,7 +468,10 @@ export class BlockGroupReconstructor {
           finalize() {
             try {
               active = false;
-              directionCommit.commit();
+              directionCommit.commit(fontRequests, [
+                ...fontParents.keys(),
+                ...cssFontTargets.keys(),
+              ]);
             } finally {
               disposeOwnedDirectionProtection();
             }

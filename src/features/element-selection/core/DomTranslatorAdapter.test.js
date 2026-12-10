@@ -615,6 +615,51 @@ describe('DomTranslatorAdapter', () => {
       await expect(translation).resolves.toMatchObject({ success: true, committedParentCount: 2 });
     });
 
+    it.each([
+      [['n1', 'n2']],
+      [['n2', 'n1']],
+    ])('reconsiders a deferred V2 font target after both changed units commit (%s)', async order => {
+      const {
+        getFeatureSemanticBlockGroupingAsync,
+        getSelectElementUseTranslationFontAsync,
+        getTranslationFontFamilyAsync,
+      } = await import('@/config.js');
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      enableFontPolicyStyles();
+      getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(false);
+      getSelectElementUseTranslationFontAsync.mockResolvedValueOnce(true);
+      getTranslationFontFamilyAsync.mockResolvedValueOnce('auto');
+      resolveTranslationFontFamily.mockReturnValueOnce('system-ui');
+      testElement.style.fontFamily = 'serif';
+      const first = document.createTextNode('A');
+      const secondOwner = document.createElement('span');
+      secondOwner.style.fontFamily = 'monospace';
+      secondOwner.textContent = 'B';
+      testElement.replaceChildren(first, secondOwner);
+      collectTextNodes.mockReturnValueOnce([
+        { node: first, text: 'A', uid: 'n1', blockId: 'b1', role: 'p' },
+        { node: secondOwner.firstChild, text: 'B', uid: 'n2', blockId: 'b2', role: 'span' },
+      ]);
+      let callbacks;
+      registerTranslation.mockImplementationOnce((_id, registered) => { callbacks = registered; });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true, streaming: true, conversationAcceptance: true,
+      });
+
+      const translation = adapter.translateElement(testElement);
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+      for (const uid of order) {
+        callbacks.onStreamUpdate({
+          success: true,
+          data: [{ t: uid === 'n1' ? 'Uno' : 'Dos', i: uid }],
+        });
+      }
+      callbacks.onStreamEnd({ success: true });
+
+      await expect(translation).resolves.toMatchObject({ success: true, committedParentCount: 2 });
+      expect(testElement.style.fontFamily).toBe('system-ui');
+    });
+
     it('keeps a valid streaming text commit when a pending unit is relocated', async () => {
       const { collectTextNodes } = await import('./DomTranslatorUtils.js');
       const first = document.createTextNode('A');
@@ -1672,6 +1717,51 @@ describe('DomTranslatorAdapter', () => {
       expect(icon.style.fontFamily).toBe('icons');
       expect(code.style.fontFamily).toBe('monospace');
       expect(text.nodeValue).toBe('A');
+    });
+
+    it.each([
+      [['n1', 'n2']],
+      [['n2', 'n1']],
+    ])('reconsiders a deferred V3 font target after both changed groups commit (%s)', async order => {
+      const {
+        getFeatureSemanticBlockGroupingAsync,
+        getSelectElementUseTranslationFontAsync,
+        getTranslationFontFamilyAsync,
+      } = await import('@/config.js');
+      const { collectBlockGroups } = await import('./DomTranslatorUtils.js');
+      enableFontPolicyStyles();
+      getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+      getSelectElementUseTranslationFontAsync.mockResolvedValueOnce(true);
+      getTranslationFontFamilyAsync.mockResolvedValueOnce('auto');
+      resolveTranslationFontFamily.mockReturnValueOnce('system-ui');
+      testElement.style.fontFamily = 'serif';
+      const first = document.createTextNode('A');
+      const secondOwner = document.createElement('span');
+      secondOwner.style.fontFamily = 'monospace';
+      secondOwner.textContent = 'B';
+      testElement.replaceChildren(first, secondOwner);
+      collectBlockGroups.mockReturnValueOnce([
+        { id: 'n1', blockId: 'g1', text: 'A', leadingWS: '', trailingWS: '', inlineParentTags: ['p'], mode: 'standard', node: first },
+        { id: 'n2', blockId: 'g2', text: 'B', leadingWS: '', trailingWS: '', inlineParentTags: ['span'], mode: 'standard', node: secondOwner.firstChild },
+      ]);
+      let callbacks;
+      registerTranslation.mockImplementationOnce((_id, registered) => { callbacks = registered; });
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true, streaming: true, conversationAcceptance: true,
+      });
+
+      const translation = adapter.translateElement(testElement);
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+      for (const uid of order) {
+        callbacks.onStreamUpdate({
+          success: true,
+          data: [{ t: uid === 'n1' ? 'Uno' : 'Dos', i: uid }],
+        });
+      }
+      callbacks.onStreamEnd({ success: true });
+
+      await expect(translation).resolves.toMatchObject({ success: true, committedParentCount: 2 });
+      expect(testElement.style.fontFamily).toBe('system-ui');
     });
 
     it('commits and reverts V3 mixed-content CSS font ownership', async () => {

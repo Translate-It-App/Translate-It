@@ -94,6 +94,45 @@ describe('Select Element direction protection', () => {
     expect(protection.prepareCommit([]).canFormat(selected)).toBe(true);
   });
 
+  it('blocks formatting when new text is inserted into a captured container', () => {
+    const root = document.createElement('div');
+    const selected = document.createTextNode('Captured');
+    root.append(selected);
+    document.body.append(root);
+    const protection = createSelectElementDirectionProtection([selected], root);
+    root.append(document.createTextNode('New page text'));
+
+    expect(protection.prepareCommit([selected]).canFormat(selected)).toBe(false);
+  });
+
+  it('blocks formatting when new text is inserted in a nested formatting descendant', () => {
+    const root = document.createElement('div');
+    const nested = document.createElement('section');
+    const selected = document.createTextNode('Captured');
+    nested.append(selected);
+    root.append(nested);
+    document.body.append(root);
+    const protection = createSelectElementDirectionProtection([selected], root);
+    const deeper = document.createElement('span');
+    nested.append(deeper);
+    deeper.append(document.createTextNode('New page text'));
+
+    expect(protection.prepareCommit([selected]).canFormat(selected)).toBe(false);
+  });
+
+  it('ignores text insertion outside the selected root', () => {
+    const shell = document.createElement('main');
+    const root = document.createElement('div');
+    const selected = document.createTextNode('Captured');
+    root.append(selected);
+    shell.append(root);
+    document.body.append(shell);
+    const protection = createSelectElementDirectionProtection([selected], root);
+    shell.append(document.createTextNode('Unrelated outside text'));
+
+    expect(protection.prepareCommit([selected]).canFormat(selected)).toBe(true);
+  });
+
   it('does not permit a shared font container while another captured unit is pending', () => {
     const root = document.createElement('div');
     const changed = document.createTextNode('Changed');

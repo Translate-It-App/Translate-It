@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { BlockGroupReconstructor, BlockGroupMutationFailure } from './BlockGroupReconstructor.js';
 import { TranslationUnit } from '@/features/translation/ir/TranslationUnit.js';
+import { createSelectElementDirectionProtection } from './SelectElementDirectionProtection.js';
 
 const { shadowDomGate } = vi.hoisted(() => ({ shadowDomGate: { enabled: true } }));
 vi.mock('../utils/shadowDom.js', async importOriginal => ({
@@ -280,6 +281,57 @@ describe('BlockGroupReconstructor', () => {
     expect(equalOwner.textContent).toBe('Equal source');
     expect(owner.style.fontFamily).toBe('serif');
     result.transaction.finalize();
+    owner.remove();
+  });
+
+  it('revalidates a deferred V3 font target immediately before applying it', () => {
+    enablePseudoElementStyles();
+    const owner = document.createElement('div');
+    owner.style.fontFamily = 'serif';
+    const firstNode = document.createTextNode('First');
+    const secondOwner = document.createElement('span');
+    secondOwner.style.fontFamily = 'monospace';
+    const secondNode = document.createTextNode('Second');
+    secondOwner.append(secondNode);
+    owner.append(firstNode, secondOwner);
+    document.body.append(owner);
+    const unitsFor = (id, text, node, parentTag) => {
+      const unit = new TranslationUnit({
+        id, blockId: 'deferred-font-group', text, leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: [parentTag], mode: 'standard',
+      });
+      unit.node = node;
+      return unit;
+    };
+    const firstUnit = unitsFor('first', 'First', firstNode, 'div');
+    const secondUnit = unitsFor('second', 'Second', secondNode, 'span');
+    const protection = createSelectElementDirectionProtection([firstNode, secondNode], document.body);
+
+    const firstResult = BlockGroupReconstructor.apply(
+      [firstUnit], 'Bonjour', 'fr', document.body, '', '', 'system-ui', protection
+    );
+    firstResult.transaction.finalize();
+    expect(owner.style.fontFamily).toBe('serif');
+
+    let nodeValue;
+    for (let prototype = Object.getPrototypeOf(secondNode); prototype && !nodeValue; prototype = Object.getPrototypeOf(prototype)) {
+      nodeValue = Object.getOwnPropertyDescriptor(prototype, 'nodeValue');
+    }
+    Object.defineProperty(secondNode, 'nodeValue', {
+      configurable: true,
+      get() { return nodeValue.get.call(this); },
+      set(value) {
+        nodeValue.set.call(this, value);
+        secondOwner.remove();
+      },
+    });
+    const secondResult = BlockGroupReconstructor.apply(
+      [secondUnit], 'Au revoir', 'fr', document.body, '', '', 'system-ui', protection
+    );
+
+    expect(owner.style.fontFamily).toBe('serif');
+    secondResult.transaction.finalize();
+    protection.dispose();
     owner.remove();
   });
 
