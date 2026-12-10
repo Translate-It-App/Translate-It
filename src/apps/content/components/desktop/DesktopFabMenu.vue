@@ -85,7 +85,31 @@
             :class="{
               'is-disabled': item.disabled,
               'is-hovered': hoveredItemIndex === index,
+              'ti-fab-mouse-hover-enabled':
+                item.id === 'mouse_hover_toggle' && isMouseHoverEnabled,
             }"
+            :role="item.id === 'mouse_hover_toggle' ? 'button' : null"
+            :tabindex="item.id === 'mouse_hover_toggle' ? 0 : null"
+            :aria-label="item.id === 'mouse_hover_toggle' ? item.label : null"
+            :aria-pressed="
+              item.id === 'mouse_hover_toggle' ? isMouseHoverEnabled : null
+            "
+            :aria-describedby="
+              item.id === 'mouse_hover_toggle' && mouseHoverTrigger
+                ? mouseHoverTriggerDescriptionId
+                : null
+            "
+            :title="item.title"
+            :onKeydown="
+              item.id === 'mouse_hover_toggle'
+                ? (event) => handleMouseHoverKeydown(event, item)
+                : undefined
+            "
+            :onKeyup="
+              item.id === 'mouse_hover_toggle'
+                ? (event) => handleMouseHoverKeyup(event, item)
+                : undefined
+            "
             @click.stop="item.disabled ? null : handleMenuItemClick(item)"
             @mouseenter="hoveredItemIndex = index"
             @mouseleave="hoveredItemIndex = -1"
@@ -125,12 +149,32 @@
                 :class="{
                   'is-colored':
                     item.id === 'translate_page' ||
-                    item.id === 'translate_selection',
+                    item.id === 'translate_selection' ||
+                    (item.id === 'mouse_hover_toggle' && isMouseHoverEnabled),
                 }"
               />
+              <span
+                v-if="item.id === 'mouse_hover_toggle' && isMouseHoverEnabled"
+                class="ti-fab-menu-state-check"
+                aria-hidden="true"
+              >✓</span>
             </div>
             <span class="fab-menu-item-text">
               {{ item.label }}
+            </span>
+            <span
+              v-if="item.id === 'mouse_hover_toggle' && mouseHoverTrigger"
+              class="ti-fab-trigger-keycap"
+              aria-hidden="true"
+            >
+              {{ mouseHoverTrigger.label }}
+            </span>
+            <span
+              v-if="item.id === 'mouse_hover_toggle' && mouseHoverTrigger"
+              :id="mouseHoverTriggerDescriptionId"
+              class="ti-fab-trigger-description"
+            >
+              {{ mouseHoverTrigger.description }}
             </span>
 
             <!-- Secondary Action (Auto-Translate Star Toggle) -->
@@ -446,6 +490,7 @@ import { useResourceTracker } from "@/composables/core/useResourceTracker";
 import { storageManager } from "@/shared/storage/core/StorageCore.js";
 import {
   getDesktopFabPositionAsync,
+  CONFIG,
   TranslationMode,
   SelectionTranslationMode,
 } from "@/shared/config/config.js";
@@ -456,7 +501,12 @@ import { useMouseHoverToggle } from "@/features/mouse-hover/composables/useMouse
 import useFabSelection from "@/apps/content/composables/useFabSelection.js";
 import ExclusionChecker from "@/features/exclusion/core/ExclusionChecker.js";
 import PageTranslationStatus from "@/components/shared/PageTranslationStatus.vue";
-import { deviceDetector } from "@/utils/browser/compatibility.js";
+import {
+  detectOS,
+  deviceDetector,
+  OS_PLATFORMS,
+} from "@/utils/browser/compatibility.js";
+import { getTriggerKeys } from "@/features/mouse-hover/ModifierTriggerController.js";
 import { getLanguageNameFromCode } from "@/shared/config/languageConstants.js";
 import {
   getProviderModeValidationError,
@@ -488,6 +538,47 @@ const mobileStore = useMobileStore();
 const settingsStore = useSettingsStore();
 const { t } = useUnifiedI18n();
 const { handleError } = useErrorHandler();
+const mouseHoverTriggerDescriptionId =
+  `mouse-hover-trigger-description-${getCurrentInstance().uid}`;
+const mouseHoverTrigger = computed(() => {
+  const trigger =
+    settingsStore.settings?.MOUSE_HOVER_TRIGGER ?? CONFIG.MOUSE_HOVER_TRIGGER;
+  if (trigger === "hover") return null;
+
+  const platform = detectOS();
+  const [key] = getTriggerKeys(trigger, platform);
+  if (!key) return null;
+
+  const labels =
+    platform === OS_PLATFORMS.MAC
+      ? { Meta: "⌘", Control: "⌃", Alt: "⌥", Shift: "⇧" }
+      : { Control: "Ctrl", Alt: "Alt", Shift: "Shift" };
+  const descriptionKeys = {
+    primary:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_primary_mac"
+        : "mouse_hover_trigger_primary",
+    control:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_control"
+        : "mouse_hover_trigger_primary",
+    alt:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_alt_mac"
+        : "mouse_hover_trigger_alt",
+    shift:
+      platform === OS_PLATFORMS.MAC
+        ? "mouse_hover_trigger_shift_mac"
+        : "mouse_hover_trigger_shift",
+  };
+  return labels[key]
+    ? {
+        key,
+        label: labels[key],
+        description: `${t("mouse_hover_trigger_label")}: ${t(descriptionKeys[trigger])}`,
+      }
+    : null;
+});
 let isUnmounted = false;
 const animationFrameOwnerId = getCurrentInstance().uid;
 const tracker = useResourceTracker(`desktop-fab-menu-${animationFrameOwnerId}`);
@@ -1052,7 +1143,8 @@ const menuItems = computed(() => {
   if (settingsStore.settings?.SHOW_MOUSE_HOVER_IN_FAB !== false) {
     items.push({
       id: "mouse_hover_toggle",
-      label: isMouseHoverEnabled.value
+      label: t("mouse_hover_fab_label"),
+      title: isMouseHoverEnabled.value
         ? t("mouse_hover_disable_label") || "غیرفعال‌سازی ترجمه با ماوس"
         : t("mouse_hover_enable_label") || "فعال‌سازی ترجمه با ماوس",
       icon: IconMouseHover,
@@ -1071,6 +1163,35 @@ const menuItems = computed(() => {
       icon: IconTranslateSelection,
       closeMenu: false,
       action: () => triggerTranslation(),
+    });
+  }
+
+  if (allowedFeatures.value.screenCapture) {
+    items.push({
+      id: "screen_capture",
+      label: t("desktop_fab_screen_capture_label"),
+      icon: IconScreenCapture,
+      closeMenu: true,
+      action: async () => {
+        try {
+          await sendMessage({
+            action: MessageActions.START_SCREEN_CAPTURE,
+          });
+        } catch (err) {
+          if (ExtensionContextManager.isContextError(err)) {
+            ExtensionContextManager.handleContextError(
+              err,
+              "desktop-fab:screen-capture",
+              { notifyUser: true },
+            );
+          } else {
+            await handleError(err, {
+              context: "desktop-fab:screen-capture",
+              showToast: true,
+            });
+          }
+        }
+      },
     });
   }
 
@@ -1103,35 +1224,6 @@ const menuItems = computed(() => {
           } else {
             await handleError(err, {
               context: "desktop-fab:select-element",
-              showToast: true,
-            });
-          }
-        }
-      },
-    });
-  }
-
-  if (allowedFeatures.value.screenCapture) {
-    items.push({
-      id: "screen_capture",
-      label: t("desktop_fab_screen_capture_label"),
-      icon: IconScreenCapture,
-      closeMenu: true,
-      action: async () => {
-        try {
-          await sendMessage({
-            action: MessageActions.START_SCREEN_CAPTURE,
-          });
-        } catch (err) {
-          if (ExtensionContextManager.isContextError(err)) {
-            ExtensionContextManager.handleContextError(
-              err,
-              "desktop-fab:screen-capture",
-              { notifyUser: true },
-            );
-          } else {
-            await handleError(err, {
-              context: "desktop-fab:screen-capture",
               showToast: true,
             });
           }
@@ -1411,6 +1503,25 @@ const handleMenuItemClick = async (item) => {
   closeHidePopover();
   if (item.closeMenu) isMenuOpen.value = false;
   if (typeof item.action === "function") await item.action();
+};
+const handleMouseHoverKeydown = (event, item) => {
+  if (event.target !== event.currentTarget) return;
+
+  if (event.key === "Enter" && !event.repeat) {
+    event.preventDefault();
+    event.stopPropagation();
+    handleMenuItemClick(item);
+  } else if (event.key === " ") {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+};
+const handleMouseHoverKeyup = (event, item) => {
+  if (event.target !== event.currentTarget || event.key !== " ") return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  handleMenuItemClick(item);
 };
 
 const handleOpenSettings = async () => {

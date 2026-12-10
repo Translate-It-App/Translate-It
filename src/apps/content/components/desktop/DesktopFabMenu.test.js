@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
   return {
     mobileStore: null,
     settingsStore: null,
+    osPlatform: 'WINDOWS',
     effectiveProvider: 'google',
     pageEventBus: {
       emit: vi.fn(),
@@ -180,7 +181,9 @@ vi.mock('@/features/tts/composables/useTTSSmart.js', () => ({
 vi.mock('@/features/mouse-hover/composables/useMouseHoverToggle.js', () => ({
   useMouseHoverToggle: () => ({
     isMouseHoverEnabled: mocks.mouseHoverEnabled,
-    toggleMouseHover: vi.fn(),
+    toggleMouseHover: vi.fn(() => {
+      mocks.mouseHoverEnabled.value = !mocks.mouseHoverEnabled.value;
+    }),
   }),
 }));
 
@@ -211,6 +214,7 @@ vi.mock('@/features/exclusion/core/ExclusionChecker.js', () => ({
 }));
 
 vi.mock('@/shared/config/config.js', () => ({
+  CONFIG: { MOUSE_HOVER_TRIGGER: 'primary' },
   TranslationMode: { Page: 'page', Select_Element: 'select-element' },
   SelectionTranslationMode: { ON_FAB_CLICK: 'on-fab-click' },
   getDesktopFabPositionAsync: (...args) => mocks.getPosition(...args),
@@ -222,6 +226,8 @@ vi.mock('@/features/translation/providers/ProviderManifest.js', () => ({
 
 vi.mock('@/utils/browser/compatibility.js', () => ({
   deviceDetector: { isMobile: () => false },
+  detectOS: () => mocks.osPlatform,
+  OS_PLATFORMS: { MAC: 'MAC', WINDOWS: 'WINDOWS', LINUX: 'LINUX', UNKNOWN: 'UNKNOWN' },
 }));
 
 vi.mock('@/shared/config/languageConstants.js', () => ({
@@ -300,6 +306,7 @@ const setupBaseMocks = () => {
       FAB_IDLE_OPACITY: 20,
       FAB_SIZE: '1',
       TRANSLATE_ON_TEXT_SELECTION: true,
+      MOUSE_HOVER_TRIGGER: 'primary',
       SHOW_MOUSE_HOVER_IN_FAB: false,
       SHOW_DESKTOP_FAB: true,
       selectionTranslationMode: 'immediate',
@@ -590,7 +597,7 @@ describe('DesktopFabMenu page command transport', () => {
     },
   );
 
-  it('shows the mouse-hover toggle label for its current enabled state', async () => {
+  it('shows a fixed Mouse on Hover caption, indicates state, and toggles without closing', async () => {
     mocks.settingsStore.settings.SHOW_MOUSE_HOVER_IN_FAB = true;
     const wrapper = mount(DesktopFabMenu);
     wrapper.vm.isReady = true;
@@ -598,12 +605,147 @@ describe('DesktopFabMenu page command transport', () => {
     await wrapper.vm.$nextTick();
 
     const mouseHoverItem = () => wrapper.findAll('.fab-menu-item').find(row =>
-      row.get('.fab-menu-item-text').text().startsWith('mouse_hover_'));
-    expect(mouseHoverItem().get('.fab-menu-item-text').text()).toBe('mouse_hover_enable_label');
+      row.get('.fab-menu-item-text').text() === 'mouse_hover_fab_label');
+    const label = () => mouseHoverItem().get('.fab-menu-item-text').text();
+    const dispatchKey = (element, type, key) => {
+      const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true });
+      element.dispatchEvent(event);
+      return event;
+    };
 
-    mocks.mouseHoverEnabled.value = true;
+    expect(label()).toBe('mouse_hover_fab_label');
+    expect(mouseHoverItem().attributes('role')).toBe('button');
+    expect(mouseHoverItem().attributes('tabindex')).toBe('0');
+    expect(mouseHoverItem().attributes('aria-label')).toBe('mouse_hover_fab_label');
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('false');
+    expect(mouseHoverItem().attributes('title')).toBe('mouse_hover_enable_label');
+    expect(mouseHoverItem().find('.ti-fab-menu-state-check').exists()).toBe(false);
+
+    await mouseHoverItem().trigger('click');
+    expect(mocks.mouseHoverEnabled.value).toBe(true);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
     await wrapper.vm.$nextTick();
-    expect(mouseHoverItem().get('.fab-menu-item-text').text()).toBe('mouse_hover_disable_label');
+
+    expect(label()).toBe('mouse_hover_fab_label');
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('true');
+    expect(mouseHoverItem().attributes('title')).toBe('mouse_hover_disable_label');
+    expect(mouseHoverItem().find('.ti-fab-menu-state-check').attributes('aria-hidden')).toBe('true');
+
+    const enter = dispatchKey(mouseHoverItem().element, 'keydown', 'Enter');
+    expect(enter.defaultPrevented).toBe(true);
+    expect(mocks.mouseHoverEnabled.value).toBe(false);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
+    await wrapper.vm.$nextTick();
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('false');
+    expect(mouseHoverItem().attributes('title')).toBe('mouse_hover_enable_label');
+
+    const spaceDown = dispatchKey(mouseHoverItem().element, 'keydown', ' ');
+    expect(spaceDown.defaultPrevented).toBe(true);
+    expect(mocks.mouseHoverEnabled.value).toBe(false);
+    const spaceUp = dispatchKey(mouseHoverItem().element, 'keyup', ' ');
+    expect(spaceUp.defaultPrevented).toBe(true);
+    expect(mocks.mouseHoverEnabled.value).toBe(true);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
+    await wrapper.vm.$nextTick();
+
+    const nestedButton = wrapper.find('.fab-menu-item-secondary-btn');
+    const menuElement = wrapper.get('.desktop-fab-menu').element;
+    const bubbledEvents = [];
+    const recordKeyEvent = (event) => bubbledEvents.push(event);
+    menuElement.addEventListener('keydown', recordKeyEvent);
+    menuElement.addEventListener('keyup', recordKeyEvent);
+    const nestedEvents = [
+      dispatchKey(nestedButton.element, 'keydown', 'Enter'),
+      dispatchKey(nestedButton.element, 'keydown', ' '),
+      dispatchKey(nestedButton.element, 'keyup', ' '),
+    ];
+    expect(nestedEvents.every((event) => !event.defaultPrevented)).toBe(true);
+    expect(bubbledEvents).toEqual(nestedEvents);
+
+    await nestedButton.trigger('click');
+    await wrapper.vm.$nextTick();
+    const scopeControl = wrapper.find('.fab-auto-translate-scopes button');
+    const scopeEvents = [
+      dispatchKey(scopeControl.element, 'keydown', 'Enter'),
+      dispatchKey(scopeControl.element, 'keydown', ' '),
+      dispatchKey(scopeControl.element, 'keyup', ' '),
+    ];
+    expect(scopeEvents.every((event) => !event.defaultPrevented)).toBe(true);
+    expect(bubbledEvents.slice(nestedEvents.length)).toEqual(scopeEvents);
+    expect(mocks.mouseHoverEnabled.value).toBe(true);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
+    menuElement.removeEventListener('keydown', recordKeyEvent);
+    menuElement.removeEventListener('keyup', recordKeyEvent);
+
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('true');
+    wrapper.unmount();
+  });
+
+  it('shows the configured trigger keycap for the current platform and hides hover triggers', async () => {
+    mocks.osPlatform = 'MAC';
+    mocks.settingsStore.settings.SHOW_MOUSE_HOVER_IN_FAB = true;
+    mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = undefined;
+    const wrapper = mount(DesktopFabMenu);
+    wrapper.vm.isReady = true;
+    wrapper.vm.isMenuOpen = true;
+    await wrapper.vm.$nextTick();
+    const keycap = () => wrapper.find('.ti-fab-trigger-keycap');
+    const row = () => wrapper.find('.fab-menu-item');
+    const description = () => wrapper.find(`#${row().attributes('aria-describedby')}`);
+
+    expect(keycap().text()).toBe('⌘');
+    expect(keycap().attributes('aria-hidden')).toBe('true');
+    expect(row().attributes('aria-label')).toBe('mouse_hover_fab_label');
+    expect(row().attributes('aria-pressed')).toBe('false');
+    expect(row().attributes('aria-keyshortcuts')).toBeUndefined();
+    expect(description().text()).toBe(
+      'mouse_hover_trigger_label: mouse_hover_trigger_primary_mac',
+    );
+    await wrapper.find('.fab-menu-item').trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(keycap().text()).toBe('⌘');
+    expect(row().attributes('aria-label')).toBe('mouse_hover_fab_label');
+    expect(row().attributes('aria-pressed')).toBe('true');
+
+    for (const [trigger, label, localizedKey] of [
+      ['control', '⌃', 'mouse_hover_trigger_control'],
+      ['alt', '⌥', 'mouse_hover_trigger_alt_mac'],
+      ['shift', '⇧', 'mouse_hover_trigger_shift_mac'],
+    ]) {
+      mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = trigger;
+      await wrapper.vm.$nextTick();
+      expect(keycap().text()).toBe(label);
+      expect(description().text()).toBe(`mouse_hover_trigger_label: ${localizedKey}`);
+    }
+
+    mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = 'hover';
+    await wrapper.vm.$nextTick();
+    expect(keycap().exists()).toBe(false);
+    expect(row().attributes('aria-describedby')).toBeUndefined();
+    mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = 'unrecognized';
+    await wrapper.vm.$nextTick();
+    expect(keycap().exists()).toBe(false);
+    expect(row().attributes('aria-describedby')).toBeUndefined();
+
+    mocks.osPlatform = 'LINUX';
+    mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = 'primary';
+    await wrapper.vm.$nextTick();
+    expect(keycap().text()).toBe('Ctrl');
+    expect(description().text()).toBe(
+      'mouse_hover_trigger_label: mouse_hover_trigger_primary',
+    );
+    mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = 'control';
+    await wrapper.vm.$nextTick();
+    expect(keycap().text()).toBe('Ctrl');
+    expect(description().text()).toBe(
+      'mouse_hover_trigger_label: mouse_hover_trigger_primary',
+    );
+    mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = 'alt';
+    await wrapper.vm.$nextTick();
+    expect(keycap().text()).toBe('Alt');
+    mocks.settingsStore.settings.MOUSE_HOVER_TRIGGER = 'shift';
+    await wrapper.vm.$nextTick();
+    expect(keycap().text()).toBe('Shift');
     wrapper.unmount();
   });
 
