@@ -180,7 +180,9 @@ vi.mock('@/features/tts/composables/useTTSSmart.js', () => ({
 vi.mock('@/features/mouse-hover/composables/useMouseHoverToggle.js', () => ({
   useMouseHoverToggle: () => ({
     isMouseHoverEnabled: mocks.mouseHoverEnabled,
-    toggleMouseHover: vi.fn(),
+    toggleMouseHover: vi.fn(() => {
+      mocks.mouseHoverEnabled.value = !mocks.mouseHoverEnabled.value;
+    }),
   }),
 }));
 
@@ -590,7 +592,7 @@ describe('DesktopFabMenu page command transport', () => {
     },
   );
 
-  it('shows the mouse-hover toggle label for its current enabled state', async () => {
+  it('shows a fixed Mouse on Hover caption, indicates state, and toggles without closing', async () => {
     mocks.settingsStore.settings.SHOW_MOUSE_HOVER_IN_FAB = true;
     const wrapper = mount(DesktopFabMenu);
     wrapper.vm.isReady = true;
@@ -598,12 +600,79 @@ describe('DesktopFabMenu page command transport', () => {
     await wrapper.vm.$nextTick();
 
     const mouseHoverItem = () => wrapper.findAll('.fab-menu-item').find(row =>
-      row.get('.fab-menu-item-text').text().startsWith('mouse_hover_'));
-    expect(mouseHoverItem().get('.fab-menu-item-text').text()).toBe('mouse_hover_enable_label');
+      row.get('.fab-menu-item-text').text() === 'mouse_hover_fab_label');
+    const label = () => mouseHoverItem().get('.fab-menu-item-text').text();
+    const dispatchKey = (element, type, key) => {
+      const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true });
+      element.dispatchEvent(event);
+      return event;
+    };
 
-    mocks.mouseHoverEnabled.value = true;
+    expect(label()).toBe('mouse_hover_fab_label');
+    expect(mouseHoverItem().attributes('role')).toBe('button');
+    expect(mouseHoverItem().attributes('tabindex')).toBe('0');
+    expect(mouseHoverItem().attributes('aria-label')).toBe('mouse_hover_fab_label');
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('false');
+    expect(mouseHoverItem().attributes('title')).toBe('mouse_hover_enable_label');
+    expect(mouseHoverItem().find('.ti-fab-menu-state-check').exists()).toBe(false);
+
+    await mouseHoverItem().trigger('click');
+    expect(mocks.mouseHoverEnabled.value).toBe(true);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
     await wrapper.vm.$nextTick();
-    expect(mouseHoverItem().get('.fab-menu-item-text').text()).toBe('mouse_hover_disable_label');
+
+    expect(label()).toBe('mouse_hover_fab_label');
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('true');
+    expect(mouseHoverItem().attributes('title')).toBe('mouse_hover_disable_label');
+    expect(mouseHoverItem().find('.ti-fab-menu-state-check').attributes('aria-hidden')).toBe('true');
+
+    const enter = dispatchKey(mouseHoverItem().element, 'keydown', 'Enter');
+    expect(enter.defaultPrevented).toBe(true);
+    expect(mocks.mouseHoverEnabled.value).toBe(false);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
+    await wrapper.vm.$nextTick();
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('false');
+    expect(mouseHoverItem().attributes('title')).toBe('mouse_hover_enable_label');
+
+    const spaceDown = dispatchKey(mouseHoverItem().element, 'keydown', ' ');
+    expect(spaceDown.defaultPrevented).toBe(true);
+    expect(mocks.mouseHoverEnabled.value).toBe(false);
+    const spaceUp = dispatchKey(mouseHoverItem().element, 'keyup', ' ');
+    expect(spaceUp.defaultPrevented).toBe(true);
+    expect(mocks.mouseHoverEnabled.value).toBe(true);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
+    await wrapper.vm.$nextTick();
+
+    const nestedButton = wrapper.find('.fab-menu-item-secondary-btn');
+    const menuElement = wrapper.get('.desktop-fab-menu').element;
+    const bubbledEvents = [];
+    const recordKeyEvent = (event) => bubbledEvents.push(event);
+    menuElement.addEventListener('keydown', recordKeyEvent);
+    menuElement.addEventListener('keyup', recordKeyEvent);
+    const nestedEvents = [
+      dispatchKey(nestedButton.element, 'keydown', 'Enter'),
+      dispatchKey(nestedButton.element, 'keydown', ' '),
+      dispatchKey(nestedButton.element, 'keyup', ' '),
+    ];
+    expect(nestedEvents.every((event) => !event.defaultPrevented)).toBe(true);
+    expect(bubbledEvents).toEqual(nestedEvents);
+
+    await nestedButton.trigger('click');
+    await wrapper.vm.$nextTick();
+    const scopeControl = wrapper.find('.fab-auto-translate-scopes button');
+    const scopeEvents = [
+      dispatchKey(scopeControl.element, 'keydown', 'Enter'),
+      dispatchKey(scopeControl.element, 'keydown', ' '),
+      dispatchKey(scopeControl.element, 'keyup', ' '),
+    ];
+    expect(scopeEvents.every((event) => !event.defaultPrevented)).toBe(true);
+    expect(bubbledEvents.slice(nestedEvents.length)).toEqual(scopeEvents);
+    expect(mocks.mouseHoverEnabled.value).toBe(true);
+    expect(wrapper.vm.isMenuOpen).toBe(true);
+    menuElement.removeEventListener('keydown', recordKeyEvent);
+    menuElement.removeEventListener('keyup', recordKeyEvent);
+
+    expect(mouseHoverItem().attributes('aria-pressed')).toBe('true');
     wrapper.unmount();
   });
 

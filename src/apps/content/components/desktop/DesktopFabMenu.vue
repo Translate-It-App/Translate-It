@@ -85,7 +85,26 @@
             :class="{
               'is-disabled': item.disabled,
               'is-hovered': hoveredItemIndex === index,
+              'ti-fab-mouse-hover-enabled':
+                item.id === 'mouse_hover_toggle' && isMouseHoverEnabled,
             }"
+            :role="item.id === 'mouse_hover_toggle' ? 'button' : null"
+            :tabindex="item.id === 'mouse_hover_toggle' ? 0 : null"
+            :aria-label="item.id === 'mouse_hover_toggle' ? item.label : null"
+            :aria-pressed="
+              item.id === 'mouse_hover_toggle' ? isMouseHoverEnabled : null
+            "
+            :title="item.title"
+            :onKeydown="
+              item.id === 'mouse_hover_toggle'
+                ? (event) => handleMouseHoverKeydown(event, item)
+                : undefined
+            "
+            :onKeyup="
+              item.id === 'mouse_hover_toggle'
+                ? (event) => handleMouseHoverKeyup(event, item)
+                : undefined
+            "
             @click.stop="item.disabled ? null : handleMenuItemClick(item)"
             @mouseenter="hoveredItemIndex = index"
             @mouseleave="hoveredItemIndex = -1"
@@ -125,9 +144,15 @@
                 :class="{
                   'is-colored':
                     item.id === 'translate_page' ||
-                    item.id === 'translate_selection',
+                    item.id === 'translate_selection' ||
+                    (item.id === 'mouse_hover_toggle' && isMouseHoverEnabled),
                 }"
               />
+              <span
+                v-if="item.id === 'mouse_hover_toggle' && isMouseHoverEnabled"
+                class="ti-fab-menu-state-check"
+                aria-hidden="true"
+              >✓</span>
             </div>
             <span class="fab-menu-item-text">
               {{ item.label }}
@@ -1052,7 +1077,8 @@ const menuItems = computed(() => {
   if (settingsStore.settings?.SHOW_MOUSE_HOVER_IN_FAB !== false) {
     items.push({
       id: "mouse_hover_toggle",
-      label: isMouseHoverEnabled.value
+      label: t("mouse_hover_fab_label"),
+      title: isMouseHoverEnabled.value
         ? t("mouse_hover_disable_label") || "غیرفعال‌سازی ترجمه با ماوس"
         : t("mouse_hover_enable_label") || "فعال‌سازی ترجمه با ماوس",
       icon: IconMouseHover,
@@ -1411,6 +1437,25 @@ const handleMenuItemClick = async (item) => {
   closeHidePopover();
   if (item.closeMenu) isMenuOpen.value = false;
   if (typeof item.action === "function") await item.action();
+};
+const handleMouseHoverKeydown = (event, item) => {
+  if (event.target !== event.currentTarget) return;
+
+  if (event.key === "Enter" && !event.repeat) {
+    event.preventDefault();
+    event.stopPropagation();
+    handleMenuItemClick(item);
+  } else if (event.key === " ") {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+};
+const handleMouseHoverKeyup = (event, item) => {
+  if (event.target !== event.currentTarget || event.key !== " ") return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  handleMenuItemClick(item);
 };
 
 const handleOpenSettings = async () => {

@@ -845,6 +845,9 @@
   "mouse_hover_disable_label": {
     "message": "غیرفعال‌سازی ترجمه با ماوس"
   },
+  "mouse_hover_fab_label": {
+    "message": "ترجمه با ماوس"
+  },
   "show_mouse_hover_in_fab_label": {
     "message": "نمایش در منوی FAB دسکتاپ"
   },

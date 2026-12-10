@@ -845,6 +845,9 @@
   "mouse_hover_disable_label": {
     "message": "Disable Mouse on Hover"
   },
+  "mouse_hover_fab_label": {
+    "message": "Mouse on Hover"
+  },
   "show_mouse_hover_in_fab_label": {
     "message": "Show in Desktop FAB menu"
   },

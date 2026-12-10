@@ -216,6 +216,21 @@
       opacity: 0.06 !important;
     }
 
+    .ti-fab-menu-state-check {
+      position: absolute;
+      inset-inline-end: 0;
+      inset-block-end: 0;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background-color: #4a90e2;
+      color: #fff;
+      font-size: 8px;
+      line-height: 10px;
+      text-align: center;
+      z-index: 2;
+    }
+
     /* Compact toolbar strip: trailing-edge Hide FAB eye only — keeps the
        menu width while staying visually independent of the action rows. */
     .fab-menu-toolbar {
@@ -281,6 +296,17 @@
         pointer-events: none !important;
       }
 
+      &:focus-visible {
+        outline: 2px solid #4a90e2;
+        outline-offset: 2px;
+      }
+
+      &.ti-fab-mouse-hover-enabled {
+        --ti-fab-menu-icon-background: rgb(74 144 226 / 14%);
+        --ti-fab-menu-icon-filter: invert(49%) sepia(85%) saturate(1712%)
+          hue-rotate(190deg) brightness(97%) contrast(91%);
+      }
+
       .menu-icon-wrapper {
         display: flex !important;
         align-items: center !important;
@@ -318,6 +344,7 @@
         display: block !important;
         border: none !important;
         padding: 0 !important;
+        filter: var(--ti-fab-menu-icon-filter, none);
         transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
         z-index: 1 !important;
       }
@@ -565,7 +592,9 @@
         background-color: rgba(74, 144, 226, 0.1) !important;
         .menu-icon-wrapper { background-color: rgba(74, 144, 226, 0.15) !important; }
       }
-      .menu-icon-wrapper { background-color: rgba(0, 0, 0, 0.03) !important; }
+      .menu-icon-wrapper {
+        background-color: var(--ti-fab-menu-icon-background, rgba(0, 0, 0, 0.03)) !important;
+      }
       .fab-menu-item-text { color: #1e293b !important; }
       .fab-auto-translate-scopes {
         color: #1e293b !important;
@@ -635,10 +664,11 @@
         background-color: rgba(255, 255, 255, 0.08) !important;
         .menu-icon-wrapper { background-color: rgba(255, 255, 255, 0.1) !important; }
       }
-      .menu-icon-wrapper { background-color: rgba(255, 255, 255, 0.05) !important; }
+      .menu-icon-wrapper {
+        background-color: var(--ti-fab-menu-icon-background, rgba(255, 255, 255, 0.05)) !important;
+      }
       .fab-menu-item-text { color: #f8fafc !important; }
       .fab-menu-icon:not(.is-colored) { filter: brightness(0) invert(1) !important; }
-
     }
     .fab-menu-toolbar { border-bottom-color: rgba(255, 255, 255, 0.12) !important; }
     .fab-toolbar-hide-btn {

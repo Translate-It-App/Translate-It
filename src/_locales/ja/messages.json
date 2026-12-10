@@ -845,6 +845,9 @@
   "mouse_hover_disable_label": {
     "message": "マウスホバー翻訳を無効にする"
   },
+  "mouse_hover_fab_label": {
+    "message": "マウスホバー翻訳"
+  },
   "show_mouse_hover_in_fab_label": {
     "message": "デスクトップFABメニューに表示"
   },
