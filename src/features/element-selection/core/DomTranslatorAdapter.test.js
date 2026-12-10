@@ -853,6 +853,36 @@ describe('DomTranslatorAdapter', () => {
       expect(code.style.fontFamily).toBe('monospace');
     });
 
+    it('does not apply V2 translation font to a shared target containing source-equal text', async () => {
+      const { getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
+      const { collectTextNodes } = await import('./DomTranslatorUtils.js');
+      enableFontPolicyStyles();
+      testElement.style.fontFamily = 'serif';
+      const changed = document.createTextNode('Source changed');
+      const equalOwner = document.createElement('span');
+      equalOwner.style.fontFamily = 'monospace';
+      equalOwner.textContent = 'Source equal';
+      testElement.append(changed, equalOwner);
+      collectTextNodes.mockReturnValueOnce([
+        { node: changed, text: changed.nodeValue, uid: 'n1', blockId: 'b1', role: 'p' },
+        { node: equalOwner.firstChild, text: equalOwner.textContent, uid: 'n2', blockId: 'b1', role: 'span' },
+      ]);
+      getSelectElementUseTranslationFontAsync.mockResolvedValueOnce(true);
+      getTranslationFontFamilyAsync.mockResolvedValueOnce('auto');
+      resolveTranslationFontFamily.mockReturnValueOnce('system-ui');
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true, streaming: false,
+        translatedText: [{ t: 'Translated', i: 'n1' }, { t: 'Source equal', i: 'n2' }],
+      });
+
+      const result = await adapter.translateElement(testElement);
+
+      expect(result).toMatchObject({ success: true, committedParentCount: 1 });
+      expect(changed.nodeValue).toContain('Translated');
+      expect(equalOwner.textContent).toBe('Source equal');
+      expect(testElement.style.fontFamily).toBe('serif');
+    });
+
     it('restores the original V2 font through normal Revert', async () => {
       const { getSelectElementUseTranslationFontAsync, getTranslationFontFamilyAsync } = await import('@/config.js');
       const { revertSelectElementTranslation } = await import('./DomTranslatorState.js');

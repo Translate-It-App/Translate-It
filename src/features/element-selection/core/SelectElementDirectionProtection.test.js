@@ -77,6 +77,37 @@ describe('Select Element direction protection', () => {
     expect(root.style.direction).toBe('');
   });
 
+  it('keeps ownership valid across mutations unrelated to captured ancestry', () => {
+    const root = document.createElement('div');
+    const selected = document.createTextNode('Source');
+    const unrelated = document.createElement('aside');
+    root.append(selected, unrelated);
+    document.body.append(root);
+    const protection = createSelectElementDirectionProtection([selected], root);
+    unrelated.append(document.createElement('span'));
+    unrelated.setAttribute('name', 'unrelated');
+
+    const commit = protection.prepareCommit([selected], new Map([[selected, 'rtl']]));
+
+    expect(commit.canFormat(selected)).toBe(true);
+    commit.commit();
+    expect(protection.prepareCommit([]).canFormat(selected)).toBe(true);
+  });
+
+  it('does not permit a shared font container while another captured unit is pending', () => {
+    const root = document.createElement('div');
+    const changed = document.createTextNode('Changed');
+    const pending = document.createTextNode('Pending');
+    root.append(changed, pending);
+    document.body.append(root);
+    const protection = createSelectElementDirectionProtection([changed, pending]);
+
+    const partialCommit = protection.prepareCommit([changed]);
+
+    expect(partialCommit.canMutateContainer(changed, root)).toBe(false);
+    expect(protection.prepareCommit([changed, pending]).canMutateContainer(changed, root)).toBe(true);
+  });
+
   it.each([
     ['RTL then LTR', ['rtl', 'ltr']],
     ['LTR then RTL', ['ltr', 'rtl']],
@@ -158,5 +189,69 @@ describe('Select Element direction protection', () => {
 
     expect(commit.canFormat(text)).toBe(false);
     expect(text.nodeValue).toBe('Source');
+  });
+
+  it.each(['insert', 'remove', 'rename'])('invalidates ownership when slot %s changes assignment', action => {
+    const host = document.createElement('x-host');
+    const assigned = document.createElement('span');
+    assigned.slot = 'content';
+    const text = document.createTextNode('Source');
+    assigned.append(text);
+    host.append(assigned);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const initialSlot = document.createElement('slot');
+    initialSlot.name = action === 'insert' ? 'other' : 'content';
+    shadow.append(initialSlot);
+    document.body.append(host);
+    const protection = createSelectElementDirectionProtection([text], host);
+
+    if (action === 'insert') {
+      const slot = document.createElement('slot');
+      slot.name = 'content';
+      shadow.append(slot);
+    } else if (action === 'remove') {
+      initialSlot.remove();
+    } else {
+      initialSlot.name = 'other';
+    }
+
+    expect(protection.prepareCommit([text]).canFormat(text)).toBe(false);
+  });
+
+  it('ignores slot changes in a different shadow host', () => {
+    const host = document.createElement('x-host');
+    const assigned = document.createElement('span');
+    const text = document.createTextNode('Source');
+    assigned.append(text);
+    host.append(assigned);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<slot></slot>';
+    const unrelatedHost = document.createElement('x-other');
+    unrelatedHost.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+    document.body.append(host, unrelatedHost);
+    const protection = createSelectElementDirectionProtection([text], host);
+    const unrelatedSlot = document.createElement('slot');
+    unrelatedSlot.name = 'other';
+    unrelatedHost.shadowRoot.append(unrelatedSlot);
+
+    expect(protection.prepareCommit([text]).canFormat(text)).toBe(true);
+  });
+
+  it('ignores slot insertion that leaves captured assignment unchanged', () => {
+    const host = document.createElement('x-host');
+    const assigned = document.createElement('span');
+    assigned.slot = 'content';
+    const text = document.createTextNode('Source');
+    assigned.append(text);
+    host.append(assigned);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<slot name="content"></slot>';
+    document.body.append(host);
+    const protection = createSelectElementDirectionProtection([text], host);
+    const unrelatedSlot = document.createElement('slot');
+    unrelatedSlot.name = 'unrelated';
+    shadow.append(unrelatedSlot);
+
+    expect(protection.prepareCommit([text]).canFormat(text)).toBe(true);
   });
 });

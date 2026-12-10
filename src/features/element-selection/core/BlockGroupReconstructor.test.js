@@ -94,6 +94,7 @@ describe('BlockGroupReconstructor', () => {
 
   afterEach(() => {
     shadowDomGate.enabled = true;
+    vi.unstubAllGlobals();
     pseudoStyleSpy?.mockRestore();
     pseudoStyleSpy = null;
   });
@@ -243,6 +244,79 @@ describe('BlockGroupReconstructor', () => {
     expect(owner.style.fontFamily).toBe('serif');
     expect(owner.style.getPropertyPriority('font-family')).toBe('');
     document.body.removeChild(owner);
+  });
+
+  it('does not apply V3 translation font to a shared target containing a source-equal unit', () => {
+    enablePseudoElementStyles();
+    const owner = document.createElement('div');
+    owner.style.fontFamily = 'serif';
+    const changed = document.createTextNode('Changed source');
+    const equalOwner = document.createElement('span');
+    equalOwner.style.fontFamily = 'monospace';
+    equalOwner.textContent = 'Equal source';
+    owner.append(changed, equalOwner);
+    document.body.append(owner);
+    const expectedUnits = [
+      new TranslationUnit({
+        id: 'n1', blockId: 'shared-font-group', text: 'Changed source', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['div'], mode: 'standard',
+      }),
+      new TranslationUnit({
+        id: 'n2', blockId: 'shared-font-group', text: 'Equal source', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['span'], mode: 'standard',
+      }),
+    ];
+    expectedUnits[0].node = changed;
+    expectedUnits[1].node = equalOwner.firstChild;
+    const translated = BlockGroupReconstructor.injectMarkers([
+      { ...expectedUnits[0], text: 'Translated' },
+      expectedUnits[1],
+    ]);
+
+    const result = BlockGroupReconstructor.apply(expectedUnits, translated, 'fr', owner, '', '', 'system-ui');
+
+    expect(result.success).toBe(true);
+    expect(changed.nodeValue).toContain('Translated');
+    expect(equalOwner.textContent).toBe('Equal source');
+    expect(owner.style.fontFamily).toBe('serif');
+    result.transaction.finalize();
+    owner.remove();
+  });
+
+  it.each(['finalize', 'rollback'])('disconnects locally owned direction observers on %s', terminalPath => {
+    const NativeMutationObserver = globalThis.MutationObserver;
+    const disconnect = vi.fn();
+    vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
+      disconnect() {
+        disconnect();
+        super.disconnect();
+      }
+    });
+    const result = BlockGroupReconstructor.apply(units.slice(0, 1), 'Bonjour', 'fr', document.body);
+
+    expect(disconnect).not.toHaveBeenCalled();
+    result.transaction[terminalPath]();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it('disconnects a locally created observer when direction-protection preparation fails', () => {
+    const NativeMutationObserver = globalThis.MutationObserver;
+    const preparationError = new Error('observer setup failed');
+    const disconnect = vi.fn();
+    vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
+      observe() {
+        throw preparationError;
+      }
+      disconnect() {
+        disconnect();
+        super.disconnect();
+      }
+    });
+
+    expect(() => BlockGroupReconstructor.apply(units.slice(0, 1), 'Bonjour', 'fr', document.body))
+      .toThrow(preparationError);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(textNodes[0].nodeValue).toBe('Hello ');
   });
 
   it('applies and transactionally restores CSS font targeting for eligible mixed content', () => {

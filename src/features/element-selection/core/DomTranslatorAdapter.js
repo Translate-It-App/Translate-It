@@ -1470,7 +1470,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     hoverPreviewLookup.add(textNode, originalText, textNode.nodeValue);
 
     if (!isFunctionallyIdentical && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(textNode))) {
-      this._applyTranslationFont(textNode, translationFontFamily, fontParents, cssFontTargets);
+      this._applyTranslationFont(textNode, translationFontFamily, fontParents, cssFontTargets, directionCommit);
     }
     if (!isFunctionallyIdentical && directionCommit?.canFormat(textNode)) {
       DirectionManager.applyNodeDirection(textNode, targetLanguage, rootElement, {
@@ -1481,10 +1481,11 @@ export class DomTranslatorAdapter extends ResourceTracker {
     }
   }
 
-  _applyTranslationFont(textNode, fontFamily, fontParents, cssFontTargets) {
+  _applyTranslationFont(textNode, fontFamily, fontParents, cssFontTargets, directionProtection = null) {
     if (!fontFamily || !fontParents) return;
     const target = getTranslationFontTarget(textNode);
     if (target) {
+      if (directionProtection && !directionProtection.canMutateContainer(textNode, target)) return;
       if (!isSelectElementFontTargetSafe(target) || fontParents.has(target)) return;
       try {
         fontParents.set(target, readAuxiliaryState(target, 'style:font-family'));
@@ -1497,6 +1498,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
     }
     if (!target) {
       const mixedTarget = getSelectElementMixedFontTarget(textNode);
+      if (directionProtection && mixedTarget && !directionProtection.canMutateContainer(textNode, mixedTarget)) return;
       if (mixedTarget) applySelectElementMixedFontStyle(mixedTarget, fontFamily, cssFontTargets);
     }
   }

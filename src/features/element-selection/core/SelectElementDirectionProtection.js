@@ -13,47 +13,95 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
   const ancestorsByNode = new Map();
   const blockersByContainer = new Map();
   const committedDirectionsByContainer = new Map();
+  const capturedNodes = new Set();
+  const relevantSlotRoots = new Set();
   let ownershipValid = true;
   const observers = [];
   const observedRoots = new Set();
 
   for (const node of nodes) {
+    if (node) capturedNodes.add(node);
     const ancestors = [...iterateSelectRenderedElementAncestors(node)];
     ancestorsByNode.set(node, ancestors);
     for (const ancestor of ancestors) {
+      capturedNodes.add(ancestor);
       if (!blockersByContainer.has(ancestor)) blockersByContainer.set(ancestor, new Set());
       blockersByContainer.get(ancestor).add(node);
     }
+    for (let current = node?.parentNode; current; current = current.parentNode || current.host) {
+      if ([Node.ELEMENT_NODE, Node.DOCUMENT_NODE, Node.DOCUMENT_FRAGMENT_NODE].includes(current.nodeType)) {
+        capturedNodes.add(current);
+      }
+      if (current.nodeType === Node.ELEMENT_NODE && current.shadowRoot) {
+        relevantSlotRoots.add(current.shadowRoot);
+      }
+    }
   }
+
+  const containsSlot = node => node.nodeType === Node.ELEMENT_NODE
+    && (node.tagName === 'SLOT' || Boolean(node.querySelector('slot')));
+  const affectsSlotOwnership = record => {
+    const shadowRoot = record.target.nodeType === Node.DOCUMENT_FRAGMENT_NODE
+      ? record.target
+      : record.target.getRootNode?.();
+    if (!relevantSlotRoots.has(shadowRoot)) return false;
+    const slotStructureChanged = record.type === 'attributes'
+      ? record.target.tagName === 'SLOT' && record.attributeName === 'name'
+      : record.type === 'childList'
+      && [...record.addedNodes, ...record.removedNodes].some(containsSlot);
+    return slotStructureChanged
+      && nodes.some(node => !isSameRenderedPath(node, ancestorsByNode.get(node) || []));
+  };
+
+  const containsCapturedNode = changedNode => {
+    for (const capturedNode of capturedNodes) {
+      if (
+        changedNode === capturedNode
+        || (changedNode.nodeType === Node.ELEMENT_NODE && changedNode.contains(capturedNode))
+      ) return true;
+    }
+    return false;
+  };
+  const affectsOwnership = record => {
+    if (affectsSlotOwnership(record)) return true;
+    if (record.type === 'attributes') return capturedNodes.has(record.target);
+    if (record.type !== 'childList') return false;
+    return [...record.addedNodes, ...record.removedNodes].some(containsCapturedNode);
+  };
 
   if (rootElement && typeof MutationObserver !== 'undefined') {
     const observe = (root, subtree = false) => {
       if (observedRoots.has(root)) return;
       observedRoots.add(root);
       const observer = new MutationObserver(records => {
-        if (records.length > 0) ownershipValid = false;
+        if (records.some(affectsOwnership)) ownershipValid = false;
       });
+      observers.push(observer);
       observer.observe(root, {
         subtree,
         childList: true,
         attributes: true,
         attributeFilter: ['name', 'slot'],
       });
-      observers.push(observer);
     };
-    observe(rootElement, true);
-    for (const ancestors of ancestorsByNode.values()) {
-      for (const ancestor of ancestors) {
-        const root = ancestor.getRootNode?.();
-        if (root?.host) observe(root, true);
-      }
-    }
-    for (const node of nodes) {
-      for (let current = node; current; current = current.parentNode || current.host) {
-        if ([Node.ELEMENT_NODE, Node.DOCUMENT_NODE, Node.DOCUMENT_FRAGMENT_NODE].includes(current.nodeType)) {
-          observe(current);
+    try {
+      observe(rootElement, true);
+      for (const ancestors of ancestorsByNode.values()) {
+        for (const ancestor of ancestors) {
+          const root = ancestor.getRootNode?.();
+          if (root?.host) observe(root, true);
         }
       }
+      for (const node of nodes) {
+        for (let current = node; current; current = current.parentNode || current.host) {
+          if ([Node.ELEMENT_NODE, Node.DOCUMENT_NODE, Node.DOCUMENT_FRAGMENT_NODE].includes(current.nodeType)) {
+            observe(current);
+          }
+        }
+      }
+    } catch (error) {
+      for (const observer of observers) observer.disconnect();
+      throw error;
     }
   } else if (rootElement) {
     ownershipValid = false;
@@ -61,7 +109,7 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
 
   const isValid = () => {
     for (const observer of observers) {
-      if (observer.takeRecords().length > 0) ownershipValid = false;
+      if (observer.takeRecords().some(affectsOwnership)) ownershipValid = false;
     }
     return ownershipValid;
   };
@@ -101,6 +149,12 @@ export function createSelectElementDirectionProtection(nodes, rootElement = null
             blockersByContainer.get(ancestor).size
               > (changedCountsByContainer.get(ancestor) || 0)
           )));
+        },
+        canMutateContainer(node, container) {
+          if (!this.canFormat(node)) return false;
+          const blockers = blockersByContainer.get(container);
+          return Boolean(blockers)
+            && blockers.size <= (changedCountsByContainer.get(container) || 0);
         },
         directionFor(container, fallback) {
           return changedDirectionByContainer.get(container) || fallback;
