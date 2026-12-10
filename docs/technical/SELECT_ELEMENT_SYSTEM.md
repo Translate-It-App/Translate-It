@@ -256,6 +256,12 @@ Each direct parent tracks expected units, pending results, source validity,
 application state, and acceptance state. A direct parent commits only when all
 required units are valid and present.
 
+Source-equal accepted units remain valid commits but preserve their source text
+and direction presentation. Direction formatting is applied to changed units
+immediately; a shared rendered ancestor receives it only after all extracted
+units beneath it have committed changed output. This keeps streaming commits
+from changing unchanged, pending, failed, or cancelled sibling content.
+
 ### V3 Semantic Grouping
 
 V3 is selected when the provider is AI-capable and semantic block grouping is
@@ -334,9 +340,11 @@ not block later parents.
 own text, attributes, direction, hover state, and temporary class state on
 mutation failure.
 
-Final direction application occurs after accepted parent results are finalized.
+Direction formatting is committed with each changed unit. Select Element does
+not apply operation-wide root direction after streaming, because other units in
+the selected root may still be unchanged, pending, failed, or cancelled.
 Context ownership is revalidated before finalization so context loss cannot
-perform late direction or state finalization.
+perform late state finalization.
 
 `DomTranslatorState` stores immutable session-scoped original snapshots and
 translation history for explicit revert. It is not the provider result store.

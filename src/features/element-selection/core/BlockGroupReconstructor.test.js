@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { BlockGroupReconstructor, BlockGroupMutationFailure } from './BlockGroupReconstructor.js';
 import { TranslationUnit } from '@/features/translation/ir/TranslationUnit.js';
+import { createSelectElementDirectionProtection } from './SelectElementDirectionProtection.js';
 
 const { shadowDomGate } = vi.hoisted(() => ({ shadowDomGate: { enabled: true } }));
 vi.mock('../utils/shadowDom.js', async importOriginal => ({
@@ -94,6 +95,7 @@ describe('BlockGroupReconstructor', () => {
 
   afterEach(() => {
     shadowDomGate.enabled = true;
+    vi.unstubAllGlobals();
     pseudoStyleSpy?.mockRestore();
     pseudoStyleSpy = null;
   });
@@ -245,6 +247,130 @@ describe('BlockGroupReconstructor', () => {
     document.body.removeChild(owner);
   });
 
+  it('does not apply V3 translation font to a shared target containing a source-equal unit', () => {
+    enablePseudoElementStyles();
+    const owner = document.createElement('div');
+    owner.style.fontFamily = 'serif';
+    const changed = document.createTextNode('Changed source');
+    const equalOwner = document.createElement('span');
+    equalOwner.style.fontFamily = 'monospace';
+    equalOwner.textContent = 'Equal source';
+    owner.append(changed, equalOwner);
+    document.body.append(owner);
+    const expectedUnits = [
+      new TranslationUnit({
+        id: 'n1', blockId: 'shared-font-group', text: 'Changed source', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['div'], mode: 'standard',
+      }),
+      new TranslationUnit({
+        id: 'n2', blockId: 'shared-font-group', text: 'Equal source', leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['span'], mode: 'standard',
+      }),
+    ];
+    expectedUnits[0].node = changed;
+    expectedUnits[1].node = equalOwner.firstChild;
+    const translated = BlockGroupReconstructor.injectMarkers([
+      { ...expectedUnits[0], text: 'Translated' },
+      expectedUnits[1],
+    ]);
+
+    const result = BlockGroupReconstructor.apply(expectedUnits, translated, 'fr', owner, '', '', 'system-ui');
+
+    expect(result.success).toBe(true);
+    expect(changed.nodeValue).toContain('Translated');
+    expect(equalOwner.textContent).toBe('Equal source');
+    expect(owner.style.fontFamily).toBe('serif');
+    result.transaction.finalize();
+    owner.remove();
+  });
+
+  it('revalidates a deferred V3 font target immediately before applying it', () => {
+    enablePseudoElementStyles();
+    const owner = document.createElement('div');
+    owner.style.fontFamily = 'serif';
+    const firstNode = document.createTextNode('First');
+    const secondOwner = document.createElement('span');
+    secondOwner.style.fontFamily = 'monospace';
+    const secondNode = document.createTextNode('Second');
+    secondOwner.append(secondNode);
+    owner.append(firstNode, secondOwner);
+    document.body.append(owner);
+    const unitsFor = (id, text, node, parentTag) => {
+      const unit = new TranslationUnit({
+        id, blockId: 'deferred-font-group', text, leadingWS: '', trailingWS: '',
+        preWhitespace: false, directionHint: 'ltr', inlineParentTags: [parentTag], mode: 'standard',
+      });
+      unit.node = node;
+      return unit;
+    };
+    const firstUnit = unitsFor('first', 'First', firstNode, 'div');
+    const secondUnit = unitsFor('second', 'Second', secondNode, 'span');
+    const protection = createSelectElementDirectionProtection([firstNode, secondNode], document.body);
+
+    const firstResult = BlockGroupReconstructor.apply(
+      [firstUnit], 'Bonjour', 'fr', document.body, '', '', 'system-ui', protection
+    );
+    firstResult.transaction.finalize();
+    expect(owner.style.fontFamily).toBe('serif');
+
+    let nodeValue;
+    for (let prototype = Object.getPrototypeOf(secondNode); prototype && !nodeValue; prototype = Object.getPrototypeOf(prototype)) {
+      nodeValue = Object.getOwnPropertyDescriptor(prototype, 'nodeValue');
+    }
+    Object.defineProperty(secondNode, 'nodeValue', {
+      configurable: true,
+      get() { return nodeValue.get.call(this); },
+      set(value) {
+        nodeValue.set.call(this, value);
+        secondOwner.remove();
+      },
+    });
+    const secondResult = BlockGroupReconstructor.apply(
+      [secondUnit], 'Au revoir', 'fr', document.body, '', '', 'system-ui', protection
+    );
+
+    expect(owner.style.fontFamily).toBe('serif');
+    secondResult.transaction.finalize();
+    protection.dispose();
+    owner.remove();
+  });
+
+  it.each(['finalize', 'rollback'])('disconnects locally owned direction observers on %s', terminalPath => {
+    const NativeMutationObserver = globalThis.MutationObserver;
+    const disconnect = vi.fn();
+    vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
+      disconnect() {
+        disconnect();
+        super.disconnect();
+      }
+    });
+    const result = BlockGroupReconstructor.apply(units.slice(0, 1), 'Bonjour', 'fr', document.body);
+
+    expect(disconnect).not.toHaveBeenCalled();
+    result.transaction[terminalPath]();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it('disconnects a locally created observer when direction-protection preparation fails', () => {
+    const NativeMutationObserver = globalThis.MutationObserver;
+    const preparationError = new Error('observer setup failed');
+    const disconnect = vi.fn();
+    vi.stubGlobal('MutationObserver', class extends NativeMutationObserver {
+      observe() {
+        throw preparationError;
+      }
+      disconnect() {
+        disconnect();
+        super.disconnect();
+      }
+    });
+
+    expect(() => BlockGroupReconstructor.apply(units.slice(0, 1), 'Bonjour', 'fr', document.body))
+      .toThrow(preparationError);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(textNodes[0].nodeValue).toBe('Hello ');
+  });
+
   it('applies and transactionally restores CSS font targeting for eligible mixed content', () => {
     enablePseudoElementStyles();
     window.translateItContentCore = {
@@ -350,6 +476,33 @@ describe('BlockGroupReconstructor', () => {
   });
 
   describe('Validation Resilience & Unescaping', () => {
+    it('accepts functionally source-equal V3 units without changing their direction', () => {
+      const parent = textNodes[0].parentElement;
+      parent.setAttribute('dir', 'auto');
+      const originalStyle = parent.getAttribute('style');
+      const equalUnit = { ...units[0], text: 'Hello' };
+      const marked = BlockGroupReconstructor.injectMarkers(
+        [{ ...equalUnit, text: 'Hel\u200blo' }, ...units.slice(1)],
+        'source-equal',
+        'entropy'
+      );
+
+      const result = BlockGroupReconstructor.apply(
+        [equalUnit, ...units.slice(1)],
+        marked,
+        'fa',
+        document.body,
+        'source-equal',
+        'entropy'
+      );
+
+      expect(result.success).toBe(true);
+      expect(textNodes[0].nodeValue).toBe('Hello ');
+      expect(parent.getAttribute('dir')).toBe('auto');
+      expect(parent.getAttribute('style')).toBe(originalStyle);
+      expect(textNodes[0].nodeValue).not.toContain('\u200f');
+    });
+
     it('rejects stale exact source before any writes and preserves the concurrent edit', () => {
       units[0].sourceText = 'old source';
       const before = textNodes.map(node => node.nodeValue);

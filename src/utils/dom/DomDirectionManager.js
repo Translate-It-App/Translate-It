@@ -220,11 +220,13 @@ export function applyNodeDirection(textNode, targetLanguage, rootElement = null,
   
   let level = 0;
   let previous = null;
+  const blockedContainers = options.blockedContainers;
 
   for (const container of iterateDirectionAncestors(textNode.parentElement, shadowAware)) {
     if (crossedShadowBoundary(previous, container, shadowAware)) break;
     if (container === document.body || container === document.documentElement) break;
     if (shadowAware && !isWithinDirectionRoot(rootElement, container, true)) break;
+    if (blockedContainers?.has(container)) break;
     const tag = container.tagName.toUpperCase();
     const isBlock = BLOCK_TAGS.has(tag);
     
@@ -233,14 +235,18 @@ export function applyNodeDirection(textNode, targetLanguage, rootElement = null,
     if (level > 0 && isLayoutBarrier(container) && container !== rootElement) break;
     
     const currentAppliedDir = container.getAttribute('data-translate-dir');
+    const containerDir = options.selectElementDirectionForContainer?.(container, targetDir) || targetDir;
+    const alignRTL = options.selectElementDirectionForContainer
+      ? containerDir === 'rtl'
+      : isTargetRTL;
 
     // Apply isolation and direction
-    if (!(targetDir === 'ltr' && currentAppliedDir === 'rtl')) {
-      if (container.style.direction !== targetDir || !currentAppliedDir) {
+    if (!(containerDir === 'ltr' && currentAppliedDir === 'rtl')) {
+      if (container.style.direction !== containerDir || !currentAppliedDir) {
         saveOriginalStyles(container);
         
         // 1. Apply Directional Isolation
-        container.style.direction = targetDir;
+        container.style.direction = containerDir;
         container.style.unicodeBidi = 'isolate';
         
         // 2. Surgical isolation: Prevent long translated strings from pushing parent width
@@ -249,7 +255,7 @@ export function applyNodeDirection(textNode, targetLanguage, rootElement = null,
         }
         
         // 3. Handle Text Alignment for Block elements
-        if (isTargetRTL && isBlock) {
+        if (alignRTL && isBlock) {
           const preserved = getPreservedAlignment(container, targetLanguage);
           // Only force 'right' if no explicit alignment exists
           if (!preserved) {
@@ -257,7 +263,7 @@ export function applyNodeDirection(textNode, targetLanguage, rootElement = null,
           }
         }
         
-        container.setAttribute('data-translate-dir', targetDir);
+        container.setAttribute('data-translate-dir', containerDir);
       }
     }
 

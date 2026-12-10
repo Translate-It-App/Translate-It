@@ -2,7 +2,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { hoverPreviewLookup } from '@/features/shared/hover-preview/HoverPreviewLookup.js';
 import { PAGE_TRANSLATION_ATTRIBUTES } from '@/features/page-translation/PageTranslationConstants.js';
-import { detectDirectionFromContent, applyNodeDirection, captureNodeDirectionState, restoreNodeDirectionState, BIDI_MARKS } from '@/utils/dom/DomDirectionManager.js';
+import { detectDirectionFromContent, isRTL, applyNodeDirection, captureNodeDirectionState, restoreNodeDirectionState, BIDI_MARKS } from '@/utils/dom/DomDirectionManager.js';
 import { parseV3Intervals } from '@/features/translation/core/V3IntervalParser.js';
 import { runBestEffortRollback } from '@/utils/dom/DomRollback.js';
 import {
@@ -16,6 +16,8 @@ import {
 import { SelectElementExtractionMode, isSelectElementTraversable } from './SelectElementPolicy.js';
 import { getTranslationFontTarget, getSelectElementMixedFontTarget, isSelectElementFontTargetSafe } from '@/shared/fonts/TranslationFontPolicy.js';
 import { applySelectElementMixedFontStyle, restoreSelectElementMixedFontStyle } from './SelectElementFontStyles.js';
+import { isSourceTextEquivalent } from './sourceTextEquivalence.js';
+import { createSelectElementDirectionProtection } from './SelectElementDirectionProtection.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'BlockGroupReconstructor');
 
@@ -127,10 +129,11 @@ export class BlockGroupReconstructor {
    * Applies the parsed translations atomically to the DOM.
    * Synchronously performs connection validation check first, ensuring absolute rollback safety.
    */
-  static apply(expectedUnits, translatedText, targetLanguage, rootElement, sessionId = '', entropy = '', translationFontFamily = null) {
+  static apply(expectedUnits, translatedText, targetLanguage, rootElement, sessionId = '', entropy = '', translationFontFamily = null, directionProtection = null) {
     if (!expectedUnits || expectedUnits.length === 0) {
       return false;
     }
+    const ownsDirectionProtection = !directionProtection;
  
     const blockId = expectedUnits[0].blockId;
     logger.debug(`[Reconstructor] Starting apply for block group ${blockId}`);
@@ -216,9 +219,12 @@ export class BlockGroupReconstructor {
       
       // entropy-scoped escaping: unescape back to literal @@
       const exactTranslation = segment.text.replace(unescapePattern, unescapeReplacement);
+      const sourceEqual = isSourceTextEquivalent(unit.text, exactTranslation);
+      const preservedTranslation = sourceEqual ? unit.text : exactTranslation;
       
       let finalValue;
       const shouldBidi = () => {
+        if (sourceEqual) return false;
         if (!unit.node) return false;
         for (const p of iterateSelectRenderedElementAncestors(unit.node)) {
           const t = p.tagName.toUpperCase();
@@ -227,23 +233,34 @@ export class BlockGroupReconstructor {
         }
         if (!exactTranslation || typeof exactTranslation !== 'string') return false;
         if (!/[\p{L}\p{N}]/u.test(exactTranslation)) return false;
-        return detectDirectionFromContent(exactTranslation) !== resolveDir(unit.node);
+        return detectDirectionFromContent(preservedTranslation) !== resolveDir(unit.node);
       };
 
       if (shouldBidi()) {
-        const detectedDir = detectDirectionFromContent(exactTranslation);
+        const detectedDir = detectDirectionFromContent(preservedTranslation);
         const bidiMark = detectedDir === 'rtl' ? BIDI_MARKS.RLM : BIDI_MARKS.LRM;
-        finalValue = unit.leadingWS + bidiMark + exactTranslation + bidiMark + unit.trailingWS;
+        finalValue = unit.leadingWS + bidiMark + preservedTranslation + bidiMark + unit.trailingWS;
       } else {
-        finalValue = unit.leadingWS + exactTranslation + unit.trailingWS;
+        finalValue = unit.leadingWS + preservedTranslation + unit.trailingWS;
       }
       
       commitPlan.push({
         unit,
+        sourceEqual,
         finalValue,
         originalText: unit.node.textContent,
       });
     }
+    const changedTasks = commitPlan.filter(task => !task.sourceEqual);
+    const changedNodes = changedTasks.map(task => task.unit.node);
+    const directionsByNode = new Map(changedTasks.map(task => [
+      task.unit.node,
+      detectDirectionFromContent(task.finalValue, targetLanguage)
+        || (isRTL(targetLanguage) ? 'rtl' : 'ltr'),
+    ]));
+    let directionCommit;
+    let fontRequests;
+    let fontTargetsToApply;
 
     // --- Mutation Phase (Synchronous DOM writes) ---
     const classTargetUnit = SELECT_ELEMENT_SHADOW_DOM_ENABLED
@@ -275,13 +292,22 @@ export class BlockGroupReconstructor {
     }
     const hadTranslatingClass = firstNodeParent?.classList.contains('ti-translating') || false;
     let active = true;
+    let directionProtectionDisposed = false;
+    const disposeOwnedDirectionProtection = () => {
+      if (!ownsDirectionProtection || directionProtectionDisposed) return;
+      directionProtectionDisposed = true;
+      directionProtection?.dispose();
+    };
     const restoreTranslatingClass = () => {
       if (!firstNodeParent) return;
       if (hadTranslatingClass) firstNodeParent.classList.add('ti-translating');
       else firstNodeParent.classList.remove('ti-translating');
     };
     const rollback = (primaryError = null) => {
-      if (!active) return [];
+      if (!active) {
+        disposeOwnedDirectionProtection();
+        return [];
+      }
       active = false;
       const restorations = [
         ...[...commitPlan].reverse().map(({ unit, originalText }) => ({
@@ -329,8 +355,31 @@ export class BlockGroupReconstructor {
         },
       ];
 
-      return runBestEffortRollback({ primaryError, restorations }).rollbackFailures;
+      try {
+        return runBestEffortRollback({ primaryError, restorations }).rollbackFailures;
+      } finally {
+        disposeOwnedDirectionProtection();
+      }
     };
+
+    try {
+      directionProtection ??= createSelectElementDirectionProtection(expectedUnits.map(unit => unit.node), rootElement);
+      directionCommit = directionProtection.prepareCommit(changedNodes, directionsByNode);
+      fontRequests = commitPlan.flatMap(task => {
+        if (
+          task.sourceEqual
+          || !translationFontFamily
+          || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node))
+        ) return [];
+        const target = getTranslationFontTarget(task.unit.node)
+          || getSelectElementMixedFontTarget(task.unit.node);
+        return target ? [{ node: task.unit.node, target, fontFamily: translationFontFamily }] : [];
+      });
+      fontTargetsToApply = directionCommit.fontTargetsForCommit(fontRequests);
+    } catch (error) {
+      disposeOwnedDirectionProtection();
+      throw error;
+    }
 
     try {
       if (firstNodeParent) {
@@ -347,9 +396,14 @@ export class BlockGroupReconstructor {
         // Register only after the DOM write so cache validation reflects the value actually applied.
         hoverPreviewLookup.add(task.unit.node, task.originalText, task.unit.node.nodeValue);
 
-        if (translationFontFamily && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node))) {
+        if (!task.sourceEqual && translationFontFamily && !(SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node))) {
           const fontTarget = getTranslationFontTarget(task.unit.node);
-          if (fontTarget && isSelectElementFontTargetSafe(fontTarget) && !fontParents.has(fontTarget)) {
+          if (
+            fontTarget
+            && directionCommit.canMutateContainer(task.unit.node, fontTarget)
+            && isSelectElementFontTargetSafe(fontTarget)
+            && !fontParents.has(fontTarget)
+          ) {
             try {
               fontParents.set(fontTarget, {
                 present: fontTarget.style.getPropertyValue('font-family') !== '',
@@ -363,13 +417,44 @@ export class BlockGroupReconstructor {
             }
           } else if (!fontTarget) {
             const mixedTarget = getSelectElementMixedFontTarget(task.unit.node);
-            if (mixedTarget) applySelectElementMixedFontStyle(mixedTarget, translationFontFamily, cssFontTargets);
+            if (mixedTarget && directionCommit.canMutateContainer(task.unit.node, mixedTarget)) {
+              applySelectElementMixedFontStyle(mixedTarget, translationFontFamily, cssFontTargets);
+            }
           }
         }
-        applyNodeDirection(task.unit.node, targetLanguage, rootElement, {
+        if (!task.sourceEqual && directionCommit.canFormat(task.unit.node)) applyNodeDirection(task.unit.node, targetLanguage, rootElement, {
           shadowAware: Boolean(task.unit.node?.getRootNode?.()?.host)
             || (SELECT_ELEMENT_SHADOW_DOM_ENABLED && isSelectSlottedNode(task.unit.node)),
+          blockedContainers: directionCommit.blockedContainersFor(task.unit.node),
+          selectElementDirectionForContainer: (container, fallback) => directionCommit.directionFor(container, fallback),
         });
+      }
+      for (const { node, target, fontFamily } of fontTargetsToApply) {
+        if (
+          directionCommit.canMutateContainer(node, target)
+          && getTranslationFontTarget(node) === target
+          && isSelectElementFontTargetSafe(target)
+        ) {
+          if (!fontParents.has(target)) {
+            try {
+              fontParents.set(target, {
+                present: target.style.getPropertyValue('font-family') !== '',
+                value: target.style.getPropertyValue('font-family'),
+                priority: target.style.getPropertyPriority('font-family'),
+              });
+              target.style.setProperty('font-family', fontFamily);
+            } catch (fontError) {
+              fontParents.delete(target);
+              logger.debug('[Reconstructor] Select Element font enhancement skipped', fontError);
+            }
+          }
+        } else if (
+          directionCommit.canMutateContainer(node, target)
+          && !getTranslationFontTarget(node)
+          && getSelectElementMixedFontTarget(node) === target
+        ) {
+          applySelectElementMixedFontStyle(target, fontFamily, cssFontTargets);
+        }
       }
       restoreTranslatingClass();
 
@@ -380,7 +465,17 @@ export class BlockGroupReconstructor {
         auxiliarySnapshots: { attributeParents, directionSnapshots, fontParents, cssFontTargets },
         transaction: {
           rollback,
-          finalize() { active = false; },
+          finalize() {
+            try {
+              active = false;
+              directionCommit.commit(fontRequests, [
+                ...fontParents.keys(),
+                ...cssFontTargets.keys(),
+              ]);
+            } finally {
+              disposeOwnedDirectionProtection();
+            }
+          },
         },
       };
     } catch (error) {

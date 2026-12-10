@@ -131,6 +131,7 @@ Modes: `Select_Element`.
 
 - **DOM mutation owned by `DomTranslatorAdapter`** (via `_applyTranslationToNode`; block groups via `BlockGroupReconstructor.apply`).
 - **Accepted units are applied independently and immediately** (synchronously within the stream/direct loop; no batch flush/commit phase).
+- **Source-equal accepted units preserve their source presentation.** Exact or functionally equivalent output remains accepted and participates in progress and conversation accounting, but Select Element does not add BiDi marks, translation fonts, or direction styles for that unit. A shared rendered ancestor receives direction formatting only when every extracted unit beneath it has committed changed output; unchanged, pending, failed, or cancelled units keep it unformatted.
 - **Failed units remain original** — failure is recorded by omission (UID→node resolution simply never calls `_applyTranslationToNode`), so a failed node is untouched.
 - **Partial success scenario: A success, B failure, C success** → nodes A and C stay translated; node B remains original. No rollback of completed independent units on a later provider failure.
 - **Raw fragments suppressed** at the adapter boundary (`isSplitFragment` / `isV3Fragment` → skip before any write).
