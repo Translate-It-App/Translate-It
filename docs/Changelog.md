@@ -1,8 +1,17 @@
-#### Unreleased
+#### v1.31.0 – Released on December 10, 2026
 
 ##### Added
 
 - Added adjustable [Text-to-Speech playback speed](#/tts?highlight=TTS_SPEECH_RATE_SECTION) from 0.5x to 2.0x.
+
+##### Changed
+
+- Changed the default Text Field Translation shortcut to `Ctrl+Shift+?`.
+- Improved the Desktop FAB menu and overall usability.
+
+##### Fixed
+
+- Improved Select Element translation accuracy and formatting.
 
 ---
 
