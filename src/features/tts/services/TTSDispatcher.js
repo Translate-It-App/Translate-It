@@ -5,6 +5,7 @@ import { areLanguagesSimilar } from '@/shared/utils/language/languageUtils.js';
 import { ARABIC_SCRIPT_LANGUAGES, CHINESE_SCRIPT_LANGUAGES, DEVANAGARI_SCRIPT_LANGUAGES } from '@/shared/utils/text/textAnalysis.js';
 import { AUTO_DETECT_VALUE } from '@/shared/constants/core.js';
 import { TTS_ENGINES } from '@/shared/constants/tts.js';
+import { normalizeTTSSpeechRate } from '@/shared/constants/tts.js';
 import { ttsCircuitBreaker } from '@/features/tts/services/TTSCircuitBreaker.js';
 import { LanguageDetectionService } from '@/shared/services/LanguageDetectionService.js';
 import storageCore from '@/shared/storage/core/StorageCore.js';
@@ -39,8 +40,12 @@ export class TTSDispatcher {
         'TTS_ENGINE': TTS_ENGINES.GOOGLE,
         'TTS_FALLBACK_ENABLED': true,
         'TTS_AUTO_DETECT_ENABLED': true,
-        'TTS_PREFERRED_VOICES': {}
+        'TTS_PREFERRED_VOICES': {},
+        'TTS_SPEECH_RATE': 1
       });
+      const speechRate = normalizeTTSSpeechRate(
+        message.data?.speechRate === undefined ? settings.TTS_SPEECH_RATE : message.data.speechRate
+      );
 
       const preferredEngine = message.data?.engine || settings.TTS_ENGINE || TTS_ENGINES.GOOGLE;
       const fallbackEnabled = settings.TTS_FALLBACK_ENABLED !== false;
@@ -153,7 +158,8 @@ export class TTSDispatcher {
       }
 
       // CRITICAL: Start playback via QueueManager to support chunking for large texts
-      return await ttsQueueManager.start(text, resolution.language, resolution.engine, message, sender);
+      const sessionMessage = { ...message, data: { ...message.data, speechRate } };
+      return await ttsQueueManager.start(text, resolution.language, resolution.engine, sessionMessage, sender);
     } catch (error) {
       logger.error('[TTSDispatcher] Dispatch critical failure:', error);
       await notifyRequestError({

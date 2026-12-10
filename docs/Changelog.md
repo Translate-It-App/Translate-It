@@ -1,3 +1,11 @@
+#### Unreleased
+
+##### Added
+
+- Added adjustable [Text-to-Speech playback speed](#/tts?highlight=TTS_SPEECH_RATE_SECTION) from 0.5x to 2.0x.
+
+---
+
 #### v1.30.0 – Released on December 09, 2026
 
 ##### Added

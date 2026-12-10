@@ -14,6 +14,7 @@ const resolveEdgeTTSSpeak = async ({
   text,
   language,
   ttsId,
+  speechRate,
   preferredVoices,
   previousRequest,
 }) => {
@@ -46,7 +47,8 @@ const resolveEdgeTTSSpeak = async ({
         sender,
         ttsId,
         language,
-        text
+        text,
+        speechRate
       };
       playbackToken = await ttsStateManager.acquirePlaybackLease(playbackMetadata);
 
@@ -54,6 +56,7 @@ const resolveEdgeTTSSpeak = async ({
       const response = await browserAPI.runtime.sendMessage({
         action: 'playCachedAudio',
         audioData,
+        speechRate,
         playbackToken,
         target: 'offscreen'
       });
@@ -70,6 +73,7 @@ const resolveEdgeTTSSpeak = async ({
       await ttsStateManager.playFirefoxAudio(audioBlob, {
         sender,
         ttsId,
+        speechRate,
         language,
         text
       });
@@ -91,6 +95,7 @@ export const handleEdgeTTSSpeak = (message, sender, overrideLanguage = null) => 
   const { text, language: originalLanguage, preferredVoices } = message?.data || {};
   const language = overrideLanguage || originalLanguage;
   const ttsId = message?.data?.ttsId || null;
+  const speechRate = message?.data?.speechRate;
   const requestKey = ttsStateManager.createPendingRequestKey({
     engine: TTS_ENGINES.EDGE,
     text,
@@ -107,6 +112,7 @@ export const handleEdgeTTSSpeak = (message, sender, overrideLanguage = null) => 
     text,
     language,
     ttsId,
+    speechRate,
     preferredVoices,
     previousRequest
   }).finally(() => {

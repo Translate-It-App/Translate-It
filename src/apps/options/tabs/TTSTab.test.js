@@ -26,6 +26,7 @@ const mockUpdateSettingAndPersist = vi.fn().mockResolvedValue(true);
 const mockSettingsStore = reactive({
   settings: {
     TTS_ENGINE: 'google',
+    TTS_SPEECH_RATE: 1,
     TTS_FALLBACK_ENABLED: true,
     TTS_AUTO_DETECT_ENABLED: true,
     TTS_PREFERRED_VOICES: {}
@@ -101,6 +102,7 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSettingsStore.settings.TTS_ENGINE = 'google';
+    mockSettingsStore.settings.TTS_SPEECH_RATE = 1;
     mockSettingsStore.settings.TTS_PREFERRED_VOICES = {};
     mockLanguages.languages = [{ code: 'en', name: 'English' }];
   });
@@ -118,6 +120,66 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
     await wrapper.find('.drawer-footer-actions button').trigger('click');
     await flushPromises();
   };
+
+  it('exposes a Speech Rate highlight target', () => {
+    expect(mountTab().find('#TTS_SPEECH_RATE_SECTION').exists()).toBe(true);
+  });
+
+  it('renders an accessible bounded rate slider and formatted value', async () => {
+    const wrapper = mountTab();
+    const slider = wrapper.find('#TTS_SPEECH_RATE');
+    expect(slider.attributes()).toMatchObject({
+      type: 'range',
+      min: '0.5',
+      max: '2',
+      step: '0.1',
+      'aria-valuetext': '1.0x'
+    });
+    expect(wrapper.find('label[for="TTS_SPEECH_RATE"]').exists()).toBe(true);
+    expect(wrapper.find('output[for="TTS_SPEECH_RATE"]').text()).toBe('1.0x');
+
+    await slider.setValue('1.6');
+    expect(wrapper.find('output[for="TTS_SPEECH_RATE"]').text()).toBe('1.6x');
+    expect(wrapper.find('#TTS_SPEECH_RATE').attributes('aria-valuetext')).toBe('1.6x');
+  });
+
+  it('normalizes invalid persisted rate before displaying the control', () => {
+    mockSettingsStore.settings.TTS_SPEECH_RATE = 'invalid';
+    const wrapper = mountTab();
+
+    expect(wrapper.find('#TTS_SPEECH_RATE').element.value).toBe('1');
+    expect(wrapper.find('output[for="TTS_SPEECH_RATE"]').text()).toBe('1.0x');
+    expect(wrapper.find('#TTS_SPEECH_RATE').attributes('aria-valuetext')).toBe('1.0x');
+  });
+
+  it('stages reset and slider edits locally without persisting before Save', async () => {
+    const wrapper = mountTab();
+    await wrapper.find('#TTS_SPEECH_RATE').setValue('1.7');
+    await wrapper.find('#TTS_SPEECH_RATE_RESET').trigger('click');
+
+    expect(mockUpdateSettingLocally).toHaveBeenCalledWith('TTS_SPEECH_RATE', 1);
+    expect(mockSettingsStore.settings.TTS_SPEECH_RATE).toBe(1);
+    expect(mockUpdateSettingAndPersist).not.toHaveBeenCalled();
+  });
+
+  it('keeps staged rate local and previews it without persistence', async () => {
+    const wrapper = mountTab();
+    await wrapper.find('#TTS_SPEECH_RATE').setValue('1.4');
+    await openDrawer(wrapper);
+
+    expect(mockSettingsStore.settings.TTS_SPEECH_RATE).toBe(1.4);
+    expect(mockUpdateSettingAndPersist).not.toHaveBeenCalled();
+
+    await openDrawer(wrapper);
+    await wrapper.find('.preview-btn').trigger('click');
+    await flushPromises();
+    expect(mockSpeak).toHaveBeenCalledWith(
+      expect.any(String),
+      'en',
+      expect.objectContaining({ speechRate: 1.4 })
+    );
+    expect(mockUpdateSettingAndPersist).not.toHaveBeenCalled();
+  });
 
   it('resolves explicit, regional, base-language, and unknown flag codes', () => {
     expect(resolveTTSFlagCode({ code: 'en-us', flagCode: 'ir' })).toBe('ir');

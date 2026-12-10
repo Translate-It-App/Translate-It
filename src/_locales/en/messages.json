@@ -692,6 +692,9 @@
   "tts_engine_desc": {
     "message": "Choose the default engine for text pronunciation. Edge TTS provides higher quality neural voices."
   },
+  "tts_speech_rate_label": { "message": "Speech rate" },
+  "tts_speech_rate_desc": { "message": "Adjust playback speed without changing pitch." },
+  "tts_speech_rate_reset": { "message": "Reset" },
   "tts_fallback_label": {
     "message": "Enable Language Fallback"
   },

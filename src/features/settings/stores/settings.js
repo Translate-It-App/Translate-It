@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import browser from 'webextension-polyfill'
 import { CONFIG, TranslationMode, SelectionTranslationMode } from '@/shared/config/config.js'
+import { normalizeTTSSpeechRate } from '@/shared/constants/tts.js'
 import { ProviderRegistryIds } from '@/features/translation/providers/ProviderConstants.js'
 import { getPersistedDefaultSettings } from '@/shared/config/settingsDefaults.js'
 import secureStorage from '@/shared/storage/core/SecureStorage.js'
@@ -358,6 +359,8 @@ export const useSettingsStore = defineStore('settings', () => {
               else current[key] = [];
             } else if (key === 'translationHistory') {
               current[key] = Array.isArray(stored[key]) ? stored[key] : [];
+            } else if (key === 'TTS_SPEECH_RATE') {
+              current[key] = normalizeTTSSpeechRate(stored[key]);
             } else {
               current[key] = stored[key];
             }
@@ -401,6 +404,7 @@ export const useSettingsStore = defineStore('settings', () => {
    */
   const sanitizeSettings = () => {
     const s = settings.value;
+    s.TTS_SPEECH_RATE = normalizeTTSSpeechRate(s.TTS_SPEECH_RATE);
     
     // 1. FAB Consistency: If BOTH FABs are disabled, we can't use it for translation trigger.
     // Fallback to ON_CLICK (Show icon) to ensure user has a way to translate.

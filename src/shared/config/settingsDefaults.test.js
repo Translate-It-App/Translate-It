@@ -3,9 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { CONFIG, TranslationMode } from './config.js';
 import { PROMPT_REGISTRY } from './PromptRegistry.js';
 import { getPersistedDefaultSettings } from './settingsDefaults.js';
+import { normalizeTTSSpeechRate } from '@/shared/constants/tts.js';
 import { ProviderRegistryIds } from '@/features/translation/providers/ProviderConstants.js';
 
 describe('getPersistedDefaultSettings', () => {
+  it('persists the default speech rate and safely normalizes stored values', () => {
+    expect(CONFIG.TTS_SPEECH_RATE).toBe(1);
+    expect(getPersistedDefaultSettings().TTS_SPEECH_RATE).toBe(1);
+    expect([
+      undefined, null, true, false, [], {}, '', '   ', NaN, Infinity, -Infinity, Symbol('rate')
+    ].map(normalizeTTSSpeechRate)).toEqual(Array(12).fill(1));
+    expect([0.4, 0.5, '1.2', 2, 2.1].map(normalizeTTSSpeechRate))
+      .toEqual([0.5, 0.5, 1.2, 2, 2]);
+  });
+
   it('returns fresh mutable defaults without CONFIG-owned nested references', () => {
     const first = getPersistedDefaultSettings();
     const second = getPersistedDefaultSettings();

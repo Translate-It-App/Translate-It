@@ -178,6 +178,7 @@ When searching for a voice, the system follows this priority:
 
 Users can control the system through the **TTS Tab** in Options:
 - **TTS Engine**: Default preference (Google or Edge).
+- **Speech Rate**: Global playback rate from 0.5x to 2.0x (default 1.0x), staged with the Options Save/Cancel flow. It affects playback speed, not provider synthesis parameters.
 - **Engine Fallback**: Allows automatic switching between providers if one fails or lacks support.
 - **Smart Language Detection**: Enables/disables automatic language correction.
 
@@ -188,6 +189,7 @@ Users can control the system through the **TTS Tab** in Options:
 | Feature | Chromium (Chrome/Edge) | Firefox |
 | :--- | :--- | :--- |
 | **Playback** | Offscreen Document | Direct Background Audio |
+| **Speech rate** | HTML audio `playbackRate` (pitch preservation where supported); Web Speech recovery uses the same rate | HTML audio `playbackRate` (pitch preservation where supported) |
 | **Edge TTS** | Full (Signature + Token) | Full |
 | **Detection** | Multi-tiered Script Analysis | Multi-tiered Script Analysis |
 | **Cleanup** | `stopAudioOnly()` + immediate lease release (the lease manager schedules close after 30 seconds of idle time) | `Audio.pause() + null` |
