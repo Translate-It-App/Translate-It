@@ -241,15 +241,19 @@ describe('LifecycleManager handler mapping validation', () => {
 })
 
 describe('LifecycleManager context menu refresh failures', () => {
-  it('propagates context menu refresh failure after emergency fallback', async () => {
+  it('propagates context menu manager load failure without a fallback and allows retry', async () => {
     const manager = new LifecycleManager()
     const error = new Error('context menu setup failed')
+    const contextMenuManager = { initialized: true, initialize: vi.fn() }
     manager.featureLoader = {
-      loadContextMenuManager: vi.fn().mockRejectedValue(error)
+      loadContextMenuManager: vi.fn().mockRejectedValueOnce(error).mockResolvedValue(contextMenuManager)
     }
-    manager.createContextMenuDirectly = vi.fn().mockResolvedValue(undefined)
 
     await expect(manager.refreshContextMenus()).rejects.toBe(error)
-    expect(manager.createContextMenuDirectly).toHaveBeenCalledOnce()
+    expect(manager.createContextMenuDirectly).toBeUndefined()
+
+    await expect(manager.refreshContextMenus()).resolves.toBeUndefined()
+    expect(manager.contextMenuManager).toBe(contextMenuManager)
+    expect(manager.featureLoader.loadContextMenuManager).toHaveBeenCalledTimes(2)
   })
 })

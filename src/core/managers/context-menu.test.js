@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => {
   const browser = {
     contextMenus: {
       removeAll: vi.fn().mockResolvedValue(undefined),
-      getAll: vi.fn().mockResolvedValue([]),
       create: vi.fn((menu, callback) => {
         callback?.();
         return menu.id;
@@ -227,6 +226,72 @@ const unsupportedPageProviders = [
   ['mode-specific', { MODE_PROVIDERS: { 'page-translation-batch': 'vajehyab' } }],
   ['global', { TRANSLATION_API: 'vajehyab' }]
 ];
+
+describe('ContextMenuManager createMenu callback handling', () => {
+  let manager;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete mocks.browser.runtime.lastError;
+    manager = new ContextMenuManager();
+    manager.browser = mocks.browser;
+  });
+
+  it('waits for the callback before registering a synchronously returned menu ID', async () => {
+    let finishCreate;
+    mocks.browser.contextMenus.create.mockImplementationOnce((_menu, callback) => {
+      finishCreate = callback;
+      return 'callback-menu';
+    });
+    let settled = false;
+    const creation = manager.createMenu({ id: 'callback-menu' }).then((id) => {
+      settled = true;
+      return id;
+    });
+
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(manager.createdMenus.has('callback-menu')).toBe(false);
+
+    finishCreate();
+
+    await expect(creation).resolves.toBe('callback-menu');
+    expect(manager.createdMenus.has('callback-menu')).toBe(true);
+  });
+
+  it('rejects callback errors despite a synchronous ID and does not register the menu', async () => {
+    let finishCreate;
+    mocks.browser.contextMenus.create.mockImplementationOnce((_menu, callback) => {
+      finishCreate = callback;
+      return 'failed-menu';
+    });
+    const creation = manager.createMenu({ id: 'failed-menu' });
+    const error = new Error('browser menu creation failed');
+    mocks.browser.runtime.lastError = error;
+
+    finishCreate();
+
+    await expect(creation).rejects.toThrow('browser menu creation failed');
+    expect(manager.createdMenus.has('failed-menu')).toBe(false);
+    delete mocks.browser.runtime.lastError;
+  });
+
+  it('treats duplicate callback errors as an existing menu', async () => {
+    let finishCreate;
+    mocks.browser.contextMenus.create.mockImplementationOnce((_menu, callback) => {
+      finishCreate = callback;
+      return 'duplicate-menu';
+    });
+    const creation = manager.createMenu({ id: 'duplicate-menu' });
+    mocks.browser.runtime.lastError = new Error('ID already exists: duplicate-menu');
+
+    finishCreate();
+
+    await expect(creation).resolves.toBe('duplicate-menu');
+    expect(manager.createdMenus.has('duplicate-menu')).toBe(true);
+    delete mocks.browser.runtime.lastError;
+  });
+});
 
 const useRealProviderResolution = async (readSettings) => {
   const config = await vi.importActual('@/shared/config/config.js');
@@ -660,6 +725,27 @@ describe('ContextMenuManager keyed storage reads', () => {
       { action: MessageActions.PAGE_TRANSLATE_GET_STATUS, context: 'context-menu' },
       { tab: { id: 43 } }
     );
+  });
+
+  it('sets up and rebuilds menus without contextMenus.getAll, which neither Chrome nor Firefox provides', async () => {
+    let getAllRead = false;
+    Object.defineProperty(mocks.browser.contextMenus, 'getAll', {
+      configurable: true,
+      get() { getAllRead = true; return undefined; }
+    });
+    try {
+      await manager._setupMenusInternal();
+      const firstIds = [...mocks.menuState.keys()];
+      await manager._setupMenusInternal();
+
+      expect(getAllRead).toBe(false);
+      expect(firstIds.length).toBeGreaterThan(0);
+      expect([...mocks.menuState.keys()]).toEqual(firstIds);
+      expect([...manager.createdMenus].sort()).toEqual([...firstIds].sort());
+      expect(mocks.browser.contextMenus.removeAll).toHaveBeenCalledTimes(2);
+    } finally {
+      delete mocks.browser.contextMenus.getAll;
+    }
   });
 
   it('removes page listeners and tab state during cleanup without duplication on forced rebuild', async () => {
