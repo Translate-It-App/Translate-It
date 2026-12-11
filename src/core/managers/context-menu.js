@@ -737,33 +737,37 @@ export class ContextMenuManager extends ResourceTracker {
 
     try {
       const menuId = await new Promise((resolve, reject) => {
-        // Use a universal approach that works in both Firefox and Chromium
-        // Most browser APIs (like contextMenus.create) are still synchronous or 
-        // use callbacks rather than returning a Promise, even in Firefox.
-        try {
-          // 1. Attempt to create the menu
-          const id = this.browser.contextMenus.create(menuConfig, () => {
-            // Check for Chromium/Chrome runtime errors in the callback
-            const lastError = (typeof chrome !== 'undefined' && chrome.runtime) ? chrome.runtime.lastError : null;
-            if (lastError) {
-              const msg = lastError.message || "";
-              if (msg && typeof msg === 'string' && (msg.toLowerCase().includes('duplicate id') || msg.toLowerCase().includes('already exists'))) {
-                logger.debug(`Context menu with duplicate ID "${menuConfig.id}" already exists (callback), skipping`);
-                resolve(menuConfig.id);
-              } else {
-                reject(new Error(msg || "Unknown context menu creation error"));
-              }
-            } else {
-              resolve(menuConfig.id || id);
-            }
-          });
-
-          // 2. Handle non-callback errors (especially for Firefox)
-          // If we reached here without a crash, the menu was at least submitted.
-          // Firefox will throw an error immediately if the ID is duplicate.
-          if (id) {
-            resolve(id);
+        const handleCreate = () => {
+          let lastError;
+          try {
+            lastError = this.browser?.runtime?.lastError;
+          } catch {
+            // Firefox's polyfill may not expose runtime.lastError.
           }
+          if (!lastError) {
+            try {
+              lastError = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
+            } catch {
+              // The Chromium global may not expose runtime.lastError in this context.
+            }
+          }
+
+          if (lastError) {
+            const msg = lastError.message || "";
+            if (msg && typeof msg === 'string' && (msg.toLowerCase().includes('duplicate id') || msg.toLowerCase().includes('already exists'))) {
+              logger.debug(`Context menu with duplicate ID "${menuConfig.id}" already exists (callback), skipping`);
+              resolve(menuConfig.id);
+            } else {
+              reject(new Error(msg || "Unknown context menu creation error"));
+            }
+          } else {
+            resolve(menuConfig.id || createdId);
+          }
+        };
+
+        let createdId;
+        try {
+          createdId = this.browser.contextMenus.create(menuConfig, handleCreate);
         } catch (err) {
           const msg = err ? (err.message || String(err)) : "";
           if (msg && typeof msg === 'string' && (msg.toLowerCase().includes('duplicate id') || msg.toLowerCase().includes('already exists'))) {

@@ -240,65 +240,20 @@ describe('LifecycleManager handler mapping validation', () => {
   })
 })
 
-describe('LifecycleManager emergency context menu', () => {
-  let contextMenus
-
-  beforeEach(async () => {
-    const { default: browser } = await import('webextension-polyfill')
-    contextMenus = { create: vi.fn().mockResolvedValue(undefined) }
-    Object.defineProperty(contextMenus, 'getAll', {
-      configurable: true,
-      get() { throw new Error('contextMenus.getAll is not supported') }
-    })
-    browser.contextMenus = contextMenus
-  })
-
-  it('skips the emergency menu while ContextMenuManager has menus', async () => {
-    const manager = new LifecycleManager()
-    manager.contextMenuManager = { getCreatedMenus: () => ['translate-page'] }
-
-    await manager.createContextMenuDirectly()
-
-    expect(contextMenus.create).not.toHaveBeenCalled()
-  })
-
-  it('creates the emergency menu without listing menus when ContextMenuManager has none', async () => {
-    const manager = new LifecycleManager()
-    manager.contextMenuManager = { getCreatedMenus: () => [] }
-
-    await manager.createContextMenuDirectly()
-
-    expect(contextMenus.create).toHaveBeenCalledOnce()
-    expect(contextMenus.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'lifecycle-emergency-translate' }))
-  })
-
-  it('creates the emergency menu when ContextMenuManager could not be loaded', async () => {
-    const manager = new LifecycleManager()
-
-    await manager.createContextMenuDirectly()
-
-    expect(contextMenus.create).toHaveBeenCalledOnce()
-  })
-
-  it('treats a duplicate emergency menu as already there', async () => {
-    const manager = new LifecycleManager()
-    contextMenus.create.mockRejectedValue(new Error('ID already exists: lifecycle-emergency-translate'))
-
-    await expect(manager.createContextMenuDirectly()).resolves.toBeUndefined()
-    expect(contextMenus.create).toHaveBeenCalledOnce()
-  })
-})
-
 describe('LifecycleManager context menu refresh failures', () => {
-  it('propagates context menu refresh failure after emergency fallback', async () => {
+  it('propagates context menu manager load failure without a fallback and allows retry', async () => {
     const manager = new LifecycleManager()
     const error = new Error('context menu setup failed')
+    const contextMenuManager = { initialized: true, initialize: vi.fn() }
     manager.featureLoader = {
-      loadContextMenuManager: vi.fn().mockRejectedValue(error)
+      loadContextMenuManager: vi.fn().mockRejectedValueOnce(error).mockResolvedValue(contextMenuManager)
     }
-    manager.createContextMenuDirectly = vi.fn().mockResolvedValue(undefined)
 
     await expect(manager.refreshContextMenus()).rejects.toBe(error)
-    expect(manager.createContextMenuDirectly).toHaveBeenCalledOnce()
+    expect(manager.createContextMenuDirectly).toBeUndefined()
+
+    await expect(manager.refreshContextMenus()).resolves.toBeUndefined()
+    expect(manager.contextMenuManager).toBe(contextMenuManager)
+    expect(manager.featureLoader.loadContextMenuManager).toHaveBeenCalledTimes(2)
   })
 })

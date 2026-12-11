@@ -484,52 +484,7 @@ class LifecycleManager {
 
     } catch (error) {
       logger.error("[LifecycleManager] Failed to refresh context menus:", error);
-      // Try one more direct approach as ultimate fallback if featureLoader failed
-      await this.createContextMenuDirectly();
       throw error;
-    }
-  }
-
-  /**
-   * Direct context menu creation as ultimate fallback
-   * NOTE: This method is now deprecated. ContextMenuManager should be the sole authority.
-   * This is kept only as emergency fallback and will not create duplicate menus.
-   */
-  async createContextMenuDirectly() {
-    try {
-      logger.info("[LifecycleManager] ContextMenuManager failed, checking if menus exist...");
-
-      // contextMenus can't list menus (no getAll in Chrome or Firefox), so go by the IDs ContextMenuManager
-      // created; a second emergency menu is refused by create() as a duplicate ID below.
-      const managedMenus = this.contextMenuManager?.getCreatedMenus?.() ?? [];
-      if (managedMenus.length > 0) {
-        logger.info("[LifecycleManager] Context menus already exist, skipping creation to avoid duplicates");
-        return;
-      }
-
-      const { default: browser } = await import("webextension-polyfill");
-
-      logger.warn("[LifecycleManager] Creating minimal fallback menus only if absolutely necessary...");
-
-      // Create minimal fallback menus with unique IDs that won't conflict
-      try {
-        await browser.contextMenus.create({
-          id: "lifecycle-emergency-translate",
-          title: "Translate (Emergency)",
-          contexts: ["action"]
-        });
-      } catch (createError) {
-        if (/duplicate id|already exists/i.test(String(createError?.message ?? createError))) {
-          logger.info("[LifecycleManager] Emergency context menu already exists");
-          return;
-        }
-        logger.error("[LifecycleManager] Even emergency menu creation failed:", createError);
-      }
-
-      logger.info("[LifecycleManager] Emergency context menu setup completed");
-
-    } catch (directError) {
-      logger.error("[LifecycleManager] Emergency context menu creation failed:", directError);
     }
   }
 
