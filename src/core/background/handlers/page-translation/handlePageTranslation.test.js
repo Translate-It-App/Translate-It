@@ -3281,6 +3281,60 @@ describe('handlePageTranslation target tab ownership', () => {
   });
 });
 
+describe('Page lifecycle source-resolution cleanup', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const sessionId = 'shared-page-session';
+  const cachedPair = {
+    effectiveSourceLanguage: 'es',
+    effectiveTargetLanguage: 'fa',
+  };
+
+  function seedCachedPair() {
+    const cachedPairs = new Map([[sessionId, cachedPair]]);
+    unifiedTranslationService.clearPageSourceSession.mockImplementation((id) => {
+      cachedPairs.delete(id);
+    });
+    return cachedPairs;
+  }
+
+  it('preserves the cached source pair after a nonfatal child-frame error', async () => {
+    const cachedPairs = seedCachedPair();
+    browser.runtime.sendMessage.mockResolvedValue({ success: true });
+
+    await handlePageTranslation({
+      action: MessageActions.PAGE_TRANSLATE_ERROR,
+      data: { sessionId, isFatal: false },
+    }, { tab: { id: 42 }, frameId: 7 });
+
+    expect(cachedPairs.get(sessionId)).toBe(cachedPair);
+    expect(unifiedTranslationService.clearPageSourceSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['completion', MessageActions.PAGE_TRANSLATE_COMPLETE, {
+      translatedCount: 1, totalCount: 1, isTranslated: true, isAutoTranslating: false,
+    }],
+    ['fatal error', MessageActions.PAGE_TRANSLATE_ERROR, { isFatal: true }],
+    ['legacy terminal error', MessageActions.PAGE_TRANSLATE_ERROR, {}],
+    ['cancellation', MessageActions.PAGE_TRANSLATE_CANCELLED, {}],
+    ['restore', MessageActions.PAGE_RESTORE_COMPLETE, {}],
+  ])('clears the cached source pair on terminal %s', async (_label, action, data) => {
+    const cachedPairs = seedCachedPair();
+    browser.runtime.sendMessage.mockResolvedValue({ success: true });
+
+    await handlePageTranslation({
+      action,
+      data: { sessionId, ...data },
+    }, sender);
+
+    expect(cachedPairs.has(sessionId)).toBe(false);
+    expect(unifiedTranslationService.clearPageSourceSession).toHaveBeenCalledWith(sessionId);
+  });
+});
+
 describe('PAGE_TRANSLATE_GET_STATUS aggregated fast path', () => {
   beforeEach(() => {
     vi.clearAllMocks();

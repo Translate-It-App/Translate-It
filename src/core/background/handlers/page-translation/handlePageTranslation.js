@@ -1404,10 +1404,11 @@ export async function handlePageTranslation(message, sender) {
                          message.data?.messageId ||
                          message.messageId;
 
-        // Clear the coordinator's per-session source-resolution state on any
-        // terminal page event so the resolved language never leaks to a new
-        // session reusing the same identifier.
-        unifiedTranslationService.clearPageSourceSession(sessionId);
+        // A nonfatal batch error is only a lifecycle notification; the Page
+        // session and its resolved source pair remain active.
+        if (message.action !== MessageActions.PAGE_TRANSLATE_ERROR || message.data?.isFatal !== false) {
+          unifiedTranslationService.clearPageSourceSession(sessionId);
+        }
 
         // Map action to status label
         let status = 'Complete';
