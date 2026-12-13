@@ -1038,10 +1038,7 @@ export class PageTranslationManager extends ResourceTracker {
     });
     if (hadManualContinuity) {
       const expectedGeneration = this.manualContinuityGeneration;
-      void sendRegularMessage({
-        action: MessageActions.PAGE_TRANSLATE_STOP_AUTO,
-        data: { fatalError: true, expectedManualContinuityGeneration: expectedGeneration },
-      }, { returnFailureResponse: true }).then((result) => {
+      const publishConfirmedRevocation = (result) => {
         const generation = result?.manualContinuityGeneration;
         if (result?.hasManualContinuity !== false
             || !Number.isSafeInteger(generation)
@@ -1052,7 +1049,13 @@ export class PageTranslationManager extends ResourceTracker {
           hasManualContinuity: false,
           manualContinuityGeneration: generation,
         }, sessionId);
-      }).catch(() => {});
+      };
+      void sendRegularMessage({
+        action: MessageActions.PAGE_TRANSLATE_STOP_AUTO,
+        data: { fatalError: true, expectedManualContinuityGeneration: expectedGeneration },
+      }, { returnFailureResponse: true }).then(publishConfirmedRevocation).catch((stopError) => {
+        if (stopError?.isTransportFailure === true) publishConfirmedRevocation(stopError);
+      });
     }
 
     this.isTranslating = false;

@@ -2350,6 +2350,46 @@ describe('PageTranslationManager', () => {
       ));
     });
 
+    it('publishes confirmed revocation after fatal termination with partial frame delivery failure', async () => {
+      manager.hasManualContinuity = true;
+      manager.manualContinuityGeneration = 8;
+      manager.translationMessageId = 'fatal-session';
+      manager.acceptedLifecycleSessionId = 'fatal-session';
+      const response = {
+        success: false,
+        reason: 'manual_continuity_stop_delivery_uncertain',
+        isTransportFailure: true,
+        revocationGeneration: 9,
+        hasManualContinuity: false,
+        manualContinuityGeneration: 9,
+        responses: [{ success: true }, { success: false }],
+        frames: [{ frameId: 0, success: true }, { frameId: 7, success: false }],
+        targetTabId: 42,
+      };
+      sendRegularMessage.mockImplementation((message) => (
+        message.action === MessageActions.PAGE_TRANSLATE_STOP_AUTO
+          ? Promise.reject(Object.assign(new Error(response.reason), {
+            isTransportFailure: response.isTransportFailure,
+            revocationGeneration: response.revocationGeneration,
+            hasManualContinuity: response.hasManualContinuity,
+            manualContinuityGeneration: response.manualContinuityGeneration,
+          }))
+          : Promise.resolve({ success: true })
+      ));
+
+      manager._handleFatalError(new Error('Fatal failure'), ErrorTypes.API_ERROR, null, 'fatal-session');
+
+      await vi.waitFor(() => expect(pageEventBus.emit).toHaveBeenCalledWith(
+        MessageActions.PAGE_TRANSLATE_PROGRESS,
+        {
+          manualContinuityRevoked: true,
+          hasManualContinuity: false,
+          manualContinuityGeneration: 9,
+          sessionId: 'fatal-session',
+        },
+      ));
+    });
+
     it('publishes a committed revocation even when stop reports the session already stopped', async () => {
       manager.hasManualContinuity = true;
       manager.manualContinuityGeneration = 8;

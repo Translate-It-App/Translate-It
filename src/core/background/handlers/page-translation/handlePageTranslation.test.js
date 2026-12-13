@@ -2419,6 +2419,7 @@ describe('manual SPA continuity grant and revocation', () => {
     expect(result).toMatchObject({
       success: false,
       reason: 'manual_continuity_stop_delivery_uncertain',
+      isTransportFailure: true,
       hasManualContinuity: false,
       manualContinuityGeneration: grant.generation + 1,
       frames: [{ frameId: 0, success: true }, { frameId: 7, success: false }],

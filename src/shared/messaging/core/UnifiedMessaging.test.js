@@ -349,15 +349,28 @@ describe('UnifiedMessaging', () => {
     it('throws marked transport failures even when resolved failures are enabled', async () => {
       const response = {
         success: false,
-        error: 'Content script not available',
+        reason: 'manual_continuity_stop_delivery_uncertain',
+        hasManualContinuity: false,
+        revocationGeneration: 5,
+        manualContinuityGeneration: 5,
+        targetTabId: 42,
         isTransportFailure: true,
-        responses: [],
+        responses: [{ success: true }, { success: false }],
+        frames: [{ success: true }, { success: false }],
       };
       browser.runtime.sendMessage.mockResolvedValue(response);
 
-      await expect(sendRegularMessage({ action: 'page-translate' }, {
+      const rejection = sendRegularMessage({ action: 'PAGE_TRANSLATE_STOP_AUTO' }, {
         returnFailureResponse: true,
-      })).rejects.toThrow('Content script not available');
+      });
+      await expect(rejection).rejects.toMatchObject({
+        isTransportFailure: true,
+        hasManualContinuity: false,
+        revocationGeneration: 5,
+        manualContinuityGeneration: 5,
+        targetTabId: 42,
+      });
+      await expect(rejection).rejects.toThrow();
     });
 
     it('does not swallow runtime rejection when resolved failures are enabled', async () => {
