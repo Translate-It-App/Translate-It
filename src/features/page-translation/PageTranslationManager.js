@@ -1037,10 +1037,22 @@ export class PageTranslationManager extends ResourceTracker {
       this.logger.debug('stopAutoTranslation failed in fatal handler (expected if already stopped):', err);
     });
     if (hadManualContinuity) {
+      const expectedGeneration = this.manualContinuityGeneration;
       void sendRegularMessage({
         action: MessageActions.PAGE_TRANSLATE_STOP_AUTO,
-        data: { fatalError: true, expectedManualContinuityGeneration: this.manualContinuityGeneration },
-      }, { returnFailureResponse: true }).catch(() => {});
+        data: { fatalError: true, expectedManualContinuityGeneration: expectedGeneration },
+      }, { returnFailureResponse: true }).then((result) => {
+        const generation = result?.manualContinuityGeneration;
+        if (result?.hasManualContinuity !== false
+            || !Number.isSafeInteger(generation)
+            || generation < 0
+            || generation < this.manualContinuityGeneration) return;
+        this._publishLifecycle(MessageActions.PAGE_TRANSLATE_PROGRESS, {
+          manualContinuityRevoked: true,
+          hasManualContinuity: false,
+          manualContinuityGeneration: generation,
+        }, sessionId);
+      }).catch(() => {});
     }
 
     this.isTranslating = false;

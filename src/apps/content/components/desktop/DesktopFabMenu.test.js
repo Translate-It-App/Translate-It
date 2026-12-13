@@ -489,6 +489,22 @@ describe('DesktopFabMenu page command transport', () => {
     expect(wrapper.vm.menuItems.map((item) => item.id)).toContain('translate_page');
   });
 
+  it('shows Restore but not Stop after fatal termination revokes continuity', () => {
+    mocks.mobileStore.pageTranslationData = {
+      ...mocks.mobileStore.pageTranslationData,
+      status: 'error',
+      isTranslated: true,
+      isTranslating: false,
+      isAutoTranslating: false,
+      hasManualContinuity: false,
+      manualContinuityGeneration: 8,
+    };
+    const wrapper = mount(DesktopFabMenu);
+
+    expect(wrapper.vm.menuItems.map((item) => item.id)).toContain('restore_page');
+    expect(wrapper.vm.menuItems.map((item) => item.id)).not.toContain('page_translating_stop');
+  });
+
   it('keeps Stop visible after dismissing a zero-result error with manual continuity', () => {
     mocks.mobileStore.pageTranslationData = {
       ...mocks.mobileStore.pageTranslationData,

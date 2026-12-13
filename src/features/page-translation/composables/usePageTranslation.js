@@ -142,11 +142,20 @@ export function usePageTranslation() {
 
   // Explicitly terminated or superseded sessions cannot restore UI state.
   const suppressedSessionIds = new Set();
+  const acceptedFatalSessionIds = new Set();
   function suppressSession(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId) return;
     suppressedSessionIds.add(sessionId);
     while (suppressedSessionIds.size > 20) {
       suppressedSessionIds.delete(suppressedSessionIds.values().next().value);
+    }
+  }
+
+  function rememberAcceptedFatalSession(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return;
+    acceptedFatalSessionIds.add(sessionId);
+    while (acceptedFatalSessionIds.size > 20) {
+      acceptedFatalSessionIds.delete(acceptedFatalSessionIds.values().next().value);
     }
   }
 
@@ -645,7 +654,7 @@ export function usePageTranslation() {
             if (!acceptLifecycleRevision(eventData, event.action)) continue;
             if (event.action === MessageActions.PAGE_TRANSLATE_ERROR) {
               replayedError = true;
-              await handleError(eventData);
+              await applyLifecycleEvent(event.action, eventData);
             } else {
               applyLifecycleEvent(event.action, eventData);
             }
@@ -865,6 +874,7 @@ export function usePageTranslation() {
    */
   function updateProgress(data) {
     applyManualContinuity(data);
+    if (data?.manualContinuityRevoked === true) return;
     // A newer accepted lifecycle update supersedes a pending error presentation.
     // Internal state-sync updates belong to the current error flow and must not
     // suppress their own error.
@@ -1488,6 +1498,15 @@ export function usePageTranslation() {
       && eventSessionKnown
       && pendingTabKnown
       && eventTabId === lastTranslateTabId;
+    const confirmedFatalRevocation = action === MessageActions.PAGE_TRANSLATE_PROGRESS
+      && data?.manualContinuityRevoked === true
+      && data?.hasManualContinuity === false
+      && Number.isSafeInteger(data?.manualContinuityGeneration)
+      && data.manualContinuityGeneration >= 0
+      && eventSessionKnown
+      && acceptedFatalSessionIds.has(eventSessionId)
+      && suppressedSessionIds.has(eventSessionId)
+      && !hasPendingRequest;
 
     if (data?.isAggregated === true && SESSION_BOUND_EVENTS.has(action) && !eventSessionKnown && !sessionlessAggregateProgress) {
       return EVENT_IGNORE;
@@ -1505,7 +1524,7 @@ export function usePageTranslation() {
         return EVENT_IGNORE;
       }
       if (eventTabId !== null && eventTabId !== activeTabId) return EVENT_IGNORE;
-      if (eventSessionId && suppressedSessionIds.has(eventSessionId)) return EVENT_IGNORE;
+      if (eventSessionId && suppressedSessionIds.has(eventSessionId) && !confirmedFatalRevocation) return EVENT_IGNORE;
       return EVENT_APPLY;
     }
 
@@ -1540,8 +1559,8 @@ export function usePageTranslation() {
         handleComplete(data);
         break;
       case MessageActions.PAGE_TRANSLATE_ERROR:
-        handleError(data);
-        break;
+        if (data.isFatal === true) rememberAcceptedFatalSession(data.sessionId);
+        return handleError(data);
       case MessageActions.PAGE_TRANSLATE_CANCELLED:
         handleCancelled(data);
         break;
@@ -1618,7 +1637,7 @@ export function usePageTranslation() {
           break;
         }
         if (!acceptLifecycleRevision(data, runtimeMessage.action)) break;
-        handleError(data);
+        applyLifecycleEvent(runtimeMessage.action, data);
         break;
       }
       case MessageActions.PAGE_TRANSLATE_CANCELLED:

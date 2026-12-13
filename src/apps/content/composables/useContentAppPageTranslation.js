@@ -21,6 +21,7 @@ const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useContentAppPageTra
  */
 export function useContentAppPageTranslation(mobileStore, tracker) {
   let errorPresentationRevision = 0;
+  const confirmedRevocationSessions = new Map();
 
   const manualContinuityPatch = (detail) => {
     const generation = detail?.manualContinuityGeneration;
@@ -28,11 +29,15 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
     if (!Number.isSafeInteger(generation) || generation < 0 || generation < currentGeneration) return {};
     if (detail.hasManualContinuity !== true && detail.hasManualContinuity !== false) return {};
     if (generation === currentGeneration
-      && detail.hasManualContinuity !== mobileStore.pageTranslationData.hasManualContinuity) return {};
+      && detail.hasManualContinuity !== mobileStore.pageTranslationData.hasManualContinuity
+      && !(detail.manualContinuityRevoked === true && detail.hasManualContinuity === false)) return {};
     return { hasManualContinuity: detail.hasManualContinuity, manualContinuityGeneration: generation };
   };
   const isObsoleteGeneration = (detail) => Number.isSafeInteger(detail?.manualContinuityGeneration)
     && detail.manualContinuityGeneration < (mobileStore.pageTranslationData.manualContinuityGeneration ?? -1);
+  const hasConfirmedSessionRevocation = (detail) => typeof detail?.sessionId === 'string'
+    && confirmedRevocationSessions.get(detail.sessionId)
+      === mobileStore.pageTranslationData.manualContinuityGeneration;
 
   onMounted(() => {
     const pageEventBus = window.pageEventBus;
@@ -94,6 +99,21 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
     tracker.addEventListener(pageEventBus, MessageActions.PAGE_TRANSLATE_PROGRESS, (detail) => {
       logger.debug('PAGE_TRANSLATE_PROGRESS received:', detail);
       if (isObsoleteGeneration(detail)) return;
+      if (detail.manualContinuityRevoked === true) {
+        const previousGeneration = mobileStore.pageTranslationData.manualContinuityGeneration ?? -1;
+        const patch = manualContinuityPatch(detail);
+        if (patch.hasManualContinuity === false) {
+          mobileStore.setPageTranslation(patch);
+          if (patch.manualContinuityGeneration > previousGeneration
+            && typeof detail.sessionId === 'string' && detail.sessionId) {
+            confirmedRevocationSessions.set(detail.sessionId, patch.manualContinuityGeneration);
+            while (confirmedRevocationSessions.size > 20) {
+              confirmedRevocationSessions.delete(confirmedRevocationSessions.keys().next().value);
+            }
+          }
+        }
+        return;
+      }
       
       // If we are in a context with an aggregator (main frame), prioritize aggregated messages
       // to avoid UI "jumping" between iframe-specific and aggregated progress
@@ -192,7 +212,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
     });
 
     tracker.addEventListener(pageEventBus, MessageActions.PAGE_TRANSLATE_ERROR, async (detail) => {
-      if (isObsoleteGeneration(detail)) return;
+      if (isObsoleteGeneration(detail) && !hasConfirmedSessionRevocation(detail)) return;
       if (detail.isFatal === false) return;
 
       const isMainFrame = window.self === window.top;
@@ -200,7 +220,8 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
 
       const revision = ++errorPresentationRevision;
       const presentation = await getPageTranslationErrorPresentation(detail);
-      if (revision !== errorPresentationRevision || isObsoleteGeneration(detail)) return;
+      if (revision !== errorPresentationRevision
+        || (isObsoleteGeneration(detail) && !hasConfirmedSessionRevocation(detail))) return;
       if (!presentation) return;
 
       const translatedCount = typeof detail.translatedCount === 'number'
@@ -220,7 +241,8 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
         ? detail.isAutoTranslating
         : currentState.isAutoTranslating;
 
-      if (revision !== errorPresentationRevision || isObsoleteGeneration(detail)) return;
+      if (revision !== errorPresentationRevision
+        || (isObsoleteGeneration(detail) && !hasConfirmedSessionRevocation(detail))) return;
       mobileStore.setPageTranslation({ 
         isTranslating,
         isAutoTranslating,

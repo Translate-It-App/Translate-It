@@ -1922,6 +1922,73 @@ describe('usePageTranslation Composable', () => {
       expect(pageTranslation.message.value).toBe('Error: fatal failure');
     });
 
+    it('applies continuity-only revocation without superseding pending fatal presentation', async () => {
+      browser.tabs.query.mockResolvedValue([{ id: 1 }]);
+      const pageTranslation = await createPageTranslation();
+      const presentation = deferPresentation();
+      browser.tabs.onActivated.addListener.mock.calls.at(-1)[0]({ tabId: 1, windowId: 10 });
+      await pageTranslation.translatePage();
+      const listener = getRuntimeMessageListener();
+      listener({ action: MessageActions.PAGE_TRANSLATE_ERROR, data: {
+        tabId: 1, sessionId: 'fatal-continuity-session', isAggregated: true,
+        aggregateScope: 'doc', aggregateRevision: 1,
+        ...errorEvent, isFatal: true, isTranslating: false,
+      } });
+      await presentation.called;
+
+      pageTranslation.translatedCount.value = 3;
+      pageTranslation.message.value = 'Fatal presentation pending';
+      listener({ action: MessageActions.PAGE_TRANSLATE_PROGRESS, data: {
+        tabId: 1, sessionId: 'fatal-continuity-session', isAggregated: true,
+        aggregateScope: 'doc', aggregateRevision: 2,
+        manualContinuityRevoked: true, hasManualContinuity: false, manualContinuityGeneration: 4,
+        status: 'idle', translatedCount: 0, message: 'unrelated update',
+      } });
+
+      presentation.resolve(new Error('fatal failure'));
+      for (let i = 0; i < 3; i++) await Promise.resolve();
+      expect(pageTranslation.hasManualContinuity.value).toBe(false);
+      expect(pageTranslation.manualContinuityGeneration.value).toBe(4);
+      expect(pageTranslation.translatedCount.value).toBe(3);
+      expect(pageTranslation.message.value).toBe('Error: fatal failure');
+      expect(pageTranslation.error.value).toBeInstanceOf(Error);
+    });
+
+    it('applies confirmed revocation after fatal settlement without changing fatal UI state', async () => {
+      browser.tabs.query.mockResolvedValue([{ id: 1 }]);
+      const pageTranslation = await createPageTranslation();
+      const presentation = deferPresentation();
+      browser.tabs.onActivated.addListener.mock.calls.at(-1)[0]({ tabId: 1, windowId: 10 });
+      await pageTranslation.translatePage();
+      const listener = getRuntimeMessageListener();
+      listener({ action: MessageActions.PAGE_TRANSLATE_ERROR, data: {
+        tabId: 1, sessionId: 'fatal-settled-session', isAggregated: true,
+        aggregateScope: 'doc', aggregateRevision: 1,
+        ...errorEvent, isFatal: true, isTranslated: true, isTranslating: false,
+        translatedCount: 3, failedCount: 1, totalCount: 4,
+      } });
+      await presentation.called;
+      presentation.resolve(new Error('fatal failure'));
+      for (let i = 0; i < 3; i++) await Promise.resolve();
+
+      listener({ action: MessageActions.PAGE_TRANSLATE_PROGRESS, data: {
+        tabId: 1, sessionId: 'fatal-settled-session', isAggregated: true,
+        aggregateScope: 'doc', aggregateRevision: 2,
+        manualContinuityRevoked: true, hasManualContinuity: false, manualContinuityGeneration: 9,
+        status: 'idle', translatedCount: 0, failedCount: 0, totalCount: 0,
+        isTranslated: false, message: 'unrelated update',
+      } });
+
+      expect(pageTranslation.hasManualContinuity.value).toBe(false);
+      expect(pageTranslation.manualContinuityGeneration.value).toBe(9);
+      expect(pageTranslation.translatedCount.value).toBe(3);
+      expect(pageTranslation.failedCount.value).toBe(1);
+      expect(pageTranslation.totalNodes.value).toBe(4);
+      expect(pageTranslation.isTranslated.value).toBe(true);
+      expect(pageTranslation.message.value).toBe('Error: fatal failure');
+      expect(pageTranslation.error.value).toBeInstanceOf(Error);
+    });
+
     it('accepts lazy progress after a completed frame while sibling frames remain active', async () => {
       browser.tabs.query.mockResolvedValue([{ id: 1 }]);
       const pageTranslation = await createPageTranslation();
@@ -2576,9 +2643,9 @@ describe('usePageTranslation Composable', () => {
       expect(pageTranslation.error.value).toBeNull();
     });
 
-    it('keeps successful buffered fatal auto-restore and error correlated when active tab is unresolved', async () => {
+    it('tracks fatal sessions accepted during buffered lifecycle replay', async () => {
       browser.tabs.query.mockReturnValue(new Promise(() => {}));
-      getPageTranslationErrorPresentation.mockResolvedValueOnce(new Error('fatal translation failure'));
+      const presentation = deferPresentation();
       const { resolveTranslate, sentGate } = createDeferredTranslate();
       const pageTranslation = await createPageTranslation();
       const pending = pageTranslation.translatePage();
@@ -2605,9 +2672,24 @@ describe('usePageTranslation Composable', () => {
       resolveTranslate({ success: true, targetTabId: 2, messageId: 'fatal-success-session' });
       await pending;
 
+      await presentation.called;
+      presentation.resolve(new Error('fatal translation failure'));
+      for (let i = 0; i < 3; i++) await Promise.resolve();
       expect(pageTranslation.error.value).toBeInstanceOf(Error);
       expect(pageTranslation.message.value).toContain('fatal translation failure');
       expect(pageTranslation.message.value).not.toContain('foreign same-tab failure');
+      expect(pageTranslation.translatedCount.value).toBe(4);
+      const fatalMessage = pageTranslation.message.value;
+
+      browser.tabs.onActivated.addListener.mock.calls.at(-1)[0]({ tabId: 2, windowId: 10 });
+      listener({ action: MessageActions.PAGE_TRANSLATE_PROGRESS, data: {
+        tabId: 2, sessionId: 'fatal-success-session', isAggregated: true,
+        aggregateScope: 'doc', aggregateRevision: 4,
+        manualContinuityRevoked: true, hasManualContinuity: false, manualContinuityGeneration: 7,
+      } });
+      expect(pageTranslation.manualContinuityGeneration.value).toBe(7);
+      expect(pageTranslation.error.value).toBeInstanceOf(Error);
+      expect(pageTranslation.message.value).toBe(fatalMessage);
       expect(pageTranslation.translatedCount.value).toBe(4);
     });
 

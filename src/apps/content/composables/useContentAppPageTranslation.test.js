@@ -167,6 +167,102 @@ describe('useContentAppPageTranslation', () => {
     });
   });
 
+  it('applies confirmed fatal revocation at the current generation without accepting stale events', () => {
+    mobileStore.pageTranslationData.manualContinuityGeneration = 8;
+    mobileStore.pageTranslationData.hasManualContinuity = true;
+    mobileStore.pageTranslationData.isTranslated = true;
+    mobileStore.pageTranslationData.status = 'error';
+
+    listeners.get(MessageActions.PAGE_TRANSLATE_PROGRESS)({
+      manualContinuityRevoked: true,
+      hasManualContinuity: false,
+      manualContinuityGeneration: 8,
+    });
+    expect(mobileStore.pageTranslationData).toMatchObject({
+      hasManualContinuity: false,
+      manualContinuityGeneration: 8,
+      isTranslated: true,
+      status: 'error',
+    });
+
+    listeners.get(MessageActions.PAGE_TRANSLATE_PROGRESS)({
+      manualContinuityRevoked: true,
+      hasManualContinuity: false,
+      manualContinuityGeneration: 7,
+    });
+    expect(mobileStore.pageTranslationData.manualContinuityGeneration).toBe(8);
+  });
+
+  it('preserves a pending fatal presentation across same-session confirmed revocation', async () => {
+    const presentation = createDeferred();
+    getPageTranslationErrorPresentationMock.mockReturnValueOnce(presentation.promise);
+    const error = listeners.get(MessageActions.PAGE_TRANSLATE_ERROR)({
+      sessionId: 'fatal-session',
+      manualContinuityGeneration: 1,
+      isFatal: true,
+      isAggregated: true,
+      error: 'fatal failure',
+    });
+
+    listeners.get(MessageActions.PAGE_TRANSLATE_PROGRESS)({
+      sessionId: 'fatal-session',
+      manualContinuityRevoked: true,
+      hasManualContinuity: false,
+      manualContinuityGeneration: 2,
+    });
+    presentation.resolve({ message: 'fatal failure' });
+    await error;
+
+    expect(mobileStore.pageTranslationData).toMatchObject({
+      manualContinuityGeneration: 2,
+      hasManualContinuity: false,
+      status: 'error',
+      errorMessage: 'fatal failure',
+    });
+  });
+
+  it('accepts fatal presentation after same-session revocation but rejects it after a newer start', async () => {
+    const presentation = createDeferred();
+    getPageTranslationErrorPresentationMock.mockReturnValueOnce(presentation.promise);
+    listeners.get(MessageActions.PAGE_TRANSLATE_PROGRESS)({
+      sessionId: 'fatal-session',
+      manualContinuityRevoked: true,
+      hasManualContinuity: false,
+      manualContinuityGeneration: 2,
+    });
+    const error = listeners.get(MessageActions.PAGE_TRANSLATE_ERROR)({
+      sessionId: 'fatal-session',
+      manualContinuityGeneration: 1,
+      isFatal: true,
+      isAggregated: true,
+      error: 'fatal failure',
+    });
+    presentation.resolve({ message: 'fatal failure' });
+    await error;
+    expect(mobileStore.pageTranslationData.errorMessage).toBe('fatal failure');
+
+    listeners.get(MessageActions.PAGE_TRANSLATE_START)({
+      sessionId: 'new-session',
+      hasManualContinuity: true,
+      manualContinuityGeneration: 3,
+      isAggregated: true,
+    });
+    expect(mobileStore.pageTranslationData.manualContinuityGeneration).toBe(3);
+    const presentationCalls = getPageTranslationErrorPresentationMock.mock.calls.length;
+    await listeners.get(MessageActions.PAGE_TRANSLATE_ERROR)({
+      sessionId: 'fatal-session',
+      manualContinuityGeneration: 1,
+      isFatal: true,
+      isAggregated: true,
+      error: 'stale failure',
+    });
+
+    expect(getPageTranslationErrorPresentationMock).toHaveBeenCalledTimes(presentationCalls);
+    expect(mobileStore.pageTranslationData.errorMessage).toBeNull();
+    expect(mobileStore.pageTranslationData.manualContinuityGeneration).toBe(3);
+    expect(mobileStore.pageTranslationData.status).toBe('translating');
+  });
+
   it('uses the store generation as the high-water mark after Stop and Restore', () => {
     mobileStore.pageTranslationData.manualContinuityGeneration = 5;
     mobileStore.pageTranslationData.hasManualContinuity = false;

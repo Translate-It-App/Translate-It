@@ -2319,6 +2319,102 @@ describe('PageTranslationManager', () => {
       }));
     });
 
+    it('publishes an incremented confirmed Manual Continuity revocation after fatal termination', async () => {
+      manager.hasManualContinuity = true;
+      manager.manualContinuityGeneration = 8;
+      manager.translationMessageId = 'fatal-session';
+      manager.acceptedLifecycleSessionId = 'fatal-session';
+      sendRegularMessage.mockImplementation((message) => {
+        if (message.action === MessageActions.PAGE_TRANSLATE_STOP_AUTO) {
+          // The background revocation commits before its response reaches this manager.
+          manager.manualContinuityGeneration = 9;
+          return Promise.resolve({
+            success: true,
+            hasManualContinuity: false,
+            manualContinuityGeneration: 9,
+          });
+        }
+        return Promise.resolve({ success: true });
+      });
+
+      manager._handleFatalError(new Error('Fatal failure'), ErrorTypes.API_ERROR, null, 'fatal-session');
+
+      await vi.waitFor(() => expect(pageEventBus.emit).toHaveBeenCalledWith(
+        MessageActions.PAGE_TRANSLATE_PROGRESS,
+        expect.objectContaining({
+          manualContinuityRevoked: true,
+          hasManualContinuity: false,
+          manualContinuityGeneration: 9,
+          sessionId: 'fatal-session',
+        }),
+      ));
+    });
+
+    it('publishes a committed revocation even when stop reports the session already stopped', async () => {
+      manager.hasManualContinuity = true;
+      manager.manualContinuityGeneration = 8;
+      sendRegularMessage.mockImplementation((message) => {
+        if (message.action === MessageActions.PAGE_TRANSLATE_STOP_AUTO) {
+          manager.manualContinuityGeneration = 9;
+          return Promise.resolve({
+            success: false,
+            hasManualContinuity: false,
+            manualContinuityGeneration: 9,
+          });
+        }
+        return Promise.resolve({ success: true });
+      });
+
+      manager._handleFatalError(new Error('Fatal failure'), ErrorTypes.API_ERROR);
+
+      await vi.waitFor(() => expect(pageEventBus.emit).toHaveBeenCalledWith(
+        MessageActions.PAGE_TRANSLATE_PROGRESS,
+        expect.objectContaining({ manualContinuityRevoked: true, manualContinuityGeneration: 9 }),
+      ));
+    });
+
+    it('does not publish an unconfirmed fatal revocation', async () => {
+      manager.hasManualContinuity = true;
+      manager.manualContinuityGeneration = 8;
+      sendRegularMessage.mockImplementation((message) => (
+        message.action === MessageActions.PAGE_TRANSLATE_STOP_AUTO
+          ? Promise.resolve({ success: false, hasManualContinuity: true, manualContinuityGeneration: 8 })
+          : Promise.resolve({ success: true })
+      ));
+
+      manager._handleFatalError(new Error('Fatal failure'), ErrorTypes.API_ERROR);
+      await Promise.resolve();
+
+      expect(pageEventBus.emit).not.toHaveBeenCalledWith(
+        MessageActions.PAGE_TRANSLATE_PROGRESS,
+        expect.objectContaining({ manualContinuityRevoked: true }),
+      );
+    });
+
+    it('does not publish a delayed fatal revocation after a newer manual start', async () => {
+      manager.hasManualContinuity = true;
+      manager.manualContinuityGeneration = 8;
+      let resolveStop;
+      sendRegularMessage.mockImplementation((message) => (
+        message.action === MessageActions.PAGE_TRANSLATE_STOP_AUTO
+          ? new Promise((resolve) => { resolveStop = resolve; })
+          : Promise.resolve({ success: true })
+      ));
+
+      manager._handleFatalError(new Error('Fatal failure'), ErrorTypes.API_ERROR);
+      manager.manualContinuityGeneration = 10;
+      resolveStop({
+        success: false,
+        hasManualContinuity: false,
+        manualContinuityGeneration: 8,
+      });
+      await Promise.resolve();
+      expect(pageEventBus.emit).not.toHaveBeenCalledWith(
+        MessageActions.PAGE_TRANSLATE_PROGRESS,
+        expect.objectContaining({ manualContinuityRevoked: true }),
+      );
+    });
+
     it('does not present cancellation or context fatal errors', async () => {
       manager._handleFatalError(Object.assign(new Error('cancelled'), {
         type: ErrorTypes.USER_CANCELLED,
