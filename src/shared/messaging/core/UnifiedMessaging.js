@@ -220,6 +220,17 @@ function reconstructResponseError(response) {
     if (Number.isInteger(response?.targetTabId)) {
       error.targetTabId = response.targetTabId;
     }
+    const revocationGeneration = response?.revocationGeneration;
+    if (response?.isTransportFailure === true
+      && response.hasManualContinuity === false
+      && Number.isSafeInteger(revocationGeneration)
+      && revocationGeneration >= 0
+      && response.manualContinuityGeneration === revocationGeneration) {
+      error.revocationGeneration = revocationGeneration;
+      error.hasManualContinuity = false;
+      error.manualContinuityGeneration = revocationGeneration;
+      error.isTransportFailure = true;
+    }
     return error;
   };
 
