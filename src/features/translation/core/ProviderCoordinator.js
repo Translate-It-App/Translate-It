@@ -17,11 +17,16 @@ import { getProviderConfiguration } from "@/features/translation/core/ProviderCo
 import { isFatalError, isTransientError, matchErrorToType } from "@/shared/error-management/ErrorMatcher.js";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
+import { createOperationAbortError } from "@/features/translation/providers/utils/ProviderRequestEngine.js";
 import { queueManager } from "./QueueManager.js";
 import { TranslationPriority } from "./RateLimitManager.js";
 import { streamingManager } from "./StreamingManager.js";
 
 const logger = getScopedLogger(LOG_COMPONENTS.TRANSLATION, 'ProviderCoordinator');
+const DOMINANT_RECOVERY_MODES = new Set([
+  TranslationMode.Popup_Translate, TranslationMode.Sidepanel_Translate, TranslationMode.Field,
+  TranslationMode.Selection, TranslationMode.MouseHover, TranslationMode.ScreenCapture, TranslationMode.Mobile_Translate,
+]);
 
 export class ProviderCoordinator {
   /**
@@ -34,6 +39,29 @@ export class ProviderCoordinator {
     const autoSource = sourceLang === AUTO_DETECT_VALUE;
     const languagePairResolved = options.languagePairResolved === true;
     const mixedLanguageRisk = options.mixedLanguageRisk === true;
+    const jsonInfo = this._detectJsonStructure(text);
+    const recoveryScope = autoSource && !languagePairResolved && !mixedLanguageRisk
+      && mode != null && DOMINANT_RECOVERY_MODES.has(mode)
+      // Neither a Dictionary upgrade nor a downgrade is an ordinary interaction.
+      && (options.originalMode == null || options.originalMode === mode)
+      && !options.rawJsonPayload
+      && typeof text === 'string' && !jsonInfo.isJson;
+    // Keep the registered signal across detection awaits, even if the request is unregistered.
+    const lifecycleSignal = recoveryScope ? engine?.getAbortController?.(messageId)?.signal : null;
+    const checkCancellation = () => {
+      const signal = options.abortController?.signal?.aborted ? options.abortController.signal : lifecycleSignal;
+      const terminalReason = options.executionContext?.getCancellationReason?.();
+      if (!terminalReason && !signal?.aborted && !engine?.isCancelled?.(messageId)) return;
+      const reason = terminalReason ?? signal?.reason ?? engine?.getCancellationReason?.(messageId);
+      if (reason === 'timeout') {
+        const error = new Error('Translation timed out');
+        error.type = ErrorTypes.TRANSLATION_TIMEOUT;
+        error.retryable = false;
+        throw error;
+      }
+      throw createOperationAbortError({ reason });
+    };
+    if (recoveryScope) checkCancellation();
 
     // 1. Language Detection & Swapping (Bilingual logic / Auto-detect swap)
     // Perform this BEFORE normalization to use standard codes
@@ -74,16 +102,23 @@ export class ProviderCoordinator {
 
       // Only AUTO uses detection for source resolution. For explicit inputs the
       // swap service may detect solely to choose interactive direction.
+      let nativeLanguages;
+      const canTryRecovery = recoveryScope && supportsBilingual;
       const detection = !pagePerItemAutoDetection && !mixedLanguageRisk && !languagePairResolved && autoSource
-        ? await LanguageDetectionService.detectDetailed(sampleText, { url: options.url })
+        ? await LanguageDetectionService.detectDetailed(sampleText, {
+          url: options.url,
+          ...(canTryRecovery && { onNativeLanguages: (languages) => { nativeLanguages = languages; } }),
+        })
         : null;
+      if (recoveryScope) checkCancellation();
       const trustedDetectedLanguage = isTrustedSourceDetection(detection) ? detection.language : null;
       const structured = isStructuredBatchMode(translateMode) || isStructuredBatchMode(options.originalMode);
       const subtitle = translateMode === TranslationMode.Subtitle;
       if (detection?.mixedLanguage) options.mixedLanguageRisk = true;
 
       // 1a. Apply Language Swapping (Bilingual Logic)
-      if (!pagePerItemAutoDetection && !options.mixedLanguageRisk && supportsBilingual && !languagePairResolved
+      // Only direction recovery can consider a mixed primary; ordinary AUTO trust is unchanged.
+      if (!pagePerItemAutoDetection && (!options.mixedLanguageRisk || canTryRecovery) && supportsBilingual && !languagePairResolved
         && (autoSource || (!structured && !subtitle))) {
         const [swappedSource, swappedTarget] = await LanguageSwappingService.applyLanguageSwapping(
           sampleText,
@@ -96,9 +131,11 @@ export class ProviderCoordinator {
             originalMode: options.originalMode, // Prioritize original interaction mode
             ...(autoSource && { detection }),
             ...(subtitle && { requireTrustedDetection: true }),
+            ...(canTryRecovery && { recovery: { text, nativeLanguages, checkCancellation } }),
           }
         );
 
+        if (recoveryScope) checkCancellation();
         processedSourceLang = swappedSource;
         processedTargetLang = swappedTarget;
       }
@@ -128,14 +165,12 @@ export class ProviderCoordinator {
         logger.debug(`[Coordinator] Final language resolution: ${processedSourceLang} → ${processedTargetLang}`);
       }
     } catch (e) {
+      if (recoveryScope) checkCancellation();
       logger.warn(`[Coordinator] Language swapping failed:`, e);
     }
 
     // 2. Language Normalization (Conversion to Provider-specific formats)
     const { source: providerSourceLang, target: providerTargetLang } = this._normalizeLanguages(provider, processedSourceLang, processedTargetLang);
-
-    // 3. JSON Detection (Check if input is a wrapped JSON structure)
-    const jsonInfo = this._detectJsonStructure(text);
 
     // 3. Metadata Awareness
     const inputCount = Array.isArray(text) ? text.length : (jsonInfo.isJson ? jsonInfo.parsed.length : 1);
@@ -169,6 +204,7 @@ export class ProviderCoordinator {
       if (options.executionContext?.conversationAcceptanceRegistered === true) streamingArgs.push(true);
       await this._initializeStreaming(...streamingArgs);
     }
+    if (recoveryScope) checkCancellation();
 
     // 6. Execute based on strategy via QueueManager for retry and priority support
     try {
@@ -186,6 +222,7 @@ export class ProviderCoordinator {
       }
 
       const executeTask = async () => {
+        if (recoveryScope) checkCancellation();
         if (jsonInfo.isJson && !options.rawJsonPayload) {
           logger.debug(`[Coordinator] Strategy: JSON Wrapped`);
           return await this._executeJsonWrapped(provider, jsonInfo.parsed, providerSourceLang, providerTargetLang, translateMode, options);

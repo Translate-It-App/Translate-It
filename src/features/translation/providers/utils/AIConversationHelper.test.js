@@ -590,6 +590,21 @@ describe('AIConversationHelper', () => {
     shouldUseAutoPromptAsync.mockResolvedValue(false);
   });
 
+  it('uses the already-recovered pair in a forward-only mixed-text prompt', async () => {
+    const config = await import('@/shared/config/config.js');
+    config.getPromptAsync.mockResolvedValue('FORWARD: translate $_{SOURCE} into $_{TARGET}');
+    config.getPromptAutoAsync.mockResolvedValue('AUTO REVERSE into $_{TARGET}');
+    const text = 'این یک آزمایش Language می‌باشد.';
+    const { systemPrompt, userText } = await AIConversationHelper.preparePromptAndText(
+      text, 'fa', 'en', 'capture-manager', 'ai', null, { mixedLanguageRisk: true },
+    );
+
+    expect(systemPrompt).toContain('translate Persian into English');
+    expect(systemPrompt).toContain('do not infer one source language or swap/reverse the language direction');
+    expect(systemPrompt).not.toContain('AUTO REVERSE');
+    expect(userText).toContain(text);
+  });
+
   it.each(['select-element', 'page', 'pdf-translation'])(
     'uses forward batch template for unresolved structured AUTO in %s but keeps unrestricted Field AUTO reverse prompt',
     async (mode) => {

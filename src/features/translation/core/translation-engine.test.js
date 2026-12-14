@@ -592,6 +592,18 @@ describe('TranslationEngine', () => {
       );
     });
 
+    it('retains the Dictionary recovery exclusion when a preselected Popup lookup downgrades to Selection', async () => {
+      const provider = await engine.getProvider('google');
+      provider.constructor.supportsDictionary = false;
+      await engine.executeTranslation({
+        text: 'book', provider: 'google', sourceLanguage: 'auto', targetLanguage: 'fa', mode: 'dictionary',
+      }, {}, 'popup');
+
+      expect(provider.translate).toHaveBeenCalledWith('book', 'auto', 'fa', expect.objectContaining({
+        mode: 'selection', originalMode: 'popup',
+      }));
+    });
+
     it('should upgrade MouseHover with single word to dictionary mode', async () => {
       const mockProvider = await engine.getProvider('google');
       mockProvider.constructor.supportsDictionary = true;

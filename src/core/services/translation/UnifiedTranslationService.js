@@ -21,6 +21,7 @@ import { UnifiedResultDispatcher } from './UnifiedResultDispatcher.js';
 import { UnifiedModeCoordinator } from './UnifiedModeCoordinator.js';
 import { statsManager } from '@/features/translation/core/TranslationStatsManager.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
+import { isUserCancellationReason, normalizeOperationAbortReason } from '@/shared/error-management/CancellationPolicy.js';
 import { findProviderById } from '@/features/translation/providers/ProviderManifest.js';
 import { getProviderModeValidationError, resolveModeProvider } from '@/features/translation/utils/providerSelection.js';
 import { isEligibleForDictionaryUpgrade } from '@/features/translation/utils/translationModeHelper.js';
@@ -344,6 +345,13 @@ export class UnifiedTranslationService {
         operation,
         manifestView: createManifestView(requestUnitManifest),
         onTerminalUnitsAccepted: TerminalExecutionRouter.createTerminalUnitsObserver(operation),
+        // The tracker becomes terminal before asynchronous stream cleanup and engine abort.
+        getCancellationReason: () => {
+          if (request.status === RequestStatus.TIMEOUT) return 'timeout';
+          if (request.status !== RequestStatus.CANCELLED) return null;
+          return isUserCancellationReason(request.cancelReason)
+            ? 'user-cancelled' : normalizeOperationAbortReason(request.cancelReason);
+        },
       };
       // Authoritative participation decision: true only when a
       // ConversationAcceptanceHandle was actually registered for this request.
