@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { findChromeWorker } from './manifest.mjs';
-import { createBoundedRequests, createCancellation, fetchJson, reserveOutput, runBoundedProcess, waitForSocketOpen, withDeadline } from './lifecycle.mjs';
+import { acquireRunResources, createBoundedRequests, createCancellation, fetchJson, reserveOutput, runBoundedProcess, waitForSocketOpen, withDeadline } from './lifecycle.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../');
 const addon = resolve(root, 'dist/dev/bilingual-direction-benchmark-v2/chrome');
@@ -31,21 +31,7 @@ const capturePath = resolve(root, `dist/dev/bilingual-direction-benchmark-v2/cap
 const reportPath = resolve(root, `dist/dev/bilingual-direction-benchmark-v2/reports/${outputName}.json`);
 let releaseReservation;
 let profile;
-try {
-  releaseReservation = await reserveOutput(`${capturePath}.lock`);
-  for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
-    try {
-      await access(path);
-      throw new Error(`Refusing to overwrite existing benchmark artifact: ${path}`);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-  }
-  profile = await mkdtemp(join(tmpdir(), 'bilingual-direction-chrome-'));
-} catch (error) {
-  await releaseReservation?.();
-  throw error;
-}
+let artifactsChecked = false;
 const cancellation = createCancellation();
 let child;
 let finished = false;
@@ -55,6 +41,22 @@ let diagnostic = 'DevToolsActivePort not created';
 let pipeBuffer = Buffer.alloc(0);
 let pipeRequests;
 try {
+  ({ releaseReservation, profile } = await acquireRunResources({
+    cancellation,
+    reserve: () => reserveOutput(`${capturePath}.lock`),
+    checkArtifacts: async () => {
+      for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
+        try {
+          await access(path);
+          throw new Error(`Refusing to overwrite existing benchmark artifact: ${path}`);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
+      artifactsChecked = true;
+    },
+    createProfile: () => mkdtemp(join(tmpdir(), 'bilingual-direction-chrome-')),
+  }));
   child = spawn(binary, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
     '--enable-unsafe-extension-debugging', '--remote-debugging-pipe',
@@ -147,15 +149,17 @@ try {
     try { process.kill(-child.pid, 'SIGKILL'); } catch { /* process group already exited */ }
     if (!finished) try { await withDeadline(close, 1000, 'Chrome did not close after SIGKILL.'); } catch { /* bounded cleanup */ }
   }
-  try { await rm(profile, { recursive: true, force: true }); }
-  catch (error) { console.error(`Could not remove temporary Chrome profile ${profile}: ${error.message}`); }
-  if (cancellation.signal.aborted) {
+  if (profile) {
+    try { await rm(profile, { recursive: true, force: true }); }
+    catch (error) { console.error(`Could not remove temporary Chrome profile ${profile}: ${error.message}`); }
+  }
+  if (cancellation.signal.aborted && artifactsChecked && releaseReservation) {
     for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
       try { await rm(path, { force: true }); }
       catch (error) { console.error(`Could not remove interrupted benchmark artifact ${path}: ${error.message}`); }
     }
   }
-  try { await releaseReservation(); }
+  try { await releaseReservation?.(); }
   finally { cancellation.dispose(); }
   cancellation.throwIfCancelled();
 }

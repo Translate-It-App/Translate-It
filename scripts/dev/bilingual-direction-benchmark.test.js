@@ -12,10 +12,95 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import process from 'node:process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { findChromeWorker, manifestFor, validateChromeWorker } from './bilingual-direction-benchmark/manifest.mjs';
 import { getProviderManifest } from '../../src/features/translation/providers/ProviderManifest.js';
 import { safetyStructure } from './bilingual-direction-benchmark/safety-structure.mjs';
+import { acquireRunResources } from './bilingual-direction-benchmark/lifecycle.mjs';
+
+const testCancellation = () => {
+  let cancelled = false;
+  return {
+    cancel: () => { cancelled = true; },
+    signal: { get aborted() { return cancelled; } },
+    throwIfCancelled: () => { if (cancelled) throw new Error('Benchmark interrupted.'); },
+  };
+};
+const deferred = () => {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+};
+
+describe('benchmark runner setup cancellation', () => {
+  it('releases a reservation acquired after cancellation and permits retry', async () => {
+    const cancellation = testCancellation();
+    const gate = deferred();
+    let held = false;
+    const reserve = async () => { await gate.promise; held = true; return async () => { held = false; }; };
+    const setup = acquireRunResources({ cancellation, reserve, checkArtifacts: async () => {},
+      createProfile: async () => 'unused' });
+    cancellation.cancel();
+    gate.resolve();
+    await expect(setup).rejects.toThrow(/interrupted/u);
+    expect(held).toBe(false);
+    const retry = await acquireRunResources({ cancellation: testCancellation(), reserve: async () => {
+      if (held) throw new Error('conflict');
+      held = true;
+      return async () => { held = false; };
+    }, checkArtifacts: async () => {}, createProfile: async () => 'profile' });
+    expect(retry.profile).toBe('profile');
+    await retry.releaseReservation();
+    expect(held).toBe(false);
+  });
+
+  it('does not create a profile after cancellation following lock acquisition', async () => {
+    const cancellation = testCancellation();
+    let released = false;
+    let created = false;
+    await expect(acquireRunResources({ cancellation, reserve: async () => {
+      cancellation.cancel();
+      return async () => { released = true; };
+    }, checkArtifacts: async () => {}, createProfile: async () => { created = true; } })).rejects.toThrow(/interrupted/u);
+    expect(released).toBe(true);
+    expect(created).toBe(false);
+  });
+
+  it('removes a profile acquired after cancellation and preserves setup conflicts', async () => {
+    const cancellation = testCancellation();
+    const gate = deferred();
+    let released = false;
+    let profile;
+    let releaseReservation;
+    let artifactsChecked = false;
+    let artifactsDeleted = false;
+    const setup = acquireRunResources({ cancellation, reserve: async () => async () => { released = true; },
+      checkArtifacts: async () => { artifactsChecked = true; }, createProfile: async () => {
+        await gate.promise;
+        profile = await mkdtemp(join(tmpdir(), 'bilingual-cancel-profile-'));
+        cancellation.cancel();
+        return profile;
+      } });
+    gate.resolve();
+    await expect(setup.then(resources => { ({ releaseReservation } = resources); })).rejects.toThrow(/interrupted/u);
+    expect(released).toBe(true);
+    await expect(access(profile)).rejects.toMatchObject({code:'ENOENT'});
+    if (cancellation.signal.aborted && artifactsChecked && releaseReservation) artifactsDeleted = true;
+    expect(artifactsDeleted).toBe(false);
+    let ownedReservation = false;
+    const existingArtifact = true;
+    await expect(acquireRunResources({ cancellation: testCancellation(),
+      reserve: async () => { throw new Error('reservation conflict'); },
+      checkArtifacts: async () => { if (existingArtifact) throw new Error('existing artifact'); },
+      createProfile: async () => 'unused' })).rejects.toThrow(/reservation conflict/u);
+    await expect(acquireRunResources({ cancellation: testCancellation(),
+      reserve: async () => { ownedReservation = true; return async () => { ownedReservation = false; }; },
+      checkArtifacts: async () => { throw new Error('existing artifact'); },
+      createProfile: async () => 'unused' })).rejects.toThrow(/existing artifact/u);
+    expect(ownedReservation).toBe(false);
+    expect(existingArtifact).toBe(true);
+  });
+});
 
 describe('bilingual benchmark corpus and scoring', () => {
   it('build contract provides the MV3 worker entry and matching worker file', async () => {

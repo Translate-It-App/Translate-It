@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, open, unlink } from 'node:fs/promises';
+import { mkdir, open, rm, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import process from 'node:process';
 
@@ -191,6 +191,25 @@ export async function reserveOutput(lockPath) {
     try { await handle.close(); }
     finally { await unlink(lockPath); }
   };
+}
+
+export async function acquireRunResources({ cancellation, reserve, checkArtifacts, createProfile }) {
+  let releaseReservation;
+  let profile;
+  try {
+    cancellation.throwIfCancelled();
+    releaseReservation = await reserve();
+    cancellation.throwIfCancelled();
+    await checkArtifacts();
+    cancellation.throwIfCancelled();
+    profile = await createProfile();
+    cancellation.throwIfCancelled();
+    return { releaseReservation, profile };
+  } catch (error) {
+    try { await rm(profile, { recursive: true, force: true }); } catch { /* preserve setup error */ }
+    try { await releaseReservation?.(); } catch { /* preserve setup error */ }
+    throw error;
+  }
 }
 
 export function runBoundedProcess(command, args, {

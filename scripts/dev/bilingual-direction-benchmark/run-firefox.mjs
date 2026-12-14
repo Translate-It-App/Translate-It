@@ -5,7 +5,7 @@ import { resolve, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
-import { createCancellation, fetchBounded, reserveOutput, runBoundedProcess, withDeadline } from './lifecycle.mjs';
+import { acquireRunResources, createCancellation, fetchBounded, reserveOutput, runBoundedProcess, withDeadline } from './lifecycle.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../');
 const addon = resolve(root, 'dist/dev/bilingual-direction-benchmark-v2/firefox');
 const port = 9222;
@@ -15,27 +15,29 @@ const capturePath = resolve(root, `dist/dev/bilingual-direction-benchmark-v2/cap
 const reportPath = resolve(root, `dist/dev/bilingual-direction-benchmark-v2/reports/${outputName}.json`);
 let releaseReservation;
 let profile;
-try {
-  releaseReservation = await reserveOutput(`${capturePath}.lock`);
-  for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
-    try {
-      await access(path);
-      throw new Error(`Refusing to overwrite existing benchmark artifact: ${path}`);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-  }
-  profile = await mkdtemp(join(tmpdir(), 'bilingual-direction-firefox-'));
-} catch (error) {
-  await releaseReservation?.();
-  throw error;
-}
 const cancellation = createCancellation();
 let child;
 let finished = false;
 let close;
 let diagnostic = 'no response';
+let artifactsChecked = false;
 try {
+  ({ releaseReservation, profile } = await acquireRunResources({
+    cancellation,
+    reserve: () => reserveOutput(`${capturePath}.lock`),
+    checkArtifacts: async () => {
+      for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
+        try {
+          await access(path);
+          throw new Error(`Refusing to overwrite existing benchmark artifact: ${path}`);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
+      artifactsChecked = true;
+    },
+    createProfile: () => mkdtemp(join(tmpdir(), 'bilingual-direction-firefox-')),
+  }));
   try {
     await cancellation.race(() => fetchBounded(`http://127.0.0.1:${port}/status`, 1000));
     throw new Error('Port 9222 already has a listener; refusing to attach to an existing browser profile.');
@@ -79,15 +81,17 @@ try {
     try { process.kill(-child.pid, 'SIGKILL'); } catch { /* process group already exited */ }
     if (!finished) try { await withDeadline(close, 1000, 'Firefox runner did not close after SIGKILL.'); } catch { /* bounded cleanup */ }
   }
-  try { await rm(profile, { recursive: true, force: true }); }
-  catch (error) { console.error(`Could not remove temporary Firefox profile ${profile}: ${error.message}`); }
-  if (cancellation.signal.aborted) {
+  if (profile) {
+    try { await rm(profile, { recursive: true, force: true }); }
+    catch (error) { console.error(`Could not remove temporary Firefox profile ${profile}: ${error.message}`); }
+  }
+  if (cancellation.signal.aborted && artifactsChecked && releaseReservation) {
     for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
       try { await rm(path, { force: true }); }
       catch (error) { console.error(`Could not remove interrupted benchmark artifact ${path}: ${error.message}`); }
     }
   }
-  try { await releaseReservation(); }
+  try { await releaseReservation?.(); }
   finally { cancellation.dispose(); }
   cancellation.throwIfCancelled();
 }
