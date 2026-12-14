@@ -58,6 +58,7 @@ vi.mock('./TranslationRequestTracker.js', () => ({
   RequestStatus: {
     COMPLETED: 'completed',
     FAILED: 'failed',
+    CANCELLED: 'cancelled',
     TIMEOUT: 'timeout'
   }
 }));
@@ -1743,6 +1744,53 @@ describe('UnifiedTranslationService', () => {
           providerDetectedSourceLanguage: 'fr',
         }),
       );
+    });
+
+    it('publishes the effective interactive stream pair without changing the requested pair', async () => {
+      const message = {
+        messageId: 'm-recovered-stream',
+        context: 'popup',
+        data: { text: 'این یک آزمایش Language می‌باشد.', mode: 'popup', provider: 'google',
+          sourceLanguage: 'auto', targetLanguage: 'fa' },
+      };
+      streamingManagerMock.getStreamInfo.mockReturnValue({ providerName: 'Google' });
+      service.modeCoordinator.processRequest.mockResolvedValue({
+        success: true, streaming: true, sourceLanguage: 'fa', targetLanguage: 'en',
+      });
+
+      await service.handleTranslationRequest(message, { tab: { id: 7 } });
+
+      expect(streamingManagerMock.completeStream).toHaveBeenCalledWith(message.messageId, true, {
+        translationMode: 'popup', sourceLanguage: 'fa', targetLanguage: 'en',
+      });
+      expect(message.data).toMatchObject({ sourceLanguage: 'auto', targetLanguage: 'fa' });
+    });
+
+    it('exposes the tracked cancellation reason to execution before engine cleanup', async () => {
+      const message = {
+        messageId: 'm-recovery-terminal',
+        context: 'popup',
+        data: { text: 'Hello there.', mode: 'popup', provider: 'google' },
+      };
+      let reason;
+      const captured = [];
+      service.modeCoordinator.processRequest.mockImplementation(async (request, { executionContext }) => {
+        captured.push(executionContext.getCancellationReason());
+        request.status = 'cancelled';
+        request.cancelReason = 'New hover triggered';
+        captured.push(executionContext.getCancellationReason());
+        request.cancelReason = ActionReasons.USER_CANCELLED;
+        captured.push(executionContext.getCancellationReason());
+        request.status = 'timeout';
+        reason = executionContext.getCancellationReason();
+        return { success: false };
+      });
+
+      await service.handleTranslationRequest(message, { tab: { id: 7 } });
+
+      expect(captured).toEqual([null, 'New hover triggered', 'user-cancelled']);
+      expect(reason).toBe('timeout');
+      expect(mockEngine.cancelTranslation).not.toHaveBeenCalled();
     });
 
     it('forwards timeout subtype through service-owned stream completion', async () => {

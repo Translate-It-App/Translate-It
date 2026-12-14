@@ -257,9 +257,11 @@ export class LanguageDetectionService {
    * Detailed native detection, with a script-compatible user preference fallback.
    *
    * @param {string} text - Text to analyze
+   * @param {Object} [options]
+   * @param {Function} [options.onNativeLanguages] - Request-local observer of the unmodified native distribution
    * @returns {Promise<DetectionResult>} Detection metadata contract
    */
-  static async detectDetailed(text) {
+  static async detectDetailed(text, { onNativeLanguages } = {}) {
     if (!text || typeof text !== 'string' || !text.trim()) return unknownDetection();
 
     try {
@@ -271,6 +273,7 @@ export class LanguageDetectionService {
       } catch (error) {
         logger.debug('[LanguageDetectionService] Browser API error:', error);
       }
+      onNativeLanguages?.(result?.languages);
 
       const scripts = getWritingScriptFamilies(sample);
       const primary = result?.languages?.[0];

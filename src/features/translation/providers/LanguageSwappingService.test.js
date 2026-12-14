@@ -76,6 +76,21 @@ describe('LanguageSwappingService', () => {
     },
   );
 
+  it('reuses a repeated segment detection without collapsing its three votes', async () => {
+    const text = 'This segment. This segment. This segment. Ceci.';
+    nativeDetect.mockImplementation(async (sample) => native(true, [sample === 'Ceci.' ? 'fr' : 'en', 100]));
+
+    await expect(swap(text, 'auto', 'en', 'fa', {
+      detection: { language: 'en', reliable: false, mixedLanguage: true },
+      recovery: {
+        text,
+        nativeLanguages: native(false, ['en', 60], ['fr', 40]).languages,
+        checkCancellation: vi.fn(),
+      },
+    })).resolves.toEqual(['en', 'fa']);
+    expect(nativeDetect.mock.calls).toEqual([['This segment.'], ['Ceci.']]);
+  });
+
   it.each([
     ['weak matching native result', 'thank you', native(false, ['en', 100]), {}, 'en'],
     ['wrong matching native result', 'مرحبا', native(false, ['fa', 100]), {}, 'fa'],

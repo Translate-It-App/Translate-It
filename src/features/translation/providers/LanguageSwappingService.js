@@ -2,9 +2,10 @@ import { DETECTION_PROVENANCE, LanguageDetectionService, isTrustedSourceDetectio
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
-import { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync, TranslationMode } from "@/shared/config/config.js";
+import { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync, getLanguageDetectionPreferencesAsync, TranslationMode } from "@/shared/config/config.js";
 import { LANGUAGE_NAME_TO_CODE_MAP, getCanonicalCode } from "@/shared/config/languageConstants.js";
 import { isStructuredBatchMode } from "@/features/translation/utils/translationModeHelper.js";
+import { canRecoverDominantLanguage } from "./utils/dominantLanguageRecovery.js";
 
 const logger = getScopedLogger(LOG_COMPONENTS.PROVIDERS, 'LanguageSwappingService');
 
@@ -23,7 +24,7 @@ export class LanguageSwappingService {
   }
 
   static async applyLanguageSwapping(text, sourceLang, targetLang, originalSourceLang = 'English', options = {}) {
-    const { providerName = 'LanguageSwapping', mode, originalMode, requireTrustedDetection, allowStructuredPreference } = options;
+    const { providerName = 'LanguageSwapping', mode, originalMode, requireTrustedDetection, allowStructuredPreference, recovery } = options;
     const unchanged = [sourceLang, targetLang];
 
     try {
@@ -38,6 +39,7 @@ export class LanguageSwappingService {
         getBilingualTranslationEnabledAsync(),
         getBilingualTranslationModesAsync(),
       ]);
+      recovery?.checkCancellation();
       const bilingual = enabled && (!effectiveMode || modes[effectiveMode] === true
         || (effectiveMode === TranslationMode.Field && modes.field === true));
       // Dictionary lookup can force a swap even when ordinary Bilingual is off.
@@ -47,16 +49,16 @@ export class LanguageSwappingService {
       const detection = Object.hasOwn(options, 'detection')
         ? options.detection
         : await LanguageDetectionService.detectDetailed(text);
-      if (!detection?.language || detection.mixedLanguage) return unchanged;
+      if (!detection?.language) return unchanged;
 
       // A compatible preference can choose direction, but never resolve AUTO or enable a batch fast path.
       const structuredPreference = allowStructuredPreference === true
         && mode === TranslationMode.Select_Element
         && effectiveMode === TranslationMode.Select_Element
         && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
-      if (!isTrustedSourceDetection(detection)
-        && !(bilingual && !strict && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE)
-        && !(bilingual && structuredPreference)) return unchanged;
+      const baselineAllowed = !detection.mixedLanguage && (isTrustedSourceDetection(detection)
+        || (bilingual && !strict && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE)
+        || (bilingual && structuredPreference));
 
       const target = this._normalizeLangValue(targetLang);
       const targetCode = getCanonicalCode(target);
@@ -66,9 +68,23 @@ export class LanguageSwappingService {
         .find((language) => language !== AUTO_DETECT_VALUE && getCanonicalCode(language) !== targetCode);
       if (!reverseTarget) return unchanged;
 
+      if (!baselineAllowed) {
+        if (!recovery || !bilingual || !isAutoSource || dictionary || strict) return unchanged;
+        if (!await canRecoverDominantLanguage({
+          ...recovery,
+          target,
+          detection,
+          primarySample: text,
+          detectDetailed: (sample) => LanguageDetectionService.detectDetailed(sample),
+          getPreferences: getLanguageDetectionPreferencesAsync,
+        })) return unchanged;
+        recovery.checkCancellation();
+      }
+
       logger.debug(`${providerName}: ${dictionary ? 'Dictionary' : 'Bilingual'} swap for ${effectiveMode}: ${target} → ${reverseTarget}`);
       return [target, reverseTarget];
     } catch (error) {
+      recovery?.checkCancellation();
       logger.error(`${providerName}: Language detection failed:`, error);
       return unchanged;
     }
