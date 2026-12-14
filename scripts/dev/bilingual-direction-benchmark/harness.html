@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Bilingual direction benchmark</title>
+    <style>
+      body { font: 14px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 1200px; }
+      button { margin-right: .5rem; padding: .5rem .8rem; }
+      pre { overflow: auto; max-height: 60vh; padding: 1rem; background: #f4f4f4; }
+      .status { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>Experimental Bilingual direction benchmark</h1>
+    <p>Runs the frozen development and held-out corpus against the production direction service and development-only candidates. No translation provider is contacted.</p>
+    <button id="run" type="button">Run benchmark</button>
+    <button id="download" type="button" disabled>Download JSON report</button>
+    <p id="status" class="status" role="status">Ready</p>
+    <pre id="output">No run yet.</pre>
+    <script type="module" src="./page.js"></script>
+  </body>
+</html>
