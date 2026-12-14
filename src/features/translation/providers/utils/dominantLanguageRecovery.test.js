@@ -81,6 +81,50 @@ describe('canRecoverDominantLanguage', () => {
     expect(await canRecoverDominantLanguage(below50)).toBe(false);
   });
 
+  it('stops long distinct segment lists when either decision is already bounded', async () => {
+    const text = Array.from({ length: 400 }, (_, index) => `Hello word${index}.`).join(' ');
+    const target = base({
+      text,
+      primarySample: text,
+      detection: reliable('en', { mixedLanguage: true }),
+    });
+    expect(await canRecoverDominantLanguage(target)).toBe(true);
+    expect(target.detectDetailed).toHaveBeenCalledTimes(300);
+
+    const contradiction = base({
+      text,
+      primarySample: text,
+      detection: reliable('en', { mixedLanguage: true }),
+      detectDetailed: vi.fn(async () => reliable('fr')),
+      getPreferences: vi.fn(async () => ({ 'latin-script': 'en' })),
+    });
+    expect(await canRecoverDominantLanguage(contradiction)).toBe(false);
+    expect(contradiction.detectDetailed).toHaveBeenCalledTimes(201);
+    expect(contradiction.getPreferences).toHaveBeenCalledTimes(1);
+
+    const withoutPreference = base({
+      text,
+      primarySample: text,
+      detection: reliable('en', { mixedLanguage: true }),
+      detectDetailed: vi.fn(async () => reliable('fr')),
+    });
+    expect(await canRecoverDominantLanguage(withoutPreference)).toBe(false);
+    expect(withoutPreference.detectDetailed).toHaveBeenCalledTimes(101);
+  });
+
+  it('checks every segment when the vote bounds remain undecided', async () => {
+    const text = 'Hello one. Hello two. Hello three.';
+    const args = base({
+      text,
+      primarySample: text,
+      detection: reliable('en', { mixedLanguage: true }),
+      detectDetailed: vi.fn(async () => ({})),
+      getPreferences: vi.fn(async () => ({ 'latin-script': 'en' })),
+    });
+    expect(await canRecoverDominantLanguage(args)).toBe(true);
+    expect(args.detectDetailed).toHaveBeenCalledTimes(3);
+  });
+
   it('does not count unknown segment legs toward the two-vote support minimum', async () => {
     const args = base({
       text: 'Hello one. Hello two. Hello three.',
@@ -146,7 +190,7 @@ describe('canRecoverDominantLanguage', () => {
       getPreferences: vi.fn(async () => { calls.push('preferences'); return {}; }),
     });
     await canRecoverDominantLanguage(args);
-    expect(calls).toEqual(['check', 'detect', 'check', 'check', 'check', 'detect', 'check']);
+    expect(calls).toEqual(['check', 'detect', 'check', 'check']);
   });
 
   it('checks cancellation after awaiting preferences', async () => {
@@ -158,7 +202,45 @@ describe('canRecoverDominantLanguage', () => {
       checkCancellation: vi.fn(() => calls.push('check')),
     });
     expect(await canRecoverDominantLanguage(args)).toBe(true);
-    expect(calls).toEqual(['check', 'check', 'check', 'preferences', 'check']);
+    expect(calls).toEqual(['check', 'preferences', 'check', 'check', 'check']);
+  });
+
+  it('rethrows preference failures only when the final decision needs them', async () => {
+    const failure = 0;
+    const needed = base({
+      text: 'Hello there. Bye now.',
+      primarySample: 'Hello there Bye now',
+      detection: { language: 'en', reliable: false, mixedLanguage: true },
+      detectDetailed: vi.fn(async () => ({})),
+      getPreferences: vi.fn(async () => { throw failure; }),
+    });
+    await expect(canRecoverDominantLanguage(needed)).rejects.toBe(failure);
+
+    const laterSupport = base({
+      text: 'Hello one. Hello two. Hello three.',
+      primarySample: 'Hello one. Hello two. Hello three',
+      detection: { language: 'en', reliable: false, mixedLanguage: true },
+      detectDetailed: vi.fn(async () => ({ language: 'en', reliable: false })),
+      getPreferences: vi.fn(async () => { throw new Error('unused preference failure'); }),
+    });
+    expect(await canRecoverDominantLanguage(laterSupport)).toBe(true);
+  });
+
+  it('propagates cancellation raised while a segment detection is pending', async () => {
+    let cancelled = false;
+    const args = base({
+      text: 'Hello there. Bye now.',
+      primarySample: 'Hello there Bye now',
+      detection: { language: 'en', reliable: false, mixedLanguage: true },
+      checkCancellation: vi.fn(() => {
+        if (cancelled) throw new Error('cancelled');
+      }),
+      detectDetailed: vi.fn(async () => {
+        cancelled = true;
+        return reliable('en');
+      }),
+    });
+    await expect(canRecoverDominantLanguage(args)).rejects.toThrow('cancelled');
   });
 
   it('rejects structural and native conflicts before invoking secondary or segment detectors', async () => {

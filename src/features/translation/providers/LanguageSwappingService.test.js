@@ -77,7 +77,7 @@ describe('LanguageSwappingService', () => {
   );
 
   it('reuses a repeated segment detection without collapsing its three votes', async () => {
-    const text = 'This segment. This segment. This segment. Ceci.';
+    const text = 'Ceci. This segment. This segment. This segment.';
     nativeDetect.mockImplementation(async (sample) => native(true, [sample === 'Ceci.' ? 'fr' : 'en', 100]));
 
     await expect(swap(text, 'auto', 'en', 'fa', {
@@ -88,7 +88,7 @@ describe('LanguageSwappingService', () => {
         checkCancellation: vi.fn(),
       },
     })).resolves.toEqual(['en', 'fa']);
-    expect(nativeDetect.mock.calls).toEqual([['This segment.'], ['Ceci.']]);
+    expect(nativeDetect.mock.calls).toEqual([['Ceci.'], ['This segment.']]);
   });
 
   it.each([

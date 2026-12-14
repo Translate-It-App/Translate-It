@@ -126,30 +126,49 @@ export async function canRecoverDominantLanguage({
   const secondaryContradiction = secondReliable
     && (typeof secondary?.language !== 'string' || secondary.language.toLowerCase() !== targetCode);
   if (secondaryContradiction) return false;
+  const secondarySupport = secondReliable && !secondary.mixedLanguage
+    && typeof secondary.language === 'string' && secondary.language.toLowerCase() === targetCode;
   const segments = segmentSamples(source).filter((sample) => [...sample].some((char) => LETTER.test(char)));
-  const segmentResults = [];
-  for (const sample of segments) segmentResults.push(await detect(sample));
-  const segmentLanguages = segmentResults.map((result) => result?.language)
-    .filter((language) => typeof language === 'string' && language);
-  const targetVotes = segmentLanguages.filter((language) => language.toLowerCase() === targetCode).length;
-  const segmentShare = segmentLanguages.length ? targetVotes / segmentLanguages.length : 0;
-  const segmentContradiction = segmentLanguages.length > 0 && segmentShare < .5;
-  if (segmentContradiction) return false;
-
-  const detectorSupport = (secondReliable && !secondary.mixedLanguage
-      && typeof secondary.language === 'string' && secondary.language.toLowerCase() === targetCode)
-    || (segmentLanguages.length >= 2 && segmentShare >= .75);
-  if (detectorSupport) return true;
   const preferenceKey = {
     Arabic: 'arabic-script', Han: 'chinese-script',
     Devanagari: 'devanagari-script', Latin: 'latin-script',
   }[targetScriptList.length === 1 ? targetScriptList[0] : null];
-  if (!preferenceKey) return false;
-  checkCancellation();
-  const preferences = await getPreferences();
-  checkCancellation();
-  const preference = preferences?.[preferenceKey]
-    && preferences[preferenceKey] !== 'none'
-    && getCanonicalCode(preferences[preferenceKey]) === getCanonicalCode(target);
-  return Boolean(preference);
+  let preferenceAttempted = false;
+  let preference = preferenceKey ? undefined : false;
+  let preferenceError;
+  const outcome = (targetCount, otherCount) => {
+    if (targetCount < otherCount) return false;
+    if (secondarySupport || (targetCount >= 2 && targetCount >= 3 * otherCount)) return true;
+    return preference;
+  };
+  let index = 0, targetVotes = 0, otherVotes = 0;
+  while (true) {
+    const remaining = segments.length - index;
+    // Assign every unseen segment to the target for the best case, or elsewhere for the worst.
+    const best = outcome(targetVotes + remaining, otherVotes);
+    const worst = outcome(targetVotes, otherVotes + remaining);
+    if (best === worst && best !== undefined) return best;
+    if (best === undefined || worst === undefined) {
+      if (!preferenceAttempted) {
+        preferenceAttempted = true;
+        checkCancellation();
+        try {
+          const configured = (await getPreferences())?.[preferenceKey];
+          preference = Boolean(configured && configured !== 'none' && getCanonicalCode(configured) === getCanonicalCode(target));
+        } catch (error) {
+          preferenceError = error;
+        }
+        checkCancellation();
+        continue;
+      }
+      // A failed preference read matters only if neither endpoint can decide without it.
+      if (best === worst) throw preferenceError;
+    }
+    const result = await detect(segments[index++]);
+    const language = result?.language;
+    if (typeof language === 'string' && language) {
+      if (language.toLowerCase() === targetCode) targetVotes++;
+      else otherVotes++;
+    }
+  }
 }
