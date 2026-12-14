@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { mkdir, open, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import process from 'node:process';
 
 export function withDeadline(promise, timeoutMs, message, timers = globalThis) {
@@ -143,34 +145,96 @@ export async function fetchBounded(url, timeoutMs = 5000) {
   }
 }
 
-export function runBoundedProcess(command, args, { cwd, stdio = 'inherit', timeoutMs = 10 * 60 * 1000 } = {}) {
+export function createCancellation(source = process) {
+  const controller = new AbortController();
+  const cancel = signal => {
+    if (!controller.signal.aborted) controller.abort(new Error(`Benchmark interrupted (${signal}).`));
+  };
+  const onInterrupt = () => cancel('SIGINT');
+  const onTerminate = () => cancel('SIGTERM');
+  source.on('SIGINT', onInterrupt);
+  source.on('SIGTERM', onTerminate);
+  return {
+    signal: controller.signal,
+    throwIfCancelled() {
+      if (controller.signal.aborted) throw controller.signal.reason;
+    },
+    race(operation) {
+      if (controller.signal.aborted) {
+        if (typeof operation !== 'function') Promise.resolve(operation).catch(() => {});
+        return Promise.reject(controller.signal.reason);
+      }
+      const promise = typeof operation === 'function' ? Promise.resolve().then(() => {
+        if (controller.signal.aborted) throw controller.signal.reason;
+        return operation();
+      }) : Promise.resolve(operation);
+      let listener;
+      return Promise.race([promise, new Promise((_, reject) => {
+        listener = () => reject(controller.signal.reason);
+        controller.signal.addEventListener('abort', listener, { once: true });
+      })]).finally(() => controller.signal.removeEventListener('abort', listener));
+    },
+    dispose() {
+      source.removeListener('SIGINT', onInterrupt);
+      source.removeListener('SIGTERM', onTerminate);
+    },
+  };
+}
+
+export async function reserveOutput(lockPath) {
+  await mkdir(dirname(lockPath), { recursive: true });
+  const handle = await open(lockPath, 'wx');
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    try { await handle.close(); }
+    finally { await unlink(lockPath); }
+  };
+}
+
+export function runBoundedProcess(command, args, {
+  cwd, stdio = 'inherit', timeoutMs = 10 * 60 * 1000, signal,
+  spawnProcess = spawn, killProcess = process.kill, timers = globalThis,
+} = {}) {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const detached = process.platform !== 'win32';
-  const child = spawn(command, args, { cwd, stdio, detached });
+  const child = spawnProcess(command, args, { cwd, stdio, detached });
   let timeout;
   let killTimer;
   return new Promise((resolve, reject) => {
     let settled = false;
-    let timedOut = false;
-    let closeCode;
+    let terminalReason;
     const finish = (error, code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeout);
-      clearTimeout(killTimer);
+      timers.clearTimeout(timeout);
+      timers.clearTimeout(killTimer);
+      signal?.removeEventListener('abort', onAbort);
       error ? reject(error) : resolve(code);
     };
-    child.once('error', error => { if (!timedOut) finish(error); });
-    child.once('close', code => {
-      closeCode = code;
-      if (!timedOut) finish(null, code);
-    });
-    timeout = setTimeout(() => {
-      timedOut = true;
-      try { process.kill(detached ? -child.pid : child.pid, 'SIGTERM'); } catch { /* process already exited */ }
-      killTimer = setTimeout(() => {
-        try { process.kill(detached ? -child.pid : child.pid, 'SIGKILL'); } catch { /* process group already exited */ }
-        finish(new Error(`${command} exceeded its ${timeoutMs} ms deadline during process execution.`), closeCode);
+    const killGroup = signalName => {
+      try { killProcess(detached ? -child.pid : child.pid, signalName); } catch { /* process group already exited */ }
+    };
+    const terminate = reason => {
+      if (terminalReason || settled) return;
+      terminalReason = reason;
+      timers.clearTimeout(timeout);
+      killGroup('SIGTERM');
+      killTimer = timers.setTimeout(() => {
+        killGroup('SIGKILL');
+        finish(terminalReason);
       }, 1500);
+    };
+    const onAbort = () => {
+      terminate(signal.reason ?? new Error('Benchmark interrupted.'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    child.once('error', error => { if (!terminalReason) finish(error); });
+    child.once('close', code => { if (!terminalReason) finish(null, code); });
+    if (!terminalReason) timeout = timers.setTimeout(() => {
+      terminate(new Error(`${command} exceeded its ${timeoutMs} ms deadline during process execution.`));
     }, timeoutMs);
   });
 }

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { findChromeWorker } from './manifest.mjs';
-import { createBoundedRequests, fetchJson, runBoundedProcess, waitForSocketOpen, withDeadline } from './lifecycle.mjs';
+import { createBoundedRequests, createCancellation, fetchJson, reserveOutput, runBoundedProcess, waitForSocketOpen, withDeadline } from './lifecycle.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../');
 const addon = resolve(root, 'dist/dev/bilingual-direction-benchmark-v2/chrome');
@@ -29,15 +29,24 @@ await access(binary, constants.X_OK);
 
 const capturePath = resolve(root, `dist/dev/bilingual-direction-benchmark-v2/captures/${outputName}.json`);
 const reportPath = resolve(root, `dist/dev/bilingual-direction-benchmark-v2/reports/${outputName}.json`);
-for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
-  try {
-    await access(path);
-    throw new Error(`Refusing to overwrite existing benchmark artifact: ${path}`);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+let releaseReservation;
+let profile;
+try {
+  releaseReservation = await reserveOutput(`${capturePath}.lock`);
+  for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
+    try {
+      await access(path);
+      throw new Error(`Refusing to overwrite existing benchmark artifact: ${path}`);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
+  profile = await mkdtemp(join(tmpdir(), 'bilingual-direction-chrome-'));
+} catch (error) {
+  await releaseReservation?.();
+  throw error;
 }
-const profile = await mkdtemp(join(tmpdir(), 'bilingual-direction-chrome-'));
+const cancellation = createCancellation();
 let child;
 let finished = false;
 let close;
@@ -79,40 +88,40 @@ try {
   pipeReader.on('close', failPipeRequests);
   child.stdio[3].on('error', failPipeRequests);
   const pipeCall = (method, params) => pipeRequests.request(method, params);
-  const loadedExtension = await pipeCall('Extensions.loadUnpacked', { path: addon });
+  const loadedExtension = await cancellation.race(() => pipeCall('Extensions.loadUnpacked', { path: addon }));
   if (!/^[a-p]{32}$/u.test(loadedExtension.id)) {
     throw new Error('Chrome returned an invalid unpacked extension ID.');
   }
   const activePortFile = resolve(profile, 'DevToolsActivePort');
   let port;
   for (let attempt = 0; attempt < 60 && !port && !finished; attempt++) {
-    await delay(500);
+    await cancellation.race(() => delay(500, undefined, { signal: cancellation.signal }));
     try { [port] = (await readFile(activePortFile, 'utf8')).split('\n'); }
-    catch (error) { diagnostic = error.message; }
+    catch (error) { cancellation.throwIfCancelled(); diagnostic = error.message; }
   }
   if (!port) throw new Error(`Chrome remote debugging endpoint did not start: ${diagnostic}`);
   const endpoint = `http://127.0.0.1:${port}`;
   let worker;
   for (let attempt = 0; attempt < 60 && !worker && !finished; attempt++) {
-    await delay(500);
+    await cancellation.race(() => delay(500, undefined, { signal: cancellation.signal }));
     try {
-      const targets = await fetchJson(`${endpoint}/json/list`);
+      const targets = await cancellation.race(() => fetchJson(`${endpoint}/json/list`));
       worker = findChromeWorker(targets, loadedExtension.id);
-    } catch (error) { diagnostic = error.message; }
+    } catch (error) { cancellation.throwIfCancelled(); diagnostic = error.message; }
   }
   if (!worker) throw new Error(`Loaded benchmark extension worker not found in Chrome targets: ${diagnostic}`);
 
   // Open the page from the extension worker; browser-level Target.createTarget can yield chrome-error://webdata.
   socket = new WebSocket(worker.webSocketDebuggerUrl);
-  await waitForSocketOpen(socket);
+  await cancellation.race(() => waitForSocketOpen(socket));
   const workerRequests = createBoundedRequests({ send: message => socket.send(JSON.stringify(message)) });
   socket.addEventListener('message', event => workerRequests.receive(JSON.parse(event.data)));
   socket.addEventListener('error', () => workerRequests.fail(new Error('Chrome worker socket error.')));
   socket.addEventListener('close', () => workerRequests.fail(new Error('Chrome worker socket closed.')));
-  const tabResult = await workerRequests.request('Runtime.evaluate', {
+  const tabResult = await cancellation.race(() => workerRequests.request('Runtime.evaluate', {
     expression: "chrome.tabs.create({url:chrome.runtime.getURL('harness.html')}).then(tab=>tab.id)",
     awaitPromise: true, returnByValue: true,
-  });
+  }));
   if (tabResult.exceptionDetails) throw new Error(tabResult.exceptionDetails.text);
   const tabId = tabResult.result.value;
   if (!Number.isInteger(tabId)) throw new Error('Chrome extension worker did not open the harness tab.');
@@ -122,12 +131,12 @@ try {
   const captureCode = await runBoundedProcess(process.execPath, [
     resolve(root, 'scripts/dev/bilingual-direction-benchmark/capture-chrome.mjs'),
     'chrome', String(port), outputName,
-  ], { cwd: root, stdio: 'inherit', timeoutMs: 10 * 60 * 1000 + 15000 });
+  ], { cwd: root, stdio: 'inherit', timeoutMs: 10 * 60 * 1000 + 15000, signal: cancellation.signal });
   if (captureCode !== 0) throw new Error(`Chrome capture failed (${captureCode}).`);
   const reportCode = await runBoundedProcess(process.execPath, [
     resolve(root, 'scripts/dev/bilingual-direction-benchmark/report.mjs'), 'chrome',
     capturePath, reportPath,
-  ], { cwd: root, stdio: 'inherit', timeoutMs: 120000 });
+  ], { cwd: root, stdio: 'inherit', timeoutMs: 120000, signal: cancellation.signal });
   if (reportCode !== 0) throw new Error(`Chrome report failed (${reportCode}).`);
 } finally {
   pipeRequests?.fail(new Error('Chrome runner is shutting down.'));
@@ -140,4 +149,13 @@ try {
   }
   try { await rm(profile, { recursive: true, force: true }); }
   catch (error) { console.error(`Could not remove temporary Chrome profile ${profile}: ${error.message}`); }
+  if (cancellation.signal.aborted) {
+    for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md')]) {
+      try { await rm(path, { force: true }); }
+      catch (error) { console.error(`Could not remove interrupted benchmark artifact ${path}: ${error.message}`); }
+    }
+  }
+  try { await releaseReservation(); }
+  finally { cancellation.dispose(); }
+  cancellation.throwIfCancelled();
 }
