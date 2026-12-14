@@ -13,6 +13,7 @@ import safetyControls from './data/safety-controls.json';
 import baseline from './data/baseline-preservation.json';
 import { coordinatorInput, decisionFingerprint, effectiveSettings, executeOnce, instrumentDetector, validateCapture } from './runtime.mjs';
 import { fingerprint } from './fingerprint.mjs';
+import { createRunLifecycle } from './run-lifecycle.mjs';
 
 const provider = new GoogleTranslateProvider();
 provider._batchTranslate = async (_texts, source, target) => `${source}->${target}`;
@@ -62,18 +63,26 @@ async function runResolver(row, trace) {
   }
 }
 
-document.querySelector('#run').addEventListener('click', async () => {
-  const status = document.querySelector('#status');
-  status.textContent = 'Running';
-  const previous = await storageManager.getFresh(storageKeys);
+globalThis.bilingualDirectionReady = false;
+const runButton = document.querySelector('#run');
+const status = document.querySelector('#status');
+const output = document.querySelector('#output');
+const runLifecycle = createRunLifecycle({ button: runButton, status, output });
+runButton.addEventListener('click', () => runLifecycle(async () => {
+  let previous;
+  let hasPrevious = false;
+  let restoreDetector;
   const trace = [];
-  const restoreDetector = instrumentDetector(browser.i18n, call => trace.push(call));
   const captures = {};
-    const effectiveConfigurations = {};
-    const executionCache = new Map();
-    const validatedExecutions = new Map();
-  let completed = false;
+  const effectiveConfigurations = {};
+  const executionCache = new Map();
+  const validatedExecutions = new Map();
+  let capture;
+  let cleanupError;
   try {
+    previous = await storageManager.getFresh(storageKeys);
+    hasPrevious = true;
+    restoreDetector = instrumentDetector(browser.i18n, call => trace.push(call));
     const groups = {
       direction, safety,
       regressionControls: [...directionControls.filter(row => row.category !== 'policy-control'), ...safetyControls],
@@ -129,7 +138,7 @@ document.querySelector('#run').addEventListener('click', async () => {
       .map(async ([name, rows]) => [name, await fingerprint(rows)])));
     const configuration = { defaults: CONFIG.BILINGUAL_TRANSLATION_MODES,
       languageDetectionPreferences: CONFIG.LANGUAGE_DETECTION_PREFERENCES, effective: effectiveConfigurations };
-    globalThis.bilingualDirectionCapture = {
+    capture = {
       ...captures, detectorCallsObserved: trace.length, detectorErrors: trace.filter(call => call.error).length,
       executionAccounting: {
         uniqueExecutions: [...executionCache.values()].length,
@@ -140,29 +149,25 @@ document.querySelector('#run').addEventListener('click', async () => {
       executionContext: location.href, browserVersion: navigator.userAgent,
       productionProvenance: __PRODUCTION_PROVENANCE__,
     };
-    completed = true;
-  } catch (error) {
-    status.textContent = `Benchmark failed: ${error}`;
-    document.querySelector('#output').textContent = String(error);
   } finally {
-    restoreDetector();
-    const restores = await Promise.allSettled(storageKeys.map(key => Object.hasOwn(previous, key)
-      ? storageManager.set({ [key]: previous[key] })
-      : storageManager.remove(key)));
-    let restoreError = restores.find(result => result.status === 'rejected');
-    if (!restoreError) {
-      try {
-        const restored = await storageManager.getFresh(storageKeys);
-        const mismatch = storageKeys.find(key => Object.hasOwn(previous, key) !== Object.hasOwn(restored, key)
-          || (Object.hasOwn(previous, key) && stableJson(previous[key]) !== stableJson(restored[key])));
-        if (mismatch) restoreError = { reason: new Error(`Storage restoration mismatch for ${mismatch}`) };
-      } catch (error) { restoreError = { reason: error }; }
+    try { restoreDetector?.(); } catch (error) { cleanupError = error; }
+    if (hasPrevious) {
+      const restores = await Promise.allSettled(storageKeys.map(key => Object.hasOwn(previous, key)
+        ? storageManager.set({ [key]: previous[key] })
+        : storageManager.remove(key)));
+      let restoreError = restores.find(result => result.status === 'rejected');
+      if (!restoreError) {
+        try {
+          const restored = await storageManager.getFresh(storageKeys);
+          const mismatch = storageKeys.find(key => Object.hasOwn(previous, key) !== Object.hasOwn(restored, key)
+            || (Object.hasOwn(previous, key) && stableJson(previous[key]) !== stableJson(restored[key])));
+          if (mismatch) restoreError = { reason: new Error(`Storage restoration mismatch for ${mismatch}`) };
+        } catch (error) { restoreError = { reason: error }; }
+      }
+      if (restoreError) cleanupError = restoreError.reason;
     }
-    if (restoreError) {
-      completed = false;
-      status.textContent = `Benchmark failed restoring settings: ${restoreError.reason}`;
-      document.querySelector('#output').textContent = String(restoreError.reason);
-    }
-    if (completed) status.textContent = 'Complete';
   }
-});
+  if (cleanupError) throw new Error(`Cleanup failed: ${cleanupError}`);
+  return capture;
+}));
+globalThis.bilingualDirectionReady = true;

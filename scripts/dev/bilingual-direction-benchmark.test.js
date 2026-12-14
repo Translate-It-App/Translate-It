@@ -8,7 +8,8 @@ import { compareReports, evaluateControls, score, validateDataset } from './bili
 import { coordinatorInput, decisionFingerprint, effectiveSettings, executeOnce, instrumentDetector,
   validateBrowserIdentity, validateCapture, validateCaptureFingerprints } from './bilingual-direction-benchmark/runtime.mjs';
 import { collectProductionProvenance, productionInputs, validateProductionProvenance } from './bilingual-direction-benchmark/provenance.mjs';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import process from 'node:process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -21,8 +22,9 @@ describe('bilingual benchmark corpus and scoring', () => {
     const manifest = manifestFor('chrome');
     expect(manifest.background.service_worker).toBe('background.js');
     const sourceWorker = resolve(process.cwd(), 'scripts/dev/bilingual-direction-benchmark/background.js');
-    const directory = await mkdtemp('/tmp/opencode/bilingual-manifest-test-');
+    const directory = await mkdtemp(join(tmpdir(), 'bilingual-manifest-test-'));
     try {
+      expect(resolve(dirname(directory))).toBe(resolve(tmpdir()));
       await writeFile(`${directory}/manifest.json`, JSON.stringify(manifest));
       await writeFile(`${directory}/background.js`, await readFile(sourceWorker));
       await expect(validateChromeWorker(directory, sourceWorker)).resolves.toBe('background.js');
@@ -308,6 +310,7 @@ describe('bilingual benchmark corpus and scoring', () => {
       'src/features/translation/providers/LanguageSwappingService.js',
       'src/features/translation/providers/utils/dominantLanguageRecovery.js',
       'src/shared/services/LanguageDetectionService.js',
+      'src/shared/utils/text/textAnalysis.js',
       'src/features/translation/providers/ProviderManifest.js',
       'src/features/translation/core/OperationSourceLanguageResolver.js',
       'src/shared/config/config.js',
@@ -320,6 +323,15 @@ describe('bilingual benchmark corpus and scoring', () => {
       'src/features/translation/utils/providerSelection.js',
     ]));
     expect(validateProductionProvenance({...provenance, dirty:!provenance.dirty})).toBe(false);
+    const detectorInput = 'src/shared/utils/text/textAnalysis.js';
+    expect(provenance.productionInputs.find(file => file.path === detectorInput)?.sha256)
+      .toBe(createHash('sha256').update(await readFile(resolve(detectorInput))).digest('hex'));
+    const withoutDetectorInput = provenance.productionInputs.filter(file => file.path !== detectorInput);
+    expect(validateProductionProvenance({
+      ...provenance,
+      productionInputs: withoutDetectorInput,
+      productionInputFingerprint: createHash('sha256').update(JSON.stringify(withoutDetectorInput)).digest('hex'),
+    })).toBe(false);
   });
 
   it('validates capture ID order and preserves native detector receiver, arguments, result and errors', async () => {

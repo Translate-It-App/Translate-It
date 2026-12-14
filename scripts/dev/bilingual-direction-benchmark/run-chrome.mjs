@@ -3,10 +3,12 @@ import { Buffer } from 'node:buffer';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { findChromeWorker } from './manifest.mjs';
+import { createBoundedRequests, fetchJson, runBoundedProcess, waitForSocketOpen, withDeadline } from './lifecycle.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../');
 const addon = resolve(root, 'dist/dev/bilingual-direction-benchmark-v2/chrome');
@@ -35,15 +37,14 @@ for (const path of [capturePath, reportPath, reportPath.replace(/\.json$/u, '.md
     if (error.code !== 'ENOENT') throw error;
   }
 }
-const profile = await mkdtemp('/tmp/opencode/bilingual-direction-chrome-');
+const profile = await mkdtemp(join(tmpdir(), 'bilingual-direction-chrome-'));
 let child;
 let finished = false;
 let close;
 let socket;
 let diagnostic = 'DevToolsActivePort not created';
 let pipeBuffer = Buffer.alloc(0);
-let pipeRequestId = 0;
-const pipeRequests = new Map();
+let pipeRequests;
 try {
   child = spawn(binary, [
     '--headless=new', '--no-first-run', '--no-default-browser-check',
@@ -56,6 +57,10 @@ try {
     child.once('close', code => { finished = true; resolveClose(code); });
   });
   const pipeReader = child.stdio[4];
+  pipeRequests = createBoundedRequests({
+    send: message => child.stdio[3].write(`${JSON.stringify(message)}\0`),
+    timeoutMs: 30000,
+  });
   pipeReader.on('data', chunk => {
     pipeBuffer = Buffer.concat([pipeBuffer, chunk]);
     let separator;
@@ -64,40 +69,20 @@ try {
       pipeBuffer = pipeBuffer.subarray(separator + 1);
       if (!raw) continue;
       const message = JSON.parse(raw);
-      const request = pipeRequests.get(message.id);
-      if (request) {
-        pipeRequests.delete(message.id);
-        message.error ? request.reject(new Error(message.error.message)) : request.resolve(message.result);
-      }
+      pipeRequests.receive(message);
     }
   });
   const failPipeRequests = () => {
-    for (const request of pipeRequests.values()) request.reject(new Error('Chrome debugging pipe closed.'));
-    pipeRequests.clear();
+    pipeRequests.fail(new Error('Chrome debugging pipe closed.'));
   };
   pipeReader.on('error', failPipeRequests);
   pipeReader.on('close', failPipeRequests);
-  function pipeCall(method, params) {
-    const id = ++pipeRequestId;
-    const response = new Promise((resolveResponse, rejectResponse) => {
-      pipeRequests.set(id, { resolve: resolveResponse, reject: rejectResponse });
-    });
-    child.stdio[3].write(`${JSON.stringify({ id, method, params })}\0`);
-    return response;
-  }
-  const loadTimeout = new AbortController();
-  let loadedExtension;
-  try {
-    loadedExtension = await Promise.race([
-      pipeCall('Extensions.loadUnpacked', { path: addon }),
-      delay(30000, undefined, { signal: loadTimeout.signal })
-        .then(() => { throw new Error('Chrome did not answer Extensions.loadUnpacked within 30 seconds.'); }),
-    ]);
-  } finally { loadTimeout.abort(); }
+  child.stdio[3].on('error', failPipeRequests);
+  const pipeCall = (method, params) => pipeRequests.request(method, params);
+  const loadedExtension = await pipeCall('Extensions.loadUnpacked', { path: addon });
   if (!/^[a-p]{32}$/u.test(loadedExtension.id)) {
     throw new Error('Chrome returned an invalid unpacked extension ID.');
   }
-  const extensionUrl = `chrome-extension://${loadedExtension.id}/`;
   const activePortFile = resolve(profile, 'DevToolsActivePort');
   let port;
   for (let attempt = 0; attempt < 60 && !port && !finished; attempt++) {
@@ -111,9 +96,7 @@ try {
   for (let attempt = 0; attempt < 60 && !worker && !finished; attempt++) {
     await delay(500);
     try {
-      const targetsResponse = await fetch(`${endpoint}/json/list`);
-      if (!targetsResponse.ok) continue;
-      const targets = await targetsResponse.json();
+      const targets = await fetchJson(`${endpoint}/json/list`);
       worker = findChromeWorker(targets, loadedExtension.id);
     } catch (error) { diagnostic = error.message; }
   }
@@ -121,90 +104,40 @@ try {
 
   // Open the page from the extension worker; browser-level Target.createTarget can yield chrome-error://webdata.
   socket = new WebSocket(worker.webSocketDebuggerUrl);
-  await new Promise((resolveOpen, rejectOpen) => {
-    socket.addEventListener('open', resolveOpen, { once: true });
-    socket.addEventListener('error', rejectOpen, { once: true });
+  await waitForSocketOpen(socket);
+  const workerRequests = createBoundedRequests({ send: message => socket.send(JSON.stringify(message)) });
+  socket.addEventListener('message', event => workerRequests.receive(JSON.parse(event.data)));
+  socket.addEventListener('error', () => workerRequests.fail(new Error('Chrome worker socket error.')));
+  socket.addEventListener('close', () => workerRequests.fail(new Error('Chrome worker socket closed.')));
+  const tabResult = await workerRequests.request('Runtime.evaluate', {
+    expression: "chrome.tabs.create({url:chrome.runtime.getURL('harness.html')}).then(tab=>tab.id)",
+    awaitPromise: true, returnByValue: true,
   });
-  const tabId = await new Promise((resolveId, rejectId) => {
-    const id = 1;
-    const onMessage = event => {
-      const message = JSON.parse(event.data);
-      if (message.id !== id) return;
-      socket.removeEventListener('message', onMessage);
-      if (message.error) rejectId(new Error(message.error.message));
-      else if (message.result.exceptionDetails) rejectId(new Error(message.result.exceptionDetails.text));
-      else resolveId(message.result.result.value);
-    };
-    socket.addEventListener('message', onMessage);
-    socket.send(JSON.stringify({
-      id, method: 'Runtime.evaluate', params: {
-        expression: "chrome.tabs.create({url:chrome.runtime.getURL('harness.html')}).then(tab=>tab.id)",
-        awaitPromise: true, returnByValue: true,
-      },
-    }));
-  });
+  if (tabResult.exceptionDetails) throw new Error(tabResult.exceptionDetails.text);
+  const tabId = tabResult.result.value;
   if (!Number.isInteger(tabId)) throw new Error('Chrome extension worker did not open the harness tab.');
   socket.close();
   socket = null;
-  const harnessUrl = `${extensionUrl}harness.html`;
-  let harnessReady = false;
-  for (let attempt = 0; attempt < 60 && !harnessReady && !finished; attempt++) {
-    await delay(250);
-    const response = await fetch(`${endpoint}/json/list`);
-    if (!response.ok) continue;
-    const page = (await response.json()).find(target => target.type === 'page' && target.url === harnessUrl);
-    if (!page) continue;
-    socket = new WebSocket(page.webSocketDebuggerUrl);
-    try {
-      await new Promise((resolveOpen, rejectOpen) => {
-        socket.addEventListener('open', resolveOpen, { once: true });
-        socket.addEventListener('error', rejectOpen, { once: true });
-      });
-      const identity = await new Promise((resolveIdentity, rejectIdentity) => {
-        const id = 1;
-        const onMessage = event => {
-          const message = JSON.parse(event.data);
-          if (message.id !== id) return;
-          socket.removeEventListener('message', onMessage);
-          if (message.error) rejectIdentity(new Error(message.error.message));
-          else if (message.result.exceptionDetails) rejectIdentity(new Error(message.result.exceptionDetails.text));
-          else resolveIdentity(message.result.result.value);
-        };
-        socket.addEventListener('message', onMessage);
-        socket.send(JSON.stringify({
-          id, method: 'Runtime.evaluate',
-          params: { expression: 'location.href', returnByValue: true },
-        }));
-      });
-      harnessReady = identity === harnessUrl;
-    } catch (error) { diagnostic = error.message; }
-    finally { socket.close(); socket = null; }
-  }
-  if (!harnessReady) throw new Error(`Chrome extension harness page did not become ready: ${diagnostic}`);
-  const capture = spawn(process.execPath, [
+  // Capture owns harness discovery and marker-based readiness; this runner only opens the page.
+  const captureCode = await runBoundedProcess(process.execPath, [
     resolve(root, 'scripts/dev/bilingual-direction-benchmark/capture-chrome.mjs'),
     'chrome', String(port), outputName,
-  ], { cwd: root, stdio: 'inherit' });
-  const captureCode = await new Promise((resolveCode, reject) => {
-    capture.once('error', reject);
-    capture.once('close', resolveCode);
-  });
+  ], { cwd: root, stdio: 'inherit', timeoutMs: 10 * 60 * 1000 + 15000 });
   if (captureCode !== 0) throw new Error(`Chrome capture failed (${captureCode}).`);
-  const report = spawn(process.execPath, [
+  const reportCode = await runBoundedProcess(process.execPath, [
     resolve(root, 'scripts/dev/bilingual-direction-benchmark/report.mjs'), 'chrome',
     capturePath, reportPath,
-  ], { cwd: root, stdio: 'inherit' });
-  const reportCode = await new Promise((resolveCode, reject) => {
-    report.once('error', reject);
-    report.once('close', resolveCode);
-  });
+  ], { cwd: root, stdio: 'inherit', timeoutMs: 120000 });
   if (reportCode !== 0) throw new Error(`Chrome report failed (${reportCode}).`);
 } finally {
+  pipeRequests?.fail(new Error('Chrome runner is shutting down.'));
   socket?.close();
   if (child) {
     try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already exited */ }
-    await Promise.race([close, delay(5000)]);
-    if (!finished) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ } }
+    try { await withDeadline(close, 5000, 'Chrome did not stop within 5 seconds.'); } catch { /* escalate below */ }
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* process group already exited */ }
+    if (!finished) try { await withDeadline(close, 1000, 'Chrome did not close after SIGKILL.'); } catch { /* bounded cleanup */ }
   }
-  await rm(profile, { recursive: true, force: true });
+  try { await rm(profile, { recursive: true, force: true }); }
+  catch (error) { console.error(`Could not remove temporary Chrome profile ${profile}: ${error.message}`); }
 }

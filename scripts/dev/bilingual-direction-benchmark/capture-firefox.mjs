@@ -1,6 +1,10 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import process from 'node:process';
+import {
+  createBoundedRequests, createWallClockDeadline, triggerAndVerifyStart,
+  waitForHarnessReady, waitForSocketOpen,
+} from './lifecycle.mjs';
 
 const port = Number(process.argv[2] ?? 9222);
 const outputName = process.argv[3] ?? 'firefox-current';
@@ -8,53 +12,37 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('Usage: node capture-firefox-report.mjs [Firefox Remote Agent port]');
 }
 
+const deadline = createWallClockDeadline(10 * 60 * 1000, 'Firefox capture');
 const socket = new WebSocket(`ws://127.0.0.1:${port}/session`);
-await new Promise((resolveOpen, rejectOpen) => {
-  socket.addEventListener('open', resolveOpen, { once: true });
-  socket.addEventListener('error', rejectOpen, { once: true });
-});
-
-let nextId = 0;
-const pending = new Map();
-socket.addEventListener('message', (event) => {
-  const message = JSON.parse(event.data);
-  if (Number.isInteger(message.id) && pending.has(message.id)) {
-    pending.get(message.id)(message);
-    pending.delete(message.id);
-  }
-});
-function call(method, params = {}) {
-  return new Promise((resolveCall, rejectCall) => {
-    const id = ++nextId;
-    pending.set(id, (message) => {
-      if (message.type === 'error') rejectCall(new Error(`${message.error}: ${message.message}`));
-      else resolveCall(message.result);
-    });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(context, expression) {
-  const response = await call('script.evaluate', {
-    expression,
-    target: { context },
-    awaitPromise: true,
-    resultOwnership: 'none',
-  });
-  if (response.type === 'exception') {
-    throw new Error(response.exceptionDetails?.text ?? 'Firefox script evaluation failed.');
-  }
-  return response.result?.value;
-}
-
+let requests;
 let browsingContext;
 try {
+  await deadline.run(() => waitForSocketOpen(socket), 'BiDi connection');
+  requests = createBoundedRequests({ send: message => socket.send(JSON.stringify(message)) });
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    requests.receive(message.type === 'error'
+      ? { ...message, error: { message: `${message.error}: ${message.message}` } }
+      : message);
+  });
+  socket.addEventListener('error', () => requests.fail(new Error('Firefox BiDi socket error.')));
+  socket.addEventListener('close', () => requests.fail(new Error('Firefox BiDi socket closed.')));
+  const rawCall = (method, params = {}) => requests.request(method, params);
+  const call = (method, params = {}) => deadline.run(() => rawCall(method, params), method);
+  async function evaluate(context, expression) {
+    const response = await call('script.evaluate', {
+      expression, target: { context }, awaitPromise: true, resultOwnership: 'none',
+    });
+    if (response.type === 'exception') {
+      throw new Error(response.exceptionDetails?.text ?? 'Firefox script evaluation failed.');
+    }
+    return response.result?.value;
+  }
+
   const session = await call('session.new', { capabilities: {} });
   const extensionsResult = await call('webExtension.moz:listExtensions');
-  const extensions = Array.isArray(extensionsResult)
-    ? extensionsResult
-    : extensionsResult.extensions ?? [];
-  const extension = extensions.find((item) =>
+  const extensions = Array.isArray(extensionsResult) ? extensionsResult : extensionsResult.extensions ?? [];
+  const extension = extensions.find(item =>
     item.id === 'bilingual-direction-benchmark@translate-it.invalid'
       || item.name === 'Bilingual benchmark'
       || item.policy?.extensionURL?.includes('bilingual-direction-benchmark'));
@@ -67,28 +55,23 @@ try {
   const context = browsingContext;
   const harnessUrl = `${extension.policy.extensionURL}harness.html`;
   await call('browsingContext.navigate', { context, url: harnessUrl, wait: 'complete' });
-
   const identity = await evaluate(context, 'JSON.stringify({title:document.title,url:location.href})');
   const page = JSON.parse(identity);
   if (!page.url.includes('/harness.html') || !page.url.startsWith('moz-extension://')) {
     throw new Error(`Firefox harness did not load as an extension page: ${identity}`);
   }
-  await evaluate(context, "document.querySelector('#run')?.click(); 'started'");
+  const evaluatePage = expression => evaluate(context, expression);
+  await waitForHarnessReady(evaluatePage, 'Firefox');
+  await triggerAndVerifyStart(evaluatePage, 'Firefox');
 
   let report;
-  for (let attempt = 0; attempt < 1200; attempt += 1) {
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+  while (!report) {
+    await deadline.sleep(500, 'benchmark execution');
     const state = JSON.parse(await evaluate(context,
       "JSON.stringify({status:document.querySelector('#status')?.textContent,output:document.querySelector('#output')?.textContent})"));
-    if (state.status === 'Complete') {
-      report = JSON.parse(await evaluate(context, 'JSON.stringify(window.bilingualDirectionCapture)'));
-      break;
-    }
-    if (state.status?.startsWith('Benchmark failed:')) {
-      throw new Error(state.output || state.status);
-    }
+    if (state.status === 'Complete') report = JSON.parse(await evaluate(context, 'JSON.stringify(window.bilingualDirectionCapture)'));
+    else if (state.status?.startsWith('Benchmark failed')) throw new Error(state.output || state.status);
   }
-  if (!report) throw new Error('Firefox benchmark did not finish within 10 minutes.');
   report.browserVersion = session.capabilities?.browserVersion ?? null;
   report.browser = 'firefox';
   report.executionContext = page.url;
@@ -100,8 +83,9 @@ try {
   console.log(`Saved Firefox extension-context capture: ${reportPath}`);
 } finally {
   try {
-    if (browsingContext) await call('browsingContext.close', { context: browsingContext });
-  } finally {
-    try { await call('session.end'); } finally { socket.close(); }
-  }
+    if (requests && browsingContext) await requests.request('browsingContext.close', { context: browsingContext });
+  } catch { /* best-effort BiDi cleanup */ }
+  try { if (requests) await requests.request('session.end'); } catch { /* best-effort BiDi cleanup */ }
+  requests?.fail(new Error('Firefox capture is shutting down.'));
+  socket.close();
 }

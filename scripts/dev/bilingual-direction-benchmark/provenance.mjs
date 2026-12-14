@@ -8,6 +8,7 @@ export const productionInputs = [
   'src/features/translation/providers/LanguageSwappingService.js',
   'src/features/translation/providers/utils/dominantLanguageRecovery.js',
   'src/shared/services/LanguageDetectionService.js',
+  'src/shared/utils/text/textAnalysis.js',
   'src/features/translation/providers/ProviderManifest.js',
   'src/features/translation/core/OperationSourceLanguageResolver.js',
   'src/shared/config/config.js',
