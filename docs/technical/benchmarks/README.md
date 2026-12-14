@@ -10,6 +10,10 @@ The [manual live Select Element benchmark](../../../scripts/dev/select-element/l
 
 The [manual Language Detection benchmark](../../../scripts/dev/language-detection-benchmark/README.md) compares the production detector with each browser's native language-detection API across a fixed dataset. It reports detection accuracy, mixed-language and trusted-source status, and latency; these results do not measure Bilingual direction correctness. The benchmark README is the source of truth for setup and execution instructions.
 
+## Bilingual direction
+
+The [Bilingual direction benchmark](../../../scripts/dev/bilingual-direction-benchmark/README.md) measures production coordinator direction decisions against separate direction and safety corpora. It uses native browser detection and does not measure provider translation quality.
+
 ## Whole-page translation
 
 - [DeepL Translate concurrency evaluation](deepl-translate-concurrency.md) — C5 baseline and C6 attempts, with low sample size and separate quota-exhaustion/rate-limit outcomes.
