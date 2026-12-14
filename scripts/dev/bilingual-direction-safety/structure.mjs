@@ -1,7 +1,7 @@
 import { computeEvidence } from '../bilingual-direction-benchmark/candidates.mjs';
 
 // Match the benchmark page's target script families, including Japanese Han.
-const scripts = {
+export const scripts = {
   fa: 'Arabic', ar: 'Arabic', ur: 'Arabic', ru: 'Cyrillic', uk: 'Cyrillic', bg: 'Cyrillic',
   hi: 'Devanagari', 'zh-cn': 'Han', ja: ['Han', 'Hiragana', 'Katakana'], ko: 'Hangul',
   en: 'Latin', fr: 'Latin', de: 'Latin', es: 'Latin',

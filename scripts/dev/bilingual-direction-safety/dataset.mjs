@@ -4,7 +4,7 @@ import * as eurasia from './eurasia.mjs';
 import * as latin from './latin.mjs';
 import * as persian from './persian.mjs';
 
-export const datasetVersion = 'safety-draft';
+export const datasetVersion = '1.0.0';
 const directions = { F: 'FORWARD', R: 'REVERSE', A: 'AMBIGUOUS' };
 const collections = [
   [arabic, 'home-and-crafts', 'farms-and-water'],

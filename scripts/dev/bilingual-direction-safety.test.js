@@ -3,13 +3,89 @@ import { describe, expect, it } from 'vitest';
 import { dataset as frozen } from './bilingual-direction-benchmark/dataset.mjs';
 import { dataset } from './bilingual-direction-safety/dataset.mjs';
 import { normalized, overlaps, structure } from './bilingual-direction-safety/structure.mjs';
+import { datasetVersion } from './bilingual-direction-safety/dataset.mjs';
+import { manifest } from './bilingual-direction-safety/freeze.mjs';
+import { inputFor } from './bilingual-direction-safety/inputs.mjs';
+import { validateReport } from './bilingual-direction-safety/integrity.mjs';
 
 const fresh = dataset.filter(row => row.split !== 'regression-control');
 const controls = dataset.filter(row => row.split === 'regression-control');
 const unique = (rows, field) => new Set(rows.map(row => row[field]));
 const metrics = fresh.map(row => ({ ...row, ...structure(row) }));
 
-describe('draft Bilingual safety scenarios', () => {
+function validReport(browser = 'chrome') {
+  const frozen = manifest();
+  const inputs = dataset.map(inputFor);
+  return {
+    frozen, inputs,
+    report: {
+      dataset: { version: datasetVersion, total: dataset.length },
+      fingerprints: structuredClone(frozen.fingerprints), policies: structuredClone(frozen.policies),
+      browser: { name: browser, actualExtensionContext: true, nativeDetectionApi: 'browser.i18n.detectLanguage' },
+      rows: inputs.map(input => ({
+        input, baselineDecision: 'FORWARD',
+        decisions: Object.fromEntries([
+          ['baseline', { decision: 'FORWARD' }],
+          ['target-script-0.75', { decision: 'FORWARD' }],
+          ['recovery-no-foreign-spans', { decision: 'FORWARD' }],
+        ]),
+      })),
+    },
+  };
+}
+
+describe('frozen Bilingual safety scenarios', () => {
+  it('pins version and effective dataset hash and excludes label metadata from browser inputs', () => {
+    expect(datasetVersion).toBe('1.0.0');
+    expect(manifest().fingerprints.dataset).toBe('a9256e9cabd470ad9ea36a9a8d2187cedd7488e2d29884e261c85d82ed80a4d8');
+    const input = inputFor(dataset.find(row => row.id === 'safety-account-fa'));
+    expect(input).not.toHaveProperty('id');
+    expect(input).not.toHaveProperty('dominantLanguage');
+    expect(input).not.toHaveProperty('expectedDirection');
+    expect(input).not.toHaveProperty('labelRationale');
+    expect(input).not.toHaveProperty('category');
+  });
+
+  it('rejects corrupt browser report identities, fingerprints, inputs and decisions', () => {
+    const { frozen, inputs, report } = validReport();
+    expect(validateReport(report, 'chrome', { dataset, inputs, fingerprints: frozen.fingerprints, policies: frozen.policies })).toHaveLength(dataset.length);
+    report.rows[0].input = { ...report.rows[0].input, text: 'tampered text' };
+    expect(() => validateReport(report, 'chrome', { dataset, inputs, fingerprints: frozen.fingerprints, policies: frozen.policies })).toThrow(/input or policy/);
+    report.rows[0].input = inputs[0];
+    report.fingerprints.dataset = 'changed';
+    expect(() => validateReport(report, 'chrome', { dataset, inputs, fingerprints: frozen.fingerprints, policies: frozen.policies })).toThrow(/fingerprint/);
+  });
+
+  it('rejects a report whose browser identity differs from the expected browser', () => {
+    const { frozen, inputs, report } = validReport('firefox');
+    expect(() => validateReport(report, 'chrome', {
+      dataset, inputs, fingerprints: frozen.fingerprints, policies: frozen.policies,
+    })).toThrow(/extension-context/);
+  });
+
+  it('rejects missing, malformed, or non-direction decision outcomes', () => {
+    const { frozen, inputs, report } = validReport();
+    const context = { dataset, inputs, fingerprints: frozen.fingerprints, policies: frozen.policies };
+    for (const id of ['baseline', 'target-script-0.75', 'recovery-no-foreign-spans']) {
+      const expected = report.rows[0].decisions[id];
+      delete report.rows[0].decisions[id];
+      expect(() => validateReport(report, 'chrome', context)).toThrow(/missing or malformed/);
+      report.rows[0].decisions[id] = {};
+      expect(() => validateReport(report, 'chrome', context)).toThrow(/missing or malformed/);
+      report.rows[0].decisions[id] = { decision: 'MAYBE' };
+      expect(() => validateReport(report, 'chrome', context)).toThrow(/missing or malformed/);
+      report.rows[0].decisions[id] = expected;
+    }
+  });
+
+  it('rejects baselineDecision values that disagree with the baseline policy decision', () => {
+    const { frozen, inputs, report } = validReport();
+    report.rows[0].baselineDecision = 'REVERSE';
+    expect(() => validateReport(report, 'chrome', {
+      dataset, inputs, fingerprints: frozen.fingerprints, policies: frozen.policies,
+    })).toThrow(/baseline decision mismatch/);
+  });
+
   it('has stable unique IDs, complete metadata and explicit consistent judgments', () => {
     expect(unique(dataset, 'id').size).toBe(dataset.length);
     for (const row of dataset) {

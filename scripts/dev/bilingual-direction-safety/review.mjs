@@ -4,7 +4,7 @@ import { overlaps, structure } from './structure.mjs';
 
 const rows = dataset.map(row => ({ ...row, ...structure(row) }));
 const fresh = rows.filter(row => row.split !== 'regression-control');
-const lines = ['# Bilingual safety draft — static review', '',
+const lines = ['# Bilingual safety 1.0.0 — static review', '',
   'Rows include target variants. Coverage tables exclude known controls except in the split table.',
   'Same-script = all letters in the target family; mixed = some but not all; other only = no target letters.',
   'Spans are contiguous runs of non-target-script letters, not foreign phrases. Shares count letters, not meaning.',
