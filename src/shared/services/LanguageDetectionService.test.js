@@ -711,6 +711,11 @@ describe('LanguageDetectionService - detailed detection contract', () => {
     expect(getWritingScriptFamilies('— \u0301')).toEqual(new Set());
   });
 
+  it('preserves unique and ambiguous Script_Extensions fallback', () => {
+    expect(getWritingScriptFamilies('ˇ')).toEqual(new Set(['latin']));
+    expect(getWritingScriptFamilies('ʼ')).toEqual(new Set());
+  });
+
   it('does not trust reliable singleton Malayalam evidence for mixed Malayalam and Kannada text', async () => {
     mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ml', percentage: 100 }] });
 

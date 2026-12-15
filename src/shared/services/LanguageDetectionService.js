@@ -14,38 +14,15 @@ import {
 } from "@/shared/config/languageConstants.js";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
+import {
+  classifyUnicodeScript,
+  UNICODE_SCRIPT_DEFINITIONS,
+} from '@/shared/utils/text/unicodeScripts.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.PROVIDERS, 'LanguageDetectionService');
 const LATIN_SCRIPT_LANGUAGES = ['en', 'fr', 'es', 'de', 'it', 'pt', 'tr', 'nl'];
-const WRITING_SCRIPT_PATTERNS = {
-  arabic: /\p{Script=Arabic}/u,
-  han: /\p{Script=Han}/u,
-  hiragana: /\p{Script=Hiragana}/u,
-  katakana: /\p{Script=Katakana}/u,
-  hangul: /\p{Script=Hangul}/u,
-  devanagari: /\p{Script=Devanagari}/u,
-  latin: /\p{Script=Latin}/u,
-  cyrillic: /\p{Script=Cyrillic}/u,
-  hebrew: /\p{Script=Hebrew}/u,
-  greek: /\p{Script=Greek}/u,
-  bengali: /\p{Script=Bengali}/u,
-  kannada: /\p{Script=Kannada}/u,
-  malayalam: /\p{Script=Malayalam}/u,
-  gurmukhi: /\p{Script=Gurmukhi}/u,
-  sinhala: /\p{Script=Sinhala}/u,
-  oriya: /\p{Script=Oriya}/u,
-  ethiopic: /\p{Script=Ethiopic}/u,
-  khmer: /\p{Script=Khmer}/u,
-  lao: /\p{Script=Lao}/u,
-  myanmar: /\p{Script=Myanmar}/u,
-  thai: /\p{Script=Thai}/u,
-  tamil: /\p{Script=Tamil}/u,
-  telugu: /\p{Script=Telugu}/u,
-  armenian: /\p{Script=Armenian}/u,
-  georgian: /\p{Script=Georgian}/u,
-};
 const WRITING_SCRIPT_EXTENSION_PATTERNS = Object.fromEntries(
-  Object.entries(WRITING_SCRIPT_PATTERNS).map(([family, pattern]) => [
+  UNICODE_SCRIPT_DEFINITIONS.map(({ family, pattern }) => [
     family,
     new RegExp(pattern.source.replace('Script=', 'Script_Extensions='), pattern.flags),
   ]),
@@ -56,8 +33,8 @@ export const getWritingScriptFamilies = (text) => {
   const families = new Set();
   for (const character of text) {
     if (!/\p{L}/u.test(character)) continue;
-    let family = Object.entries(WRITING_SCRIPT_PATTERNS)
-      .find(([, pattern]) => pattern.test(character))?.[0] || 'other';
+    const script = classifyUnicodeScript(character);
+    let family = script === 'Other' ? 'other' : script.toLowerCase();
     if (family === 'other') {
       const extensions = Object.entries(WRITING_SCRIPT_EXTENSION_PATTERNS)
         .filter(([, pattern]) => pattern.test(character))
