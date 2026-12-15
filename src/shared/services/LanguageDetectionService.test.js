@@ -565,6 +565,145 @@ describe('LanguageDetectionService - detailed detection contract', () => {
     expect(getWritingScriptFamilies('ꦧꦱꦗꦮ')).toEqual(new Set(['other']));
   });
 
+  it.each([
+    ['af', 'Latin text'],
+    ['ca', 'Latin text'],
+    ['cs', 'Latin text'],
+    ['da', 'Latin text'],
+    ['et', 'Latin text'],
+    ['fi', 'Latin text'],
+    ['hr', 'Latin text'],
+    ['hu', 'Latin text'],
+    ['lt', 'Latin text'],
+    ['lv', 'Latin text'],
+    ['no', 'Latin text'],
+    ['pl', 'Latin text'],
+    ['sk', 'Latin text'],
+    ['sl', 'Latin text'],
+    ['sq', 'Latin text'],
+    ['sv', 'Latin text'],
+    ['vi', 'Latin text'],
+    ['bn', 'বাংলা ভাষা'],
+    ['kn', 'ಕನ್ನಡ ಭಾಷೆ'],
+    ['ml', 'മലയാളം ഭാഷ'],
+    ['or', 'ଓଡ଼ିଆ ଭାଷା'],
+    ['si', 'සිංහල භාෂාව'],
+    ['ta', 'தமிழ் மொழி'],
+    ['te', 'తెలుగు భాష'],
+    ['th', 'ภาษาไทย'],
+  ])('accepts reliable native %s for compatible script text', async (language, sample) => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language, percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed(sample);
+
+    expect(result).toMatchObject({
+      language,
+      confidence: DETECTION_CONFIDENCE.HIGH,
+      provenance: DETECTION_PROVENANCE.STATISTICAL,
+      reliable: true,
+      mixedLanguage: false,
+    });
+    expect(isTrustedSourceDetection(result)).toBe(true);
+  });
+
+  it.each([
+    ['bn', 'مرحبا'],
+    ['kn', 'مرحبا'],
+    ['ml', 'مرحبا'],
+    ['or', 'مرحبا'],
+    ['si', 'مرحبا'],
+    ['ta', 'مرحبا'],
+    ['te', 'مرحبا'],
+    ['th', 'مرحبا'],
+  ])('rejects native %s for incompatible %s text and keeps only advisory fallback', async (language, sample) => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language, percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed(sample);
+
+    expect(result).toMatchObject({
+      language: 'fa',
+      confidence: DETECTION_CONFIDENCE.LOW,
+      provenance: DETECTION_PROVENANCE.USER_LANGUAGE,
+      reliable: false,
+    });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
+  it('rejects Swedish detection on Hebrew text without inventing a preference fallback', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'sv', percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed('עברית');
+
+    expect(result).toMatchObject({
+      language: null,
+      confidence: DETECTION_CONFIDENCE.UNKNOWN,
+      provenance: DETECTION_PROVENANCE.UNKNOWN,
+    });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
+  it('uses only the existing advisory preference after rejecting an incompatible new mapping', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'sv', percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed('مرحبا');
+
+    expect(result).toMatchObject({
+      language: 'fa',
+      confidence: DETECTION_CONFIDENCE.LOW,
+      provenance: DETECTION_PROVENANCE.USER_LANGUAGE,
+      reliable: false,
+      mixedLanguage: false,
+    });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
+  it('does not make a newly mapped Latin language eligible as a preference', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [] });
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue({ 'latin-script': 'sv' });
+
+    await expect(LanguageDetectionService.detectDetailed('Latin text')).resolves.toMatchObject({
+      language: null,
+      confidence: DETECTION_CONFIDENCE.UNKNOWN,
+      provenance: DETECTION_PROVENANCE.UNKNOWN,
+    });
+  });
+
+  it.each(['az', 'be', 'fil', 'id', 'kk', 'ms', 'pa', 'ro', 'sw', 'tl', 'uz'])(
+    'preserves unmapped cross-script native behavior for deferred language %s',
+    async (language) => {
+      mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language, percentage: 100 }] });
+
+      await expect(LanguageDetectionService.detectDetailed('Latin text')).resolves.toMatchObject({
+        language,
+        confidence: DETECTION_CONFIDENCE.HIGH,
+        reliable: true,
+      });
+    },
+  );
+
+  it('does not apply Latin preferences to other-only script text when a new Latin mapping is rejected', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'sv', percentage: 100 }] });
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue({ 'latin-script': 'en' });
+
+    const result = await LanguageDetectionService.detectDetailed('ꦧꦱꦗꦮ');
+
+    expect(result).toMatchObject({
+      language: null,
+      confidence: DETECTION_CONFIDENCE.UNKNOWN,
+      mixedLanguage: false,
+    });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
+  it('keeps native evidence mixed and untrusted when an other script is combined with mapped Latin text', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'sv', percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed('Latin ꦧꦱꦗꦮ');
+
+    expect(result).toMatchObject({ language: 'sv', confidence: DETECTION_CONFIDENCE.HIGH, mixedLanguage: true });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+  });
+
   it('continues to ignore Common and Inherited characters', () => {
     expect(getWritingScriptFamilies('— \u0301')).toEqual(new Set());
   });
