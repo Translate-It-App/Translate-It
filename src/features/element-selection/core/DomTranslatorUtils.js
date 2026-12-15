@@ -572,6 +572,28 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
   return units;
 }
 
+export function buildSelectElementDetectionInput(units, maxChars) {
+  let input = '';
+  let previousBlockId;
+  for (const unit of units) {
+    const text = unit?.sourceText ?? unit?.text ?? unit?.t ?? '';
+    if (typeof text !== 'string' || !text) continue;
+    const blockId = unit?.blockId ?? unit?.b;
+    const separator = input
+      && blockId !== undefined
+      && previousBlockId !== undefined
+      && blockId !== previousBlockId
+      && !/\s$/u.test(input)
+      && !/^\s/u.test(text)
+      ? '\n'
+      : '';
+    if (input.length + separator.length + text.length > maxChars) return null;
+    input += separator + text;
+    previousBlockId = blockId;
+  }
+  return input;
+}
+
 /**
  * Generates a unique ID for element tracking during translation sessions
  * @returns {string} Unique ID

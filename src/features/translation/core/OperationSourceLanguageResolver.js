@@ -7,9 +7,11 @@ import {
   isTrustedSourceDetection,
   sanitizeDetectionSample,
 } from '@/shared/services/LanguageDetectionService.js';
-import { LanguageSwappingService } from '@/features/translation/providers/LanguageSwappingService.js';
+import { LanguageSwappingService, readBilingualEnabledForMode } from '@/features/translation/providers/LanguageSwappingService.js';
 import { isStructuredBatchMode } from '@/features/translation/utils/translationModeHelper.js';
 import { TranslationMode } from '@/shared/config/config.js';
+import { getCanonicalCode, LANGUAGE_NAME_TO_CODE_MAP } from '@/shared/config/languageConstants.js';
+import { SELECT_ELEMENT_DETECTION_BUDGET } from '@/shared/constants/translation.js';
 
 const MAX_SAMPLE_ITEMS = 8;
 const MAX_CHARS_PER_ITEM = 250;
@@ -127,6 +129,8 @@ export const resolveOperationSourceLanguage = async ({
   providerName = 'OperationSourceLanguageResolver',
   supportsBilingual = true,
   selectionPreferenceEligible = false,
+  operationDetectionInput,
+  checkCancellation = () => {},
   historyEnabled = false,
   url,
   tabId,
@@ -153,8 +157,47 @@ export const resolveOperationSourceLanguage = async ({
     };
   }
 
-  const sample = buildOperationDetectionSample(operationInput);
-  const detection = await LanguageDetectionService.detectDetailed(sample, { url, tabId });
+  checkCancellation();
+  const targetCode = getCanonicalCode(targetLanguage);
+  const reverseDestinationAvailable = Boolean(targetCode) && [originalSourceLanguage, 'en'].some((language) => {
+    if (typeof language !== 'string' || !language.trim()) return false;
+    const normalized = language.trim().toLowerCase();
+    const canonical = getCanonicalCode(LANGUAGE_NAME_TO_CODE_MAP[normalized] ?? normalized);
+    return canonical !== AUTO_DETECT_VALUE && Boolean(canonical) && canonical !== targetCode;
+  });
+  let bilingualEnabled = false;
+  if (mode === TranslationMode.Select_Element && supportsBilingual && reverseDestinationAvailable) {
+    try {
+      bilingualEnabled = await readBilingualEnabledForMode(mode);
+    } catch {
+      bilingualEnabled = false;
+    }
+  }
+  checkCancellation();
+  const completeSample = typeof operationDetectionInput === 'string'
+    ? sanitizeDetectionSample(operationDetectionInput)
+    : null;
+  const useCompleteSelectElementInput = mode === TranslationMode.Select_Element
+    && (originalMode == null || originalMode === TranslationMode.Select_Element)
+    && requestedSourceLanguage === AUTO_DETECT_VALUE
+    && supportsBilingual
+    && bilingualEnabled
+    && reverseDestinationAvailable
+    && typeof operationDetectionInput === 'string'
+    && operationDetectionInput.length <= SELECT_ELEMENT_DETECTION_BUDGET
+    && completeSample.length <= SELECT_ELEMENT_DETECTION_BUDGET;
+  const sample = useCompleteSelectElementInput
+    ? completeSample
+    : buildOperationDetectionSample(operationInput);
+  let nativeLanguages;
+  const detection = await LanguageDetectionService.detectDetailed(sample, {
+    url,
+    tabId,
+    ...(useCompleteSelectElementInput && {
+      onNativeLanguages: (languages) => { nativeLanguages = languages; },
+    }),
+  });
+  checkCancellation();
   const eligibleSingleCharacterPreference = sample.length === 1
     && mode === TranslationMode.Select_Element
     && originalMode !== TranslationMode.Page
@@ -181,14 +224,16 @@ export const resolveOperationSourceLanguage = async ({
   const trusted = isTrustedSourceDetection(detection);
   const mixedLanguageRisk = detection.mixedLanguage === true
     || getRepresentativeScriptFamilies(
-      operationInput,
+      useCompleteSelectElementInput ? operationDetectionInput : operationInput,
       trusted ? detection.language : null,
     ).size > 1;
   const preferenceEligible = mode === TranslationMode.Select_Element
     && originalMode !== TranslationMode.Page
     && selectionPreferenceEligible === true
     && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
-  const swapResult = supportsBilingual && (trusted || preferenceEligible) && !mixedLanguageRisk
+  const recoverSelectElementDirection = useCompleteSelectElementInput && mixedLanguageRisk;
+  const swapResult = supportsBilingual && (trusted || preferenceEligible || recoverSelectElementDirection)
+    && (!mixedLanguageRisk || recoverSelectElementDirection)
     ? await LanguageSwappingService.applyLanguageSwapping(
       sample,
       requestedSourceLanguage,
@@ -201,12 +246,21 @@ export const resolveOperationSourceLanguage = async ({
         detection,
         requireTrustedDetection: !preferenceEligible,
         allowStructuredPreference: preferenceEligible,
+        ...(recoverSelectElementDirection && {
+          bilingualEnabled,
+          allowSelectElementRecovery: true,
+          requireDominantRecovery: true,
+          recovery: { text: operationDetectionInput, nativeLanguages, checkCancellation },
+        }),
       },
     )
     : [requestedSourceLanguage, targetLanguage];
 
   let [effectiveSourceLanguage, effectiveTargetLanguage] = swapResult;
-  if (mixedLanguageRisk) effectiveSourceLanguage = AUTO_DETECT_VALUE;
+  const directionRecoveryApplied = recoverSelectElementDirection
+    && effectiveTargetLanguage !== targetLanguage
+    && effectiveSourceLanguage !== AUTO_DETECT_VALUE;
+  if (mixedLanguageRisk && !directionRecoveryApplied) effectiveSourceLanguage = AUTO_DETECT_VALUE;
   if (effectiveSourceLanguage === AUTO_DETECT_VALUE && trusted && !mixedLanguageRisk) {
     const sameLanguageStructuredMode = isStructuredBatchMode(mode) && detection.language === effectiveTargetLanguage;
 
@@ -237,12 +291,16 @@ export const resolveOperationSourceLanguage = async ({
     effectiveTargetLanguage,
     detection,
     swapApplied: effectiveTargetLanguage !== targetLanguage,
+    directionRecoveryApplied,
+    recoveredPair: directionRecoveryApplied
+      ? { sourceLanguage: effectiveSourceLanguage, targetLanguage: effectiveTargetLanguage }
+      : null,
     canBypassSequentialGate,
     bypassReason,
     fallbackReason: canBypassSequentialGate ? null : bypassReason,
     sample,
     mixedLanguageRisk,
-    preferenceBasedSwap: preferenceEligible && effectiveTargetLanguage !== targetLanguage,
+    preferenceBasedSwap: !directionRecoveryApplied && preferenceEligible && effectiveTargetLanguage !== targetLanguage,
     historyEnabled,
   };
 };

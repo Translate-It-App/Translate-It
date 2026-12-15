@@ -283,6 +283,31 @@ Preformatted V3 units may use `V2_PASSTHROUGH`. This preserves unit-level
 transport for content that should not receive marker reconstruction while
 remaining inside the V3 operation model.
 
+## Operation-Level Bilingual Direction
+
+Select Element's optional dominant-language recovery uses one complete
+detection input built from the original V2 or V3 units already accepted by the
+active collector. It preserves their reading order and source whitespace,
+separates distinct logical blocks, and excludes transport metadata and
+reconstruction markers. It does not perform another DOM walk or use the
+selected element's `textContent`/`innerText`.
+
+The full input is eligible only up to 50,000 UTF-16 code units. Above that
+detection budget, the existing representative-sample resolver is unchanged;
+the translation-size limit is independent. V2 continues to exclude
+numeric/symbol-only leaves, while V3 may include those leaves alongside
+eligible text.
+
+Recovery requires AUTO source, global and Select Element Bilingual settings,
+provider Bilingual capability, and a distinct reverse destination. A successful
+I-Full decision authorizes one concrete effective source/target pair for the
+entire operation, including all provider batches, history execution, structured
+recovery, fragments, and result metadata. This pair is not trusted AUTO
+evidence: mixed-language risk remains set and the first-batch sequential gate
+is not bypassed. Ordinary trusted reversal and the exactly-one-unit
+preference-only exception retain their separate existing rules. Page and
+structured PDF do not opt into this recovery.
+
 ## Logical Parent and BlockGroup Model
 
 UID mapping remains necessary, but it is not the acceptance model.

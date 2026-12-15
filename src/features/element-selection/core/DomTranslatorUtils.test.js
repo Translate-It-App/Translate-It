@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { extractContextMetadata, collectTextNodes, generateElementId, collectBlockGroups, isExcludedAncestor } from './DomTranslatorUtils.js';
+import { extractContextMetadata, collectTextNodes, generateElementId, collectBlockGroups, isExcludedAncestor, buildSelectElementDetectionInput } from './DomTranslatorUtils.js';
 import { SelectElementExtractionMode } from './SelectElementPolicy.js';
 
 // Mock logger
@@ -17,6 +17,34 @@ describe('DomTranslatorUtils', () => {
     document.body.innerHTML = '';
     document.title = 'Test Page';
     vi.clearAllMocks();
+  });
+
+  describe('buildSelectElementDetectionInput', () => {
+    it('preserves V2/V3 extracted text, inline whitespace and block boundaries without transport markers', () => {
+      const input = buildSelectElementDetectionInput([
+        { text: 'این یک آزمایش برای جابه‌جایی ' , blockId: 'p1' },
+        { sourceText: 'Language', text: 'Language', blockId: 'p1' },
+        { sourceText: ' می‌باشد.', text: 'می‌باشد.', blockId: 'p1' },
+        { text: 'Next paragraph', blockId: 'p2' },
+      ], 50000);
+      expect(input).toBe('این یک آزمایش برای جابه‌جایی Language می‌باشد.\nNext paragraph');
+      expect(input).not.toContain('@@TI_SEG_');
+    });
+
+    it.each([499, 500, 501, 49999, 50000])('accepts a complete input of %i UTF-16 code units', (length) => {
+      expect(buildSelectElementDetectionInput([{ text: 'x'.repeat(length) }], 50000)).toHaveLength(length);
+    });
+
+    it('returns no recovery input rather than a truncated sample above the budget', () => {
+      expect(buildSelectElementDetectionInput([{ text: 'x'.repeat(50001) }], 50000)).toBeNull();
+    });
+
+    it('uses only units supplied by the active extraction mode', () => {
+      const v2 = [{ text: 'Persian', blockId: 'p1' }]; // Numeric/symbol-only nodes were excluded by V2 collection.
+      const v3 = [{ text: 'Persian', blockId: 'p1' }, { text: '123 !!!', blockId: 'p1' }];
+      expect(buildSelectElementDetectionInput(v2, 50000)).toBe('Persian');
+      expect(buildSelectElementDetectionInput(v3, 50000)).toBe('Persian123 !!!');
+    });
   });
 
   describe('generateElementId', () => {

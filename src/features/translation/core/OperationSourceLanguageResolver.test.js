@@ -6,9 +6,10 @@ import {
   SOURCE_RESOLUTION_BYPASS_REASONS,
 } from './OperationSourceLanguageResolver.js';
 
-const { detectDetailed, applyLanguageSwapping } = vi.hoisted(() => ({
+const { detectDetailed, applyLanguageSwapping, readBilingualEnabledForMode } = vi.hoisted(() => ({
   detectDetailed: vi.fn(),
   applyLanguageSwapping: vi.fn(),
+  readBilingualEnabledForMode: vi.fn(),
 }));
 
 vi.mock('@/shared/services/LanguageDetectionService.js', async (importOriginal) => {
@@ -23,6 +24,7 @@ vi.mock('@/features/translation/providers/LanguageSwappingService.js', () => ({
   LanguageSwappingService: {
     applyLanguageSwapping,
   },
+  readBilingualEnabledForMode,
 }));
 
 vi.mock('@/shared/config/config.js', () => ({
@@ -47,6 +49,7 @@ describe('OperationSourceLanguageResolver', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     applyLanguageSwapping.mockResolvedValue(['auto', 'fa']);
+    readBilingualEnabledForMode.mockResolvedValue(false);
   });
 
   it('allows high-confidence statistical resolution for stateless AUTO work', async () => {
@@ -419,5 +422,121 @@ describe('OperationSourceLanguageResolver', () => {
     expect(result.sample.length).toBeLessThanOrEqual(2000);
     expect(result.sample).not.toContain('@@TI_SEG_');
     expect(detectDetailed).toHaveBeenCalledWith(result.sample, { url: undefined, tabId: undefined });
+  });
+
+  it.each([
+    ['one extracted unit', [{ t: 'این یک آزمایش برای جابه‌جایی Language می‌باشد.' }]],
+    ['inline formatting split', [{ t: 'این یک آزمایش برای جابه‌جایی ' }, { t: 'Language' }, { t: ' می‌باشد.' }]],
+  ])('uses complete eligible Select Element input for %s independent of unit count', async (_label, items) => {
+    const fullInput = 'این یک آزمایش برای جابه‌جایی Language می‌باشد.';
+    readBilingualEnabledForMode.mockResolvedValue(true);
+    detectDetailed.mockImplementation(async (_sample, options) => {
+      options.onNativeLanguages([{ language: 'fa', percentage: 70 }, { language: 'en', percentage: 30 }]);
+      return { ...detection('fa', 'high', 'statistical', true, 70), mixedLanguage: true };
+    });
+    applyLanguageSwapping.mockResolvedValue(['fa', 'en']);
+
+    const result = await resolveOperationSourceLanguage({
+      items,
+      operationDetectionInput: fullInput,
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      originalSourceLanguage: 'en',
+      mode: 'select-element',
+      supportsBilingual: true,
+    });
+
+    expect(detectDetailed).toHaveBeenCalledTimes(1);
+    expect(detectDetailed.mock.calls[0][0]).toBe(fullInput);
+    expect(applyLanguageSwapping).toHaveBeenCalledWith(
+      fullInput,
+      'auto',
+      'fa',
+      'en',
+      expect.objectContaining({
+        allowSelectElementRecovery: true,
+        requireDominantRecovery: true,
+        recovery: expect.objectContaining({ text: fullInput }),
+      }),
+    );
+    expect(result).toMatchObject({
+      effectiveSourceLanguage: 'fa',
+      effectiveTargetLanguage: 'en',
+      directionRecoveryApplied: true,
+      recoveredPair: { sourceLanguage: 'fa', targetLanguage: 'en' },
+      mixedLanguageRisk: true,
+      canBypassSequentialGate: false,
+    });
+  });
+
+  it.each([499, 500, 501, 49999, 50000])('uses complete input at %i UTF-16 code units', async (length) => {
+    const fullInput = 'x'.repeat(length);
+    readBilingualEnabledForMode.mockResolvedValue(true);
+    detectDetailed.mockResolvedValue(detection('en', 'medium', 'statistical', false));
+    await resolveOperationSourceLanguage({
+      operationDetectionInput: fullInput,
+      items: [{ t: fullInput }],
+      targetLanguage: 'fa',
+      originalSourceLanguage: 'en',
+      mode: 'select-element',
+      supportsBilingual: true,
+    });
+    expect(detectDetailed.mock.calls[0][0]).toBe(fullInput);
+  });
+
+  it('retains representative detection above the complete-input budget', async () => {
+    readBilingualEnabledForMode.mockResolvedValue(true);
+    detectDetailed.mockResolvedValue(detection('en', 'medium', 'statistical', false));
+    await resolveOperationSourceLanguage({
+      operationDetectionInput: 'x'.repeat(50001),
+      items: ['representative input'],
+      targetLanguage: 'fa',
+      originalSourceLanguage: 'en',
+      mode: 'select-element',
+      supportsBilingual: true,
+    });
+    expect(detectDetailed).toHaveBeenCalledWith('representative input', { url: undefined, tabId: undefined });
+  });
+
+  it('lets dominant language in later eligible content control the one operation direction', async () => {
+    const fullInput = `English opening. ${'این متن فارسی است. '.repeat(20)}`;
+    readBilingualEnabledForMode.mockResolvedValue(true);
+    detectDetailed.mockImplementation(async (sample, options) => {
+      expect(sample).toBe(fullInput.trim());
+      options.onNativeLanguages([{ language: 'fa', percentage: 80 }, { language: 'en', percentage: 20 }]);
+      return { ...detection('fa', 'high', 'statistical', true, 80), mixedLanguage: true };
+    });
+    applyLanguageSwapping.mockResolvedValue(['fa', 'en']);
+
+    const result = await resolveOperationSourceLanguage({
+      operationDetectionInput: fullInput,
+      items: [{ t: 'English opening.' }, { t: 'later content omitted by a representative sample' }],
+      targetLanguage: 'fa',
+      originalSourceLanguage: 'en',
+      mode: 'select-element',
+    });
+
+    expect(result.recoveredPair).toEqual({ sourceLanguage: 'fa', targetLanguage: 'en' });
+    expect(detectDetailed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['global/mode Bilingual disabled', { enabled: false, supportsBilingual: true, targetLanguage: 'fa' }],
+    ['unsupported provider', { enabled: true, supportsBilingual: false, targetLanguage: 'fa' }],
+    ['no distinct reverse destination', { enabled: true, supportsBilingual: true, targetLanguage: 'en', originalSourceLanguage: 'en' }],
+  ])('does not use full-input recovery for %s', async (_reason, options) => {
+    readBilingualEnabledForMode.mockResolvedValue(options.enabled);
+    detectDetailed.mockResolvedValue(detection('en', 'medium', 'statistical', false));
+    const fullInput = 'complete input with 501 code units '.padEnd(501, 'x');
+    await resolveOperationSourceLanguage({
+      operationDetectionInput: fullInput,
+      items: [{ t: 'representative input' }],
+      mode: 'select-element',
+      sourceLanguage: 'auto',
+      supportsBilingual: options.supportsBilingual,
+      originalSourceLanguage: options.originalSourceLanguage,
+      targetLanguage: options.targetLanguage,
+    });
+    expect(detectDetailed.mock.calls[0][0]).toBe('representative input');
   });
 });

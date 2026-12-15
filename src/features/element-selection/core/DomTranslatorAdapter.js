@@ -52,7 +52,8 @@ import {
   removeSelectElementTranslation,
   revertSelectElementTranslation
 } from './DomTranslatorState.js';
-import { collectTextNodes, collectBlockGroups, generateElementId, extractContextMetadata } from './DomTranslatorUtils.js';
+import { collectTextNodes, collectBlockGroups, buildSelectElementDetectionInput, generateElementId, extractContextMetadata } from './DomTranslatorUtils.js';
+import { SELECT_ELEMENT_DETECTION_BUDGET } from '@/shared/constants/translation.js';
 import { SelectElementExtractionMode, isSelectElementTraversable, SelectElementReason } from './SelectElementPolicy.js';
 import { BlockGroupReconstructor, BlockGroupMutationFailure } from './BlockGroupReconstructor.js';
 import { getTranslationFontTarget, getSelectElementMixedFontTarget, isSelectElementFontTargetSafe } from '@/shared/fonts/TranslationFontPolicy.js';
@@ -379,6 +380,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
       }
       
       let textNodesData = [];
+      let detectionUnits = [];
       const groupMap = new Map();
       const groups = [];
 
@@ -392,6 +394,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
           extractionMode,
           includeOpenShadowRoots: SELECT_ELEMENT_SHADOW_DOM_ENABLED,
         });
+        detectionUnits = translationUnits;
         
         // Build groups and maps for V3 block grouping
         const blockMap = new Map();
@@ -435,6 +438,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
           extractionMode,
           includeOpenShadowRoots: SELECT_ELEMENT_SHADOW_DOM_ENABLED,
         });
+        detectionUnits = textNodesData;
       }
 
       if (textNodesData.length === 0) {
@@ -508,6 +512,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
           isV2Unit: true
         }));
       }
+      const operationDetectionInput = buildSelectElementDetectionInput(detectionUnits, SELECT_ELEMENT_DETECTION_BUDGET);
 
       const nodeMap = new Map();
       textNodesData.forEach(data => nodeMap.set(data.uid, data));
@@ -1126,6 +1131,7 @@ export class DomTranslatorAdapter extends ResourceTracker {
           messageId,
           data: {
             text: JSON.stringify(textsToTranslate),
+            operationDetectionInput,
             provider,
             isExplicitProvider: !!options.provider,
             sourceLanguage: AUTO_DETECT_VALUE,
