@@ -2,11 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { sanitizeDetectionSample } from '@/shared/services/LanguageDetectionService.js';
 import { canRecoverDominantLanguage } from './dominantLanguageRecovery.js';
 
-vi.mock('@/shared/services/LanguageDetectionService.js', async (importOriginal) => {
-  const actual = await importOriginal();
-  return { ...actual, sanitizeDetectionSample: vi.fn(actual.sanitizeDetectionSample) };
-});
-
 const detection = (language = 'en', extras = {}) => ({ language, reliable: true, ...extras });
 const base = (overrides = {}) => ({
   text: 'Hello there. 你好',
@@ -116,21 +111,31 @@ describe('canRecoverDominantLanguage', () => {
     expect(await canRecoverDominantLanguage(wrong)).toBe(false);
   });
 
-  it('reuses sanitized-equivalent primary evidence instead of invoking secondary detection', async () => {
-    const original = sanitizeDetectionSample.getMockImplementation();
-    sanitizeDetectionSample.mockReturnValue('same-sanitized-sample');
-    try {
-      const args = base({
-        text: `${'ا'.repeat(40)} @@TI_SEG_sabc123_n1@@`,
-        target: 'ar',
-        detection: detection('ar'),
-        nativeLanguages: [],
-      });
-      expect(await canRecoverDominantLanguage(args)).toBe(true);
-      expect(args.detectDetailed).not.toHaveBeenCalled();
-    } finally {
-      sanitizeDetectionSample.mockImplementation(original);
-    }
+  it('detects distinct sanitized samples for Arabic text plus a V3 marker', async () => {
+    // With the current filter, a changed sample cannot sanitize back to its primary:
+    // foreign marker letters break the canonical marker, while outside deletions remain.
+    const text = `${'ا'.repeat(40)} @@TI_SEG_sabc123_n1@@`;
+    const primarySample = sanitizeDetectionSample(text);
+    let secondarySample;
+    const detectDetailed = vi.fn(async (sample) => {
+      secondarySample = sample;
+      return detection('ar');
+    });
+    const args = base({
+      text,
+      target: 'ar',
+      detection: detection('ar'),
+      nativeLanguages: [],
+      detectDetailed,
+    });
+
+    expect(await canRecoverDominantLanguage(args)).toBe(true);
+    expect(primarySample).toBe('ا'.repeat(40));
+    expect(secondarySample).not.toBe(text);
+    expect(sanitizeDetectionSample(secondarySample)).toBe(`${'ا'.repeat(40)} @@ _ _ 123_ 1@@`);
+    expect(sanitizeDetectionSample(secondarySample)).not.toBe(primarySample);
+    expect(detectDetailed).toHaveBeenCalledWith(secondarySample);
+    expect(args.detectDetailed).toHaveBeenCalledTimes(1);
   });
 
   it('checks cancellation around awaited secondary detection', async () => {
