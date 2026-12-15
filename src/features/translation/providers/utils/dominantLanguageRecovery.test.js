@@ -20,6 +20,18 @@ describe('canRecoverDominantLanguage', () => {
     expect(args.detectDetailed).toHaveBeenCalledWith('Hello there.  ');
   });
 
+  it('keeps Japanese prolonged sound marks outside the recovery target scripts', async () => {
+    const args = base({
+      text: '漢漢漢ーa',
+      target: 'ja',
+      detection: detection('ja', { reliable: false }),
+      nativeLanguages: [],
+      detectDetailed: vi.fn(async () => detection('ja')),
+    });
+    expect(await canRecoverDominantLanguage(args)).toBe(true);
+    expect(args.detectDetailed).toHaveBeenCalledWith('漢漢漢 ');
+  });
+
   it('requires four letters and at least 60% target-script share', async () => {
     expect(await canRecoverDominantLanguage(base({ text: 'abc你好' }))).toBe(true);
     expect(await canRecoverDominantLanguage(base({ text: 'ab你' }))).toBe(false);

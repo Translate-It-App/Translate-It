@@ -1,13 +1,9 @@
 import { sanitizeDetectionSample } from '@/shared/services/LanguageDetectionService.js';
 import { getCanonicalCode } from '@/shared/config/languageConstants.js';
+import { classifyUnicodeScript } from '@/shared/utils/text/unicodeScripts.js';
 
 const LETTER = /\p{L}/u;
-const SCRIPT_PATTERNS = [
-  'Latin', 'Cyrillic', 'Arabic', 'Hebrew', 'Devanagari', 'Bengali', 'Ethiopic', 'Greek',
-  'Han', 'Hiragana', 'Katakana', 'Hangul', 'Thai', 'Armenian', 'Georgian', 'Khmer',
-  'Kannada', 'Lao', 'Malayalam', 'Myanmar', 'Oriya', 'Gurmukhi', 'Sinhala', 'Tamil', 'Telugu',
-].map((script) => [script, new RegExp(`\\p{Script=${script}}`, 'u')]);
-const scriptOf = (char) => SCRIPT_PATTERNS.find(([, pattern]) => pattern.test(char))?.[0] ?? 'Other';
+const scriptOf = classifyUnicodeScript;
 const familyOf = (script) => ['Han', 'Hiragana', 'Katakana', 'Hangul'].includes(script) ? 'CJK' : script;
 const canonicalLanguage = (language) => typeof language === 'string' && language.trim()
   ? getCanonicalCode(language)
