@@ -42,14 +42,124 @@ describe('canRecoverDominantLanguage', () => {
     expect(await canRecoverDominantLanguage(japanese)).toBe(true);
   });
 
-  it('uses raw case-insensitive codes without folding aliases', async () => {
+  it('matches canonical language aliases in primary detection and distributions', async () => {
+    for (const [target, detected, nativeLanguage, text] of [
+      ['zh-cn', 'zh', 'zh', '这是一个中文混合测试输入。 Hi.'],
+      ['zh-cn', 'zh-Hans', 'zh-cn', '这是一个中文混合测试输入。 Hi.'],
+      ['zh-tw', 'zh-Hant', 'zh-tw', '这是一个中文混合测试输入。 Hi.'],
+      ['he', 'iw', 'iw', 'שלוםשלום abc'],
+      ['no', 'nb', 'nb', 'norskland norsk русский'],
+    ]) {
+      expect(await canRecoverDominantLanguage(base({
+        text,
+        target,
+        detection: detection(detected),
+        nativeLanguages: [{ language: nativeLanguage, percentage: 100 }],
+      })), `${target} / ${detected} / ${nativeLanguage}`).toBe(true);
+    }
+  });
+
+  it.each(['zh-cn', 'zh-Hans'])(
+    'matches canonical primary/distribution with aliased target and %s secondary detection',
+    async (secondaryLanguage) => {
+      const args = base({
+        text: '这是一个中文混合测试输入。 Hi.',
+        target: 'zh-Hans',
+        detection: detection('zh-cn', { reliable: false }),
+        nativeLanguages: [
+          { language: 'zh-cn', percentage: 30 },
+          { language: 'zh', percentage: 30 },
+          { language: 'es', percentage: 40 },
+        ],
+        detectDetailed: vi.fn(async () => detection(secondaryLanguage)),
+      });
+      expect(await canRecoverDominantLanguage(args)).toBe(true);
+      expect(args.detectDetailed).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not treat aliases of the target as mixed distribution evidence', async () => {
+    const args = base({
+      text: '这是一个中文混合测试输入。',
+      target: 'zh-cn',
+      detection: detection('zh'),
+      nativeLanguages: [{ language: 'zh-cn', percentage: 60 }, { language: 'zh-Hans', percentage: 40 }],
+    });
+    expect(await canRecoverDominantLanguage(args)).toBe(false);
+  });
+
+  it('keeps unknown positive weight in the denominator and permits exactly 50% target weight', async () => {
+    const rejected = base({
+      text: '这是一个中文混合测试输入。 Hi.',
+      target: 'zh-cn',
+      detection: detection('zh'),
+      nativeLanguages: [
+        { language: 'zh-cn', percentage: 40 },
+        { language: 'es', percentage: 10 },
+        { language: null, percentage: 50 },
+      ],
+    });
+    expect(await canRecoverDominantLanguage(rejected)).toBe(false);
+    expect(rejected.detectDetailed).not.toHaveBeenCalled();
+
+    const boundary = base({
+      text: '这是一个中文混合测试输入。 Hi.',
+      target: 'zh-cn',
+      detection: detection('zh'),
+      nativeLanguages: [{ language: 'zh', percentage: 50 }, { language: 'es', percentage: 50 }],
+    });
+    expect(await canRecoverDominantLanguage(boundary)).toBe(true);
+
+    const justBelow = base({
+      text: '这是一个中文混合测试输入。 Hi.',
+      target: 'zh-cn',
+      detection: detection('zh'),
+      nativeLanguages: [{ language: 'zh', percentage: 49 }, { language: 'es', percentage: 51 }],
+    });
+    expect(await canRecoverDominantLanguage(justBelow)).toBe(false);
+    expect(justBelow.detectDetailed).not.toHaveBeenCalled();
+  });
+
+  it('keeps unrelated language identities distinct and safely ignores malformed rows', async () => {
+    for (const [target, matching, distinct, text] of [
+      ['tl', 'tl', 'fil', 'Hello there, friend. 中文'],
+      ['zh-Hans', 'zh-Hans', 'zh-Hant', '这是一个中文混合测试输入。 Hi.'],
+    ]) {
+      const common = {
+        text,
+        target,
+        nativeLanguages: [{ language: matching, percentage: 100 }],
+      };
+      expect(await canRecoverDominantLanguage(base({
+        ...common,
+        detection: detection(matching),
+      }))).toBe(true);
+      expect(await canRecoverDominantLanguage(base({
+        ...common,
+        detection: detection(distinct),
+      }))).toBe(false);
+    }
+    const malformed = base({
+      text: 'Hello there. 你好',
+      detection: detection('en', { reliable: false }),
+      nativeLanguages: [
+        { language: 'en', percentage: 60 },
+        { language: undefined, percentage: 20 },
+        { language: 'fr', percentage: 'invalid' },
+        null,
+      ],
+    });
+    expect(await canRecoverDominantLanguage(malformed)).toBe(true);
+  });
+
+  it('does not fold English regional identities', async () => {
     expect(await canRecoverDominantLanguage(base({
       detection: detection('en-US'),
     }))).toBe(false);
     expect(await canRecoverDominantLanguage(base({
-      detection: detection('en', { reliable: false }),
-      nativeLanguages: [{ language: 'en', percentage: 60 }, { language: 'en-US', percentage: 40 }],
-    }))).toBe(true);
+      detection: detection('en'),
+      nativeLanguages: [{ language: 'en', percentage: 49 }, { language: 'en-US', percentage: 51 }],
+    }))).toBe(false);
   });
 
   it('vetoes a positive non-target majority, counting unknown native weight', async () => {
