@@ -58,7 +58,8 @@ vi.mock('@/features/tts/composables/useTTSSmart.js', () => ({
 vi.mock('@/components/shared/TranslationDisplay.vue', () => ({
   default: {
     name: 'TranslationDisplay',
-    props: ['error', 'content'],
+    props: ['error', 'content', 'targetLanguage'],
+    emits: ['tts-started'],
     template: '<div class="translation-display-stub" :data-error="error">{{ error || content }}</div>'
   }
 }))
@@ -195,10 +196,13 @@ describe('InputView', () => {
         sourceLang: 'fr',
         targetLang: 'de',
         translation: '',
+        translationTargetLanguage: null,
         mode: null,
         error: ''
       },
-      updateSelectionData: vi.fn(),
+      updateSelectionData: vi.fn((data) => {
+        mockMobileStore.selectionData = { ...mockMobileStore.selectionData, ...data };
+      }),
       saveInputRecoveryDraft: vi.fn(),
       navigate: vi.fn(),
       setSheetState: vi.fn(),
@@ -312,6 +316,9 @@ describe('InputView', () => {
   })
 
   it('does not expose raw provider bodies for API_ERROR failures', async () => {
+    mockMobileStore.selectionData.targetLang = 'fa';
+    mockMobileStore.selectionData.translation = 'previous result';
+    mockMobileStore.selectionData.translationTargetLanguage = 'en';
     mocks.sendMessage.mockResolvedValueOnce({
       success: false,
       error: {
@@ -325,6 +332,7 @@ describe('InputView', () => {
     await translate(wrapper)
 
     expect(displayError(wrapper)).toContain(await getErrorMessage('ERRORS_API_ERROR'))
+    expect(wrapper.findComponent({ name: 'TranslationDisplay' }).props('targetLanguage')).toBe('fa')
     expect(displayError(wrapper)).not.toContain('502')
     expect(displayError(wrapper)).not.toContain('private payload')
     expect(displayError(wrapper)).not.toContain('Provider said')
@@ -358,6 +366,88 @@ describe('InputView', () => {
     await translate(wrapper)
 
     expect(wrapper.find('.ti-m-result-wrapper').exists()).toBe(false)
+  })
+
+  it('uses an English effective result language without changing the AUTO-to-Persian selection', async () => {
+    mockMobileStore.selectionData.sourceLang = 'auto';
+    mockMobileStore.selectionData.targetLang = 'fa';
+    mockMobileStore.selectionData.translation = 'previous result';
+    mockMobileStore.selectionData.translationTargetLanguage = 'de';
+    mocks.sendMessage.mockResolvedValueOnce({
+      success: true,
+      result: { translatedText: 'English result', targetLanguage: 'en' }
+    });
+
+    const wrapper = mount(InputView);
+    await translate(wrapper);
+
+    const display = wrapper.findComponent({ name: 'TranslationDisplay' });
+    expect(display.props('content')).toBe('English result');
+    expect(display.props('targetLanguage')).toBe('en');
+    expect(wrapper.findComponent({ name: 'LanguageSelector' }).props('targetLanguage')).toBe('fa');
+    expect(mocks.createMessage.mock.calls[0][1]).toMatchObject({
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa'
+    });
+    expect(mockMobileStore.selectionData).toMatchObject({
+      translation: 'English result',
+      translationTargetLanguage: 'en',
+      targetLang: 'fa'
+    });
+
+    display.vm.$emit('tts-started', { text: 'English result' });
+    await flushPromises();
+    expect(mockTTSSmart.speak).toHaveBeenCalledWith('English result', 'en', {
+      isDictionary: false
+    });
+
+    wrapper.unmount();
+    const restored = mount(InputView);
+    expect(restored.findComponent({ name: 'TranslationDisplay' }).props('targetLanguage')).toBe('en');
+    expect(restored.findComponent({ name: 'LanguageSelector' }).props('targetLanguage')).toBe('fa');
+    await translate(restored);
+    expect(mocks.createMessage.mock.calls[1][1]).toMatchObject({
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa'
+    });
+  })
+
+  it('falls back to the request target when a successful response omits targetLanguage', async () => {
+    const wrapper = mount(InputView);
+    await translate(wrapper);
+
+    const display = wrapper.findComponent({ name: 'TranslationDisplay' });
+    expect(display.props('targetLanguage')).toBe('de');
+    display.vm.$emit('tts-started', { text: 'hello' });
+    await flushPromises();
+    expect(mockTTSSmart.speak).toHaveBeenCalledWith('hello', 'de', {
+      isDictionary: false
+    });
+    expect(mockMobileStore.selectionData.translationTargetLanguage).toBe('de');
+  })
+
+  it('clears effective result language when a successful response has no translation', async () => {
+    mockMobileStore.selectionData.targetLang = 'fa';
+    mockMobileStore.selectionData.translation = 'old result';
+    mockMobileStore.selectionData.translationTargetLanguage = 'en';
+    mocks.sendMessage
+      .mockResolvedValueOnce({
+        success: true,
+        result: { translatedText: 'new result', targetLanguage: 'fr' }
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        result: { translatedText: '' }
+      });
+
+    const wrapper = mount(InputView);
+    await translate(wrapper);
+    expect(mockMobileStore.selectionData.translationTargetLanguage).toBe('fr');
+    await translate(wrapper);
+
+    expect(mockMobileStore.selectionData.translation).toBe('');
+    expect(mockMobileStore.selectionData.translationTargetLanguage).toBeNull();
+    expect(wrapper.findComponent({ name: 'TranslationDisplay' }).props('targetLanguage')).toBe('fa');
   })
 
   it('keeps the sheet open for transient context errors in a failed response', async () => {
