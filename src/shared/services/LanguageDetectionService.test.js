@@ -538,6 +538,67 @@ describe('LanguageDetectionService - detailed detection contract', () => {
     expect(isTrustedSourceDetection(result)).toBe(true);
   });
 
+  it.each([
+    ['Kannada', 'ನಮಸ್ಕಾರ', 'kannada'],
+    ['Malayalam', 'മലയാളം', 'malayalam'],
+    ['Gurmukhi', 'ਪੰਜਾਬੀ', 'gurmukhi'],
+    ['Sinhala', 'සිංහල', 'sinhala'],
+    ['Oriya', 'ଓଡ଼ିଆ', 'oriya'],
+    ['Ethiopic', 'ኢትዮጵያ', 'ethiopic'],
+    ['Khmer', 'ភាសាខ្មែរ', 'khmer'],
+    ['Lao', 'ພາສາລາວ', 'lao'],
+    ['Myanmar', 'မြန်မာ', 'myanmar'],
+  ])('recognizes %s as its own writing-script family', (_name, sample, family) => {
+    expect(getWritingScriptFamilies(sample)).toEqual(new Set([family]));
+  });
+
+  it.each([
+    ['മലയാളം ಕನ್ನಡ', ['malayalam', 'kannada']],
+    ['ਪੰਜਾਬੀ සිංහල', ['gurmukhi', 'sinhala']],
+    ['ភាសាខ្មែរ ພາສາລາວ', ['khmer', 'lao']],
+    ['မြန်မာ English', ['myanmar', 'latin']],
+  ])('keeps distinct scripts separate in %s', (sample, families) => {
+    expect(getWritingScriptFamilies(sample)).toEqual(new Set(families));
+  });
+
+  it('keeps genuinely unsupported scripts in the other family', () => {
+    expect(getWritingScriptFamilies('ꦧꦱꦗꦮ')).toEqual(new Set(['other']));
+  });
+
+  it('continues to ignore Common and Inherited characters', () => {
+    expect(getWritingScriptFamilies('— \u0301')).toEqual(new Set());
+  });
+
+  it('does not trust reliable singleton Malayalam evidence for mixed Malayalam and Kannada text', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ml', percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed('മലയാളം ಕನ್ನಡ');
+
+    expect(result).toMatchObject({ language: 'ml', mixedLanguage: true, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(false);
+    await expect(LanguageDetectionService.detect('മലയാളം ಕನ್ನಡ')).resolves.toBe('ml');
+  });
+
+  it('does not apply existing script preferences to newly recognized mixed-script text', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: false, languages: [] });
+    vi.mocked(config.getLanguageDetectionPreferencesAsync).mockResolvedValue({ 'latin-script': 'en' });
+
+    await expect(LanguageDetectionService.detectDetailed('മലയാളം ಕನ್ನಡ')).resolves.toMatchObject({
+      language: null,
+      confidence: 'unknown',
+      mixedLanguage: true,
+    });
+  });
+
+  it('preserves reliable Malayalam detection for pure Malayalam text', async () => {
+    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'ml', percentage: 100 }] });
+
+    const result = await LanguageDetectionService.detectDetailed('മലയാളം');
+
+    expect(result).toMatchObject({ language: 'ml', mixedLanguage: false, reliable: true });
+    expect(isTrustedSourceDetection(result)).toBe(true);
+  });
+
   it('treats Hangul and Han as compatible Korean writing systems', async () => {
     const sample = '한글 漢字';
     expect(getWritingScriptFamilies(sample)).toEqual(new Set(['hangul', 'han']));

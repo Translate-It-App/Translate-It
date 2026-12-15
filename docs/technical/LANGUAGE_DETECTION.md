@@ -40,7 +40,7 @@ The service has two separate responsibilities:
                  └─ no usable candidate ──▶ unknown; keep source AUTO
 ```
 
-The service has no language-detection result cache, short/long text split, unique-character language guesses, or hard-coded language defaults. It does not interpret the native API's `percentage` as confidence. Distribution percentages only indicate possible mixed-language content. An unreliable but usable native candidate remains low-confidence metadata if no compatible preference supplies advisory metadata; neither is used for general AUTO source resolution. Clearly incompatible native script results are rejected using conservative script-family compatibility, not language-specific text heuristics.
+The service has no language-detection result cache, short/long text split, unique-character language guesses, or hard-coded language defaults. It does not interpret the native API's `percentage` as confidence. Distribution percentages only indicate possible mixed-language content. An unreliable but usable native candidate remains low-confidence metadata if no compatible preference supplies advisory metadata; neither is used for general AUTO source resolution. Clearly incompatible native script results are rejected using conservative script-family compatibility, not language-specific text heuristics. Unicode script recognition detects mixed writing systems, but native compatibility remains limited to the explicitly configured language-script mappings; script recognition does not imply that every language's valid writing systems are mapped.
 
 ### Interactive Bilingual Direction
 
