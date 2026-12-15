@@ -2,12 +2,21 @@ import { DETECTION_PROVENANCE, LanguageDetectionService, isTrustedSourceDetectio
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
-import { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync, getLanguageDetectionPreferencesAsync, TranslationMode } from "@/shared/config/config.js";
+import { getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync, TranslationMode } from "@/shared/config/config.js";
 import { LANGUAGE_NAME_TO_CODE_MAP, getCanonicalCode } from "@/shared/config/languageConstants.js";
 import { isStructuredBatchMode } from "@/features/translation/utils/translationModeHelper.js";
 import { canRecoverDominantLanguage } from "./utils/dominantLanguageRecovery.js";
 
 const logger = getScopedLogger(LOG_COMPONENTS.PROVIDERS, 'LanguageSwappingService');
+
+export async function readBilingualEnabledForMode(mode) {
+  const [enabled, modes] = await Promise.all([
+    getBilingualTranslationEnabledAsync(),
+    getBilingualTranslationModesAsync(),
+  ]);
+  return Boolean(enabled && (!mode || modes[mode] === true
+    || (mode === TranslationMode.Field && modes.field === true)));
+}
 
 export class LanguageSwappingService {
   static _normalizeLangValue(lang) {
@@ -35,13 +44,8 @@ export class LanguageSwappingService {
       const isAutoSource = source === AUTO_DETECT_VALUE;
       if (strict && !isAutoSource) return unchanged;
 
-      const [enabled, modes] = await Promise.all([
-        getBilingualTranslationEnabledAsync(),
-        getBilingualTranslationModesAsync(),
-      ]);
+      const bilingual = options.bilingualEnabled ?? await readBilingualEnabledForMode(effectiveMode);
       recovery?.checkCancellation();
-      const bilingual = enabled && (!effectiveMode || modes[effectiveMode] === true
-        || (effectiveMode === TranslationMode.Field && modes.field === true));
       // Dictionary lookup can force a swap even when ordinary Bilingual is off.
       const dictionary = mode === TranslationMode.Dictionary_Translation && isAutoSource;
       if (!bilingual && !dictionary) return unchanged;
@@ -74,9 +78,7 @@ export class LanguageSwappingService {
           ...recovery,
           target,
           detection,
-          primarySample: text,
           detectDetailed: (sample) => LanguageDetectionService.detectDetailed(sample),
-          getPreferences: getLanguageDetectionPreferencesAsync,
         })) return unchanged;
         recovery.checkCancellation();
       }

@@ -1,275 +1,151 @@
 import { describe, expect, it, vi } from 'vitest';
+import { sanitizeDetectionSample } from '@/shared/services/LanguageDetectionService.js';
 import { canRecoverDominantLanguage } from './dominantLanguageRecovery.js';
 
-const reliable = (language, extras = {}) => ({ language, reliable: true, ...extras });
+const detection = (language = 'en', extras = {}) => ({ language, reliable: true, ...extras });
 const base = (overrides = {}) => ({
   text: 'Hello there. 你好',
   target: 'en',
-  detection: reliable('EN'),
-  nativeLanguages: [{ language: 'en', percentage: 0 }, { language: 'fr', percentage: 0 }],
-  primarySample: 'Hello there. 你好',
-  detectDetailed: vi.fn(async () => reliable('en')),
-  getPreferences: vi.fn(async () => ({})),
+  detection: detection('EN'),
+  nativeLanguages: [{ language: 'en', percentage: 60 }, { language: 'fr', percentage: 40 }],
+  detectDetailed: vi.fn(async () => detection()),
   checkCancellation: vi.fn(),
   ...overrides,
 });
 
 describe('canRecoverDominantLanguage', () => {
-  it('uses a changed dominant-script secondary sample as corroboration', async () => {
-    const args = base();
+  it('uses a changed dominant-script filtered sample when primary evidence is not sufficient', async () => {
+    const args = base({ detection: detection('en', { reliable: false }) });
     expect(await canRecoverDominantLanguage(args)).toBe(true);
     expect(args.detectDetailed).toHaveBeenCalledWith('Hello there.  ');
   });
 
-  it('does not fabricate a secondary result when filtering leaves input unchanged', async () => {
-    const args = base({ text: 'Hello there.', detection: { language: 'en', reliable: false }, primarySample: 'Hello there.' });
-    expect(await canRecoverDominantLanguage(args)).toBe(false);
+  it('requires four letters and at least 60% target-script share', async () => {
+    expect(await canRecoverDominantLanguage(base({ text: 'abc你好' }))).toBe(true);
+    expect(await canRecoverDominantLanguage(base({ text: 'ab你' }))).toBe(false);
+    expect(await canRecoverDominantLanguage(base({ text: 'ab你你' }))).toBe(false);
+    expect(await canRecoverDominantLanguage(base({ text: `${'a'.repeat(60)}${'你'.repeat(40)}` }))).toBe(true);
+    expect(await canRecoverDominantLanguage(base({ text: `${'a'.repeat(59)}${'你'.repeat(41)}` }))).toBe(false);
+  });
+
+  it('does not count Han and Kana as mixed, but permits a genuinely mixed Japanese target', async () => {
+    const cjk = base({
+      text: '你好かな', target: 'ja', detection: detection('ja'),
+      nativeLanguages: [{ language: 'ja', percentage: 100 }],
+    });
+    expect(await canRecoverDominantLanguage(cjk)).toBe(false);
+    const japanese = base({
+      text: `${'漢'.repeat(40)}${'か'.repeat(20)}${'a'.repeat(40)}`,
+      target: 'ja', detection: detection('ja'),
+      nativeLanguages: [{ language: 'ja', percentage: 100 }],
+    });
+    expect(await canRecoverDominantLanguage(japanese)).toBe(true);
+  });
+
+  it('uses raw case-insensitive codes without folding aliases', async () => {
+    expect(await canRecoverDominantLanguage(base({
+      detection: detection('en-US'),
+    }))).toBe(false);
+    expect(await canRecoverDominantLanguage(base({
+      detection: detection('en', { reliable: false }),
+      nativeLanguages: [{ language: 'en', percentage: 60 }, { language: 'en-US', percentage: 40 }],
+    }))).toBe(true);
+  });
+
+  it('vetoes a positive non-target majority, counting unknown native weight', async () => {
+    for (const nativeLanguages of [
+      [{ language: 'en', percentage: 40 }, { language: 'fr', percentage: 60 }],
+      [{ language: 'en', percentage: 40 }, { percentage: 60 }],
+    ]) {
+      const args = base({ nativeLanguages, detection: detection('en', { reliable: false }) });
+      expect(await canRecoverDominantLanguage(args)).toBe(false);
+      expect(args.detectDetailed).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not require secondary detection for reliable primary plus usable nonconflicting distribution', async () => {
+    const args = base();
+    expect(await canRecoverDominantLanguage(args)).toBe(true);
     expect(args.detectDetailed).not.toHaveBeenCalled();
   });
 
-  it('requires a lowercased raw target match, not a regional alias', async () => {
-    const args = base({ detection: reliable('en-US') });
-    expect(await canRecoverDominantLanguage(args)).toBe(false);
-    expect(args.detectDetailed).not.toHaveBeenCalled();
-  });
-
-  it('rejects reliable mismatching secondary detection even when mixed, including no language', async () => {
-    for (const result of [reliable('fr', { mixedLanguage: true }), reliable(null)]) {
-      const args = base({ detectDetailed: vi.fn(async () => result) });
+  it('requires target secondary evidence when primary is reliable but native distribution is absent or unusable', async () => {
+    for (const nativeLanguages of [[], [{ language: 'en', percentage: 0 }]]) {
+      const args = base({ nativeLanguages });
+      expect(await canRecoverDominantLanguage(args)).toBe(true);
+      expect(args.detectDetailed).toHaveBeenCalledTimes(1);
+    }
+    for (const result of [detection('fr'), { language: null, reliable: true }]) {
+      const args = base({
+        nativeLanguages: [],
+        detectDetailed: vi.fn(async () => result),
+      });
       expect(await canRecoverDominantLanguage(args)).toBe(false);
     }
   });
 
-  it('checks structural share at the exact 75% boundary', async () => {
-    expect(await canRecoverDominantLanguage(base({
-      text: 'abc.你', primarySample: 'abc.你', detection: reliable('en'),
-    }))).toBe(true);
-    const below = base({
-      text: 'ab.你好', primarySample: 'ab.你好', detection: reliable('en'),
-    });
-    expect(await canRecoverDominantLanguage(below)).toBe(false);
-    expect(below.detectDetailed).not.toHaveBeenCalled();
+  it('rejects null primary detection even when native rows point to target and unknown codes', async () => {
+    const nativeLanguages = [{ language: 'en', percentage: 60 }, { language: null, percentage: 40 }];
+    for (const detectionResult of [null, { language: null, reliable: true }]) {
+      const args = base({ detection: detectionResult, nativeLanguages });
+      expect(await canRecoverDominantLanguage(args)).toBe(false);
+      expect(args.detectDetailed).not.toHaveBeenCalled();
+    }
   });
 
-  it('uses only truthy segment languages, counts unreliable languages, and honors 50%/75% boundaries', async () => {
-    const segment = (values) => base({
-      text: 'Hello one. Hello two. Hello three. Hello four.',
-      detection: reliable('en', { mixedLanguage: true }),
-      detectDetailed: vi.fn(async (sample) => {
-        const index = ['Hello one.', 'Hello two.', 'Hello three.', 'Hello four.'].indexOf(sample);
-        return values[index];
-      }),
+  it('denies unchanged filtered samples and requires reliable, nonmixed target corroboration', async () => {
+    const unchanged = base({
+      text: 'Hello there.', nativeLanguages: [],
+      detection: detection('en', { reliable: false, mixedLanguage: true }),
     });
-    const at75 = segment([
-      { language: 'en', reliable: false }, { language: 'en', reliable: false },
-      { language: 'en', reliable: false }, { language: 'fr', reliable: true },
-    ]);
-    expect(await canRecoverDominantLanguage(at75)).toBe(true);
-    const at50 = segment([
-      { language: 'en', reliable: false }, { language: 'fr', reliable: false },
-      { language: null, reliable: false }, {},
-    ]);
-    expect(await canRecoverDominantLanguage(at50)).toBe(false);
-    const missingExcluded = segment([
-      { language: 'en', reliable: false }, { language: 'en', reliable: false }, {}, { language: null },
-    ]);
-    expect(await canRecoverDominantLanguage(missingExcluded)).toBe(true);
-    const below50 = segment([
-      { language: 'en', reliable: false }, { language: 'fr', reliable: false },
-      { language: 'fr', reliable: false }, {},
-    ]);
-    expect(await canRecoverDominantLanguage(below50)).toBe(false);
+    expect(await canRecoverDominantLanguage(unchanged)).toBe(false);
+    const mixed = base({
+      detection: detection('en', { reliable: false }), nativeLanguages: [],
+      detectDetailed: vi.fn(async () => detection('en', { mixedLanguage: true })),
+    });
+    expect(await canRecoverDominantLanguage(mixed)).toBe(false);
+    const wrong = base({
+      detection: detection('en', { reliable: false }), nativeLanguages: [],
+      detectDetailed: vi.fn(async () => detection('en-US')),
+    });
+    expect(await canRecoverDominantLanguage(wrong)).toBe(false);
   });
 
-  it('stops long distinct segment lists when either decision is already bounded', async () => {
-    const text = Array.from({ length: 400 }, (_, index) => `Hello word${index}.`).join(' ');
-    const target = base({
-      text,
-      primarySample: text,
-      detection: reliable('en', { mixedLanguage: true }),
+  it('detects distinct sanitized samples for Arabic text plus a V3 marker', async () => {
+    // With the current filter, a changed sample cannot sanitize back to its primary:
+    // foreign marker letters break the canonical marker, while outside deletions remain.
+    const text = `${'ا'.repeat(40)} @@TI_SEG_sabc123_n1@@`;
+    const primarySample = sanitizeDetectionSample(text);
+    let secondarySample;
+    const detectDetailed = vi.fn(async (sample) => {
+      secondarySample = sample;
+      return detection('ar');
     });
-    expect(await canRecoverDominantLanguage(target)).toBe(true);
-    expect(target.detectDetailed).toHaveBeenCalledTimes(300);
-
-    const contradiction = base({
-      text,
-      primarySample: text,
-      detection: reliable('en', { mixedLanguage: true }),
-      detectDetailed: vi.fn(async () => reliable('fr')),
-      getPreferences: vi.fn(async () => ({ 'latin-script': 'en' })),
-    });
-    expect(await canRecoverDominantLanguage(contradiction)).toBe(false);
-    expect(contradiction.detectDetailed).toHaveBeenCalledTimes(201);
-    expect(contradiction.getPreferences).toHaveBeenCalledTimes(1);
-
-    const withoutPreference = base({
-      text,
-      primarySample: text,
-      detection: reliable('en', { mixedLanguage: true }),
-      detectDetailed: vi.fn(async () => reliable('fr')),
-    });
-    expect(await canRecoverDominantLanguage(withoutPreference)).toBe(false);
-    expect(withoutPreference.detectDetailed).toHaveBeenCalledTimes(101);
-  });
-
-  it('checks every segment when the vote bounds remain undecided', async () => {
-    const text = 'Hello one. Hello two. Hello three.';
     const args = base({
       text,
-      primarySample: text,
-      detection: reliable('en', { mixedLanguage: true }),
-      detectDetailed: vi.fn(async () => ({})),
-      getPreferences: vi.fn(async () => ({ 'latin-script': 'en' })),
-    });
-    expect(await canRecoverDominantLanguage(args)).toBe(true);
-    expect(args.detectDetailed).toHaveBeenCalledTimes(3);
-  });
-
-  it('does not count unknown segment legs toward the two-vote support minimum', async () => {
-    const args = base({
-      text: 'Hello one. Hello two. Hello three.',
-      detection: { language: 'en', reliable: false, mixedLanguage: true },
-      detectDetailed: vi.fn(async (sample) =>
-        sample === 'Hello one.' ? { language: 'en', reliable: false } : {}),
-    });
-    expect(await canRecoverDominantLanguage(args)).toBe(false);
-  });
-
-  it('uses raw case-insensitive target shares and distinguishes native case variants for mixed evidence', async () => {
-    const conflict = base({
-      nativeLanguages: [{ language: 'EN', percentage: '1' }, { language: 'fr', percentage: 2 }],
-    });
-    expect(await canRecoverDominantLanguage(conflict)).toBe(false);
-    const zeroRows = base({ nativeLanguages: [{ language: 'en', percentage: 0 }, { language: 'fr', percentage: 0 }] });
-    expect(await canRecoverDominantLanguage(zeroRows)).toBe(true);
-    const unknownWeight = base({
-      detection: { language: 'en', reliable: true, mixedLanguage: true },
-      nativeLanguages: [{ language: 'en', percentage: 1 }, { percentage: 2 }],
-    });
-    expect(await canRecoverDominantLanguage(unknownWeight)).toBe(false);
-    const caseDistinct = base({
-      text: 'Hello there.', primarySample: 'Hello there.',
-      nativeLanguages: [{ language: 'en', percentage: 0 }, { language: 'EN', percentage: 0 }],
-      detection: { language: 'en', reliable: false },
-      getPreferences: vi.fn(async () => ({ 'latin-script': 'en' })),
-    });
-    expect(await canRecoverDominantLanguage(caseDistinct)).toBe(true);
-  });
-
-  it('preserves quotation and punctuation in the secondary sample', async () => {
-    const args = base({ text: '“Hello there, 你好!”' });
-    await canRecoverDominantLanguage(args);
-    expect(args.detectDetailed).toHaveBeenCalledWith('“Hello there,  !”');
-  });
-
-  it('compares raw cache keys case-sensitively and reuses sanitized byte-identical samples', async () => {
-    const args = base({
-      text: 'Hello there.',
-      primarySample: 'hello there.',
-      detection: { language: 'en', reliable: false },
-      detectDetailed: vi.fn(async () => ({ language: 'en', reliable: false })),
-      getPreferences: vi.fn(async () => ({ 'latin-script': 'en' })),
-    });
-    expect(await canRecoverDominantLanguage(args)).toBe(true);
-    expect(args.detectDetailed).toHaveBeenCalledWith('Hello there.');
-    const equivalent = base({
-      text: 'Hello there.',
-      primarySample: 'Hello there.',
-      detection: { language: 'en', reliable: false },
-      getPreferences: vi.fn(async () => ({ 'latin-script': 'en' })),
-    });
-    expect(await canRecoverDominantLanguage(equivalent)).toBe(true);
-    expect(equivalent.detectDetailed).not.toHaveBeenCalled();
-  });
-
-  it('checks cancellation before and after awaited detections and after preferences', async () => {
-    const calls = [];
-    const args = base({
-      checkCancellation: vi.fn(() => calls.push('check')),
-      detectDetailed: vi.fn(async () => { calls.push('detect'); return reliable('en'); }),
-      getPreferences: vi.fn(async () => { calls.push('preferences'); return {}; }),
-    });
-    await canRecoverDominantLanguage(args);
-    expect(calls).toEqual(['check', 'detect', 'check', 'check']);
-  });
-
-  it('checks cancellation after awaiting preferences', async () => {
-    const calls = [];
-    const args = base({
-      text: 'Hello there.',
-      detection: { language: 'en', reliable: false, mixedLanguage: true },
-      getPreferences: vi.fn(async () => { calls.push('preferences'); return { 'latin-script': 'en' }; }),
-      checkCancellation: vi.fn(() => calls.push('check')),
-    });
-    expect(await canRecoverDominantLanguage(args)).toBe(true);
-    expect(calls).toEqual(['check', 'preferences', 'check', 'check', 'check']);
-  });
-
-  it('rethrows preference failures only when the final decision needs them', async () => {
-    const failure = 0;
-    const needed = base({
-      text: 'Hello there. Bye now.',
-      primarySample: 'Hello there Bye now',
-      detection: { language: 'en', reliable: false, mixedLanguage: true },
-      detectDetailed: vi.fn(async () => ({})),
-      getPreferences: vi.fn(async () => { throw failure; }),
-    });
-    await expect(canRecoverDominantLanguage(needed)).rejects.toBe(failure);
-
-    const laterSupport = base({
-      text: 'Hello one. Hello two. Hello three.',
-      primarySample: 'Hello one. Hello two. Hello three',
-      detection: { language: 'en', reliable: false, mixedLanguage: true },
-      detectDetailed: vi.fn(async () => ({ language: 'en', reliable: false })),
-      getPreferences: vi.fn(async () => { throw new Error('unused preference failure'); }),
-    });
-    expect(await canRecoverDominantLanguage(laterSupport)).toBe(true);
-  });
-
-  it('propagates cancellation raised while a segment detection is pending', async () => {
-    let cancelled = false;
-    const args = base({
-      text: 'Hello there. Bye now.',
-      primarySample: 'Hello there Bye now',
-      detection: { language: 'en', reliable: false, mixedLanguage: true },
-      checkCancellation: vi.fn(() => {
-        if (cancelled) throw new Error('cancelled');
-      }),
-      detectDetailed: vi.fn(async () => {
-        cancelled = true;
-        return reliable('en');
-      }),
-    });
-    await expect(canRecoverDominantLanguage(args)).rejects.toThrow('cancelled');
-  });
-
-  it('rejects structural and native conflicts before invoking secondary or segment detectors', async () => {
-    const args = base({
-      text: 'ab.你好',
-      nativeLanguages: [{ language: 'en', percentage: 0 }, { language: 'fr', percentage: 100 }],
-    });
-    expect(await canRecoverDominantLanguage(args)).toBe(false);
-    expect(args.detectDetailed).not.toHaveBeenCalled();
-  });
-
-  it('does not apply Han preference to Japanese multi-script targets', async () => {
-    const args = base({
-      text: 'こんにちは',
-      target: 'ja',
-      detection: { language: 'ja', reliable: false, mixedLanguage: true },
+      target: 'ar',
+      detection: detection('ar'),
       nativeLanguages: [],
-      primarySample: 'こんにちは',
-      getPreferences: vi.fn(async () => ({ 'chinese-script': 'ja' })),
+      detectDetailed,
     });
-    expect(await canRecoverDominantLanguage(args)).toBe(false);
-    expect(args.getPreferences).not.toHaveBeenCalled();
+
+    expect(await canRecoverDominantLanguage(args)).toBe(true);
+    expect(primarySample).toBe('ا'.repeat(40));
+    expect(secondarySample).not.toBe(text);
+    expect(sanitizeDetectionSample(secondarySample)).toBe(`${'ا'.repeat(40)} @@ _ _ 123_ 1@@`);
+    expect(sanitizeDetectionSample(secondarySample)).not.toBe(primarySample);
+    expect(detectDetailed).toHaveBeenCalledWith(secondarySample);
+    expect(args.detectDetailed).toHaveBeenCalledTimes(1);
   });
 
-  it('skips preference lookup when detector support already succeeds', async () => {
+  it('checks cancellation around awaited secondary detection', async () => {
+    const calls = [];
     const args = base({
-      getPreferences: vi.fn(async () => ({})),
+      detection: detection('en', { reliable: false }),
+      checkCancellation: vi.fn(() => calls.push('check')),
+      detectDetailed: vi.fn(async () => { calls.push('detect'); return detection(); }),
     });
     expect(await canRecoverDominantLanguage(args)).toBe(true);
-    expect(args.getPreferences).not.toHaveBeenCalled();
+    expect(calls).toEqual(['check', 'detect', 'check']);
   });
 });

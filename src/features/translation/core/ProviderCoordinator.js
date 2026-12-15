@@ -8,7 +8,7 @@ import { ProviderTypes, nameToRegistryId } from "@/features/translation/provider
 import { findProviderById } from "@/features/translation/providers/ProviderManifest.js";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
-import { LanguageSwappingService } from "@/features/translation/providers/LanguageSwappingService.js";
+import { LanguageSwappingService, readBilingualEnabledForMode } from "@/features/translation/providers/LanguageSwappingService.js";
 import { LanguageDetectionService, isTrustedSourceDetection } from "@/shared/services/LanguageDetectionService.js";
 import { isStructuredBatchMode } from "@/features/translation/utils/translationModeHelper.js";
 import { AIResponseParser } from "@/features/translation/providers/utils/AIResponseParser.js";
@@ -83,8 +83,7 @@ export class ProviderCoordinator {
           return typeof item === 'string' ? item : '';
         });
         
-        // Join and limit the sample size to prevent massive strings causing performance issues
-        // 500 characters bounds the native language-detection sample.
+        // Keep the legacy detection cap for batches and ineligible requests.
         sampleText = extractedTexts.join(' ').substring(0, 500);
       } else if (typeof text === 'string') {
         sampleText = text.substring(0, 500);
@@ -102,8 +101,20 @@ export class ProviderCoordinator {
 
       // Only AUTO uses detection for source resolution. For explicit inputs the
       // swap service may detect solely to choose interactive direction.
+      let bilingualEnabled;
+      if (recoveryScope && supportsBilingual) {
+        try {
+          bilingualEnabled = await readBilingualEnabledForMode(options.originalMode || mode);
+        } catch {
+          // A settings error disables swapping, but does not prevent ordinary AUTO resolution.
+          logger.warn('[Coordinator] Could not read Bilingual settings');
+          bilingualEnabled = false;
+        }
+        checkCancellation();
+        if (bilingualEnabled) sampleText = text;
+      }
       let nativeLanguages;
-      const canTryRecovery = recoveryScope && supportsBilingual;
+      const canTryRecovery = bilingualEnabled === true;
       const detection = !pagePerItemAutoDetection && !mixedLanguageRisk && !languagePairResolved && autoSource
         ? await LanguageDetectionService.detectDetailed(sampleText, {
           url: options.url,
@@ -129,6 +140,7 @@ export class ProviderCoordinator {
             providerName, 
             mode: translateMode,
             originalMode: options.originalMode, // Prioritize original interaction mode
+            bilingualEnabled,
             ...(autoSource && { detection }),
             ...(subtitle && { requireTrustedDetection: true }),
             ...(canTryRecovery && { recovery: { text, nativeLanguages, checkCancellation } }),
