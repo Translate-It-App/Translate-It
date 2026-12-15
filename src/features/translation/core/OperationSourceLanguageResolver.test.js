@@ -279,6 +279,24 @@ describe('OperationSourceLanguageResolver', () => {
     expect(result.bypassReason).toBe(SOURCE_RESOLUTION_BYPASS_REASONS.MIXED_LANGUAGE_RISK);
   });
 
+  it('keeps AUTO and denies first-batch bypass for representative Malayalam and Kannada items', async () => {
+    detectDetailed.mockResolvedValue(detection('ml', 'high', 'statistical', true, 100));
+
+    const result = await resolveOperationSourceLanguage({
+      items: ['മലയാളം', 'ಕನ್ನಡ'],
+      targetLanguage: 'ml',
+    });
+
+    expect(result).toMatchObject({
+      detectedSourceLanguage: 'ml',
+      effectiveSourceLanguage: 'auto',
+      mixedLanguageRisk: true,
+      canBypassSequentialGate: false,
+      bypassReason: SOURCE_RESOLUTION_BYPASS_REASONS.MIXED_LANGUAGE_RISK,
+    });
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
+  });
+
   it('denies bypass when one representative item mixes writing systems', async () => {
     detectDetailed.mockResolvedValue(detection('en', 'high', 'statistical', true, 98));
     const result = await resolveOperationSourceLanguage({

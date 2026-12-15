@@ -105,6 +105,25 @@ describe('LanguageSwappingService', () => {
     await expect(swap(text, 'auto', target)).resolves.toEqual(['auto', target]);
   });
 
+  it('does not reverse reliable Malayalam evidence for mixed Malayalam and Kannada input', async () => {
+    nativeDetect.mockResolvedValue(native(true, ['ml', 100]));
+
+    await expect(swap('മലയാളം ಕನ್ನಡ', 'auto', 'ml', 'auto')).resolves.toEqual(['auto', 'ml']);
+  });
+
+  it('preserves reversal for pure Malayalam and leaves dominant-language recovery authoritative', async () => {
+    nativeDetect.mockResolvedValue(native(true, ['ml', 100]));
+
+    await expect(swap('മലയാളം', 'auto', 'ml', 'auto')).resolves.toEqual(['ml', 'en']);
+    await expect(swap('മലയാളം മലയാളം ಕನ್ನಡ', 'auto', 'ml', 'auto', {
+      recovery: {
+        text: 'മലയാളം മലയാളം ಕನ್ನಡ',
+        nativeLanguages: native(true, ['ml', 100]).languages,
+        checkCancellation: vi.fn(),
+      },
+    })).resolves.toEqual(['ml', 'en']);
+  });
+
   it.each([Select_Element, PDF])('keeps %s strict', async (mode) => {
     nativeDetect.mockResolvedValue(native(false, ['fa', 100]));
     getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });
