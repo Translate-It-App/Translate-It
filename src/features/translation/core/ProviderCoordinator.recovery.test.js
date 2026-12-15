@@ -243,13 +243,36 @@ describe('ProviderCoordinator dominant-language recovery integration', () => {
     ['missing', undefined, false],
     ['disabled', false, false],
     ['enabled', true, true],
-  ])('applies Mobile recovery mode when its allowlist setting is %s', async (_label, enabled, expected) => {
+  ])('applies Mobile recovery with global Bilingual enabled when its mode setting is %s', async (_label, enabled, expected) => {
+    settings.enabled.mockResolvedValue(true);
     settings.modes.mockResolvedValue(enabled === undefined ? {} : { [TranslationMode.Mobile_Translate]: enabled });
     const result = await providerCoordinator.execute(
       provider, sample, AUTO_DETECT_VALUE, 'fa', { mode: TranslationMode.Mobile_Translate },
     );
     expect(result.sourceLanguage).toBe(expected ? 'fa' : AUTO_DETECT_VALUE);
     expect(result.targetLanguage).toBe(expected ? 'en' : 'fa');
+  });
+
+  it('does not swap Mobile AUTO direction when global Bilingual is disabled', async () => {
+    settings.enabled.mockResolvedValue(false);
+    settings.modes.mockResolvedValue({ [TranslationMode.Mobile_Translate]: true });
+
+    const result = await providerCoordinator.execute(
+      provider, sample, AUTO_DETECT_VALUE, 'fa', { mode: TranslationMode.Mobile_Translate },
+    );
+
+    expect(result).toMatchObject({ sourceLanguage: AUTO_DETECT_VALUE, targetLanguage: 'fa' });
+  });
+
+  it('keeps an explicit Mobile source pair unchanged', async () => {
+    settings.modes.mockResolvedValue({ [TranslationMode.Mobile_Translate]: true });
+
+    const result = await providerCoordinator.execute(
+      provider, sample, 'de', 'fa', { mode: TranslationMode.Mobile_Translate },
+    );
+
+    expect(provider._batchTranslate.mock.calls[0].slice(0, 3)).toEqual([[sample], 'de', 'fa']);
+    expect(result).toMatchObject({ sourceLanguage: 'de', targetLanguage: 'fa' });
   });
 
   it('dispatches Screen Capture through the traditional provider with the recovered pair', async () => {

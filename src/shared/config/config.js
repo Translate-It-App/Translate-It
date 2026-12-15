@@ -331,6 +331,7 @@ export const CONFIG = {
     [TranslationMode.PDF]: false,
     [TranslationMode.Dictionary_Translation]: true,
     [TranslationMode.ScreenCapture]: true,
+    [TranslationMode.Mobile_Translate]: true,
     [TranslationMode.MouseHover]: true
   },
   // --- Whole Page Translation Settings Getters ---

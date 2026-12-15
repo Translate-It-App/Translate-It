@@ -21,6 +21,7 @@ export const useMobileStore = defineStore('mobile', () => {
     translation: '',
     sourceLang: 'auto',
     targetLang: 'en',
+    translationTargetLanguage: null,
     isLoading: false,
     error: null,
     mode: null
@@ -114,6 +115,9 @@ export const useMobileStore = defineStore('mobile', () => {
     logger.debug('Updating selection data', data);
     inputRecoveryDraft.value = null
     selectionData.value = { ...selectionData.value, ...data }
+    if (Object.hasOwn(data, 'translation') && !Object.hasOwn(data, 'translationTargetLanguage')) {
+      selectionData.value.translationTargetLanguage = null
+    }
   }
 
   const resetSelectionData = () => {
@@ -124,6 +128,7 @@ export const useMobileStore = defineStore('mobile', () => {
       translation: '',
       sourceLang: 'auto',
       targetLang: 'en',
+      translationTargetLanguage: null,
       isLoading: false,
       error: null,
       mode: null

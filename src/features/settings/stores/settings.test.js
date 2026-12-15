@@ -1840,6 +1840,20 @@ describe('Settings Store', () => {
       .toBe(CONFIG.BILINGUAL_TRANSLATION_MODES[TranslationMode.PDF]);
   });
 
+  it('persists the Mobile Bilingual mode through the normal settings save', async () => {
+    const store = useSettingsStore();
+    store.updateSettingLocally('BILINGUAL_TRANSLATION_MODES', {
+      ...store.settings.BILINGUAL_TRANSLATION_MODES,
+      [TranslationMode.Mobile_Translate]: true,
+    });
+
+    expect(storageManager.set).not.toHaveBeenCalled();
+    await store.saveAllSettings();
+
+    expect(storageManager.set.mock.calls.at(-1)[0].BILINGUAL_TRANSLATION_MODES[TranslationMode.Mobile_Translate])
+      .toBe(true);
+  });
+
   it('should include CONTEXT_MENU_VISIBILITY.PAGE_CONTEXT_PDF_TRANSLATOR with the CONFIG default', () => {
     const store = useSettingsStore();
     expect(store.settings.CONTEXT_MENU_VISIBILITY.PAGE_CONTEXT_PDF_TRANSLATOR)

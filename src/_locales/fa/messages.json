@@ -3283,6 +3283,9 @@
   "bilingual_mode_mouse_hover_label": {
     "message": "ترجمه با نگه داشتن ماوس"
   },
+  "bilingual_mode_mobile_translate_label": {
+    "message": "ترجمه موبایل"
+  },
   "bilingual_mode_select_element_label": {
     "message": "انتخاب المان"
   },

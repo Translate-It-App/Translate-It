@@ -3285,6 +3285,9 @@
   "bilingual_mode_mouse_hover_label": {
     "message": "マウスオーバー翻訳"
   },
+  "bilingual_mode_mobile_translate_label": {
+    "message": "モバイル翻訳"
+  },
   "bilingual_mode_select_element_label": {
     "message": "要素を選択"
   },

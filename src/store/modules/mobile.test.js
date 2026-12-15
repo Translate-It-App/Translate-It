@@ -74,4 +74,22 @@ describe('mobile store', () => {
     store.updateSelectionData({ text: 'selected text' });
     expect(store.takeInputRecoveryDraft()).toBeNull();
   });
+
+  it('clears stale translation language metadata when replacing or resetting a result', () => {
+    const store = useMobileStore();
+    store.updateSelectionData({
+      translation: 'English result',
+      translationTargetLanguage: 'en',
+    });
+
+    store.updateSelectionData({ translation: 'replacement' });
+    expect(store.selectionData.translationTargetLanguage).toBeNull();
+
+    store.updateSelectionData({
+      translation: 'English result',
+      translationTargetLanguage: 'en',
+    });
+    store.resetSelectionData();
+    expect(store.selectionData.translationTargetLanguage).toBeNull();
+  });
 });

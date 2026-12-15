@@ -217,8 +217,9 @@
               <div class="bilingual-modes-list">
                 <BaseCheckbox
                   v-for="mode in visibleBilingualModes"
+                  :id="mode === TranslationMode.Mobile_Translate ? 'BILINGUAL_MODE_MOBILE_TRANSLATE' : undefined"
                   :key="mode"
-                  :model-value="bilingualTranslationModes[mode]"
+                  :model-value="bilingualTranslationModes[mode] === true"
                   :label="modeLabels[mode]"
                   class="mode-checkbox"
                   @update:model-value="updateBilingualMode(mode, $event)"
@@ -446,13 +447,14 @@ const navigateToProviderSettings = () => {
 
 // --- Bilingual Logic ---
 
-const visibleBilingualModes = [TranslationMode.Selection, TranslationMode.MouseHover, TranslationMode.Select_Element, TranslationMode.Field, TranslationMode.Popup_Translate]
+const visibleBilingualModes = [TranslationMode.Selection, TranslationMode.MouseHover, TranslationMode.Select_Element, TranslationMode.Field, TranslationMode.Popup_Translate, TranslationMode.Mobile_Translate]
 const modeLabels = computed(() => ({
   [TranslationMode.Selection]: t('bilingual_mode_selection_label'),
   [TranslationMode.MouseHover]: t('bilingual_mode_mouse_hover_label'),
   [TranslationMode.Select_Element]: t('bilingual_mode_select_element_label'),
   [TranslationMode.Field]: t('bilingual_mode_field_label'),
   [TranslationMode.Popup_Translate]: t('bilingual_mode_popup_label'),
+  [TranslationMode.Mobile_Translate]: t('bilingual_mode_mobile_translate_label'),
 }))
 
 const bilingualTranslationModes = computed(() => settingsStore.settings?.BILINGUAL_TRANSLATION_MODES || {})

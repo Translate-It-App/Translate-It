@@ -3,7 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { reactive, ref, nextTick } from 'vue';
 import LanguagesTab from './LanguagesTab.vue';
 import { getDeepLLanguageIdentity, normalizeDeepLLanguageCatalog } from '@/features/translation/providers/DeepLLanguageDiscovery.js';
-
+import { CONFIG, TranslationMode } from '@/shared/config/config.js';
 // Mock vue-router (useRouter for the tab, useRoute/useRouter for the mocked highlight manager path)
 const pushMock = vi.fn();
 vi.mock('vue-router', () => ({
@@ -118,12 +118,12 @@ vi.mock('@/shared/logging/logger.js', () => ({
 }));
 
 const mountedWrappers = [];
-const mountTab = () => {
+const mountTab = ({ checkboxStub } = {}) => {
   const wrapper = mount(LanguagesTab, {
     global: {
       stubs: {
         // LanguageDropdown/ProviderSelector come from the module mocks above
-        BaseCheckbox: { template: '<div class="checkbox-stub" />' },
+        BaseCheckbox: checkboxStub || { template: '<div class="checkbox-stub" />' },
         BaseSelect: { template: '<div class="select-stub" />' },
         BaseAccordion: {
           template: '<div class="accordion-stub"><slot name="header" /><slot name="content" /><slot /></div>'
@@ -148,6 +148,7 @@ describe('LanguagesTab.vue - DeepL language metadata', () => {
     mockSettingsStore.settings.TARGET_LANGUAGE = 'fa';
     mockSettingsStore.settings.DEEPL_API_KEY = 'test-key';
     mockSettingsStore.settings.DEEPL_API_TIER = 'free';
+    mockSettingsStore.settings.BILINGUAL_TRANSLATION_MODES = {};
     mockSettingsStore.deepLLanguageCapabilities = { status: 'idle', identity: null, catalog: null, fetchedAt: null, error: null };
     mockSettingsStore.isSettingsValid = true;
     mockValidateSettings.mockReturnValue({ isValid: true, errors: [] });
@@ -171,6 +172,33 @@ describe('LanguagesTab.vue - DeepL language metadata', () => {
     await flushPromises();
 
     expect(highlightMocks.highlightElement).toHaveBeenCalledWith('TARGET_LANGUAGE');
+  });
+
+  it('shows Mobile Translation and saves its mode through the settings store', async () => {
+    mockSettingsStore.settings.BILINGUAL_TRANSLATION_MODES = {
+      ...CONFIG.BILINGUAL_TRANSLATION_MODES,
+    };
+    const wrapper = mountTab({
+      checkboxStub: {
+        props: ['id', 'modelValue', 'label'],
+        emits: ['update:modelValue'],
+        template: '<button :id="id" :aria-label="label" :aria-pressed="modelValue" @click="$emit(\'update:modelValue\', !modelValue)" />',
+      },
+    });
+    await flushPromises();
+
+    const mobileToggle = wrapper.find('[aria-label="bilingual_mode_mobile_translate_label"]');
+    expect(mobileToggle.exists()).toBe(true);
+    expect(mobileToggle.attributes('id')).toBe('BILINGUAL_MODE_MOBILE_TRANSLATE');
+    expect(wrapper.findAll('.mode-checkbox').filter((checkbox) => checkbox.attributes('id')))
+      .toHaveLength(1);
+    expect(mobileToggle.attributes('aria-pressed')).toBe('true');
+    await mobileToggle.trigger('click');
+
+    expect(mockUpdateSettingLocally).toHaveBeenCalledWith('BILINGUAL_TRANSLATION_MODES', {
+      ...CONFIG.BILINGUAL_TRANSLATION_MODES,
+      [TranslationMode.Mobile_Translate]: false,
+    });
   });
 
   it('highlights SOURCE_LANGUAGE when feedback focus is source or absent', async () => {    mountTab();

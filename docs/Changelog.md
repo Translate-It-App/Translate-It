@@ -1,3 +1,11 @@
+#### Unreleased
+
+##### Added
+
+- Added bilingual (swap) support for [mobile](#/languages?highlight=BILINGUAL_MODE_MOBILE_TRANSLATE).
+
+---
+
 #### v1.31.0 – Released on December 10, 2026
 
 ##### Added

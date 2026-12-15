@@ -142,7 +142,7 @@
         <TranslationDisplay
           mode="mobile"
           :content="resultText"
-          :target-language="targetLang"
+          :target-language="translationTargetLanguage || targetLang"
           :is-loading="isLoading"
           :tts-status="tts.ttsState.value"
           :error="isError ? resultText : ''"
@@ -250,6 +250,11 @@ const resultText = ref(
     mobileStore.selectionData.translation ||
     "",
 );
+const translationTargetLanguage = ref(
+  !mobileStore.selectionData.error && mobileStore.selectionData.translation
+    ? mobileStore.selectionData.translationTargetLanguage || null
+    : null,
+);
 const resultMode = ref(mobileStore.selectionData.mode || null);
 const isError = ref(!!mobileStore.selectionData.error);
 
@@ -350,6 +355,7 @@ const handleTranslate = async () => {
   if (!inputText.value || isLoading.value) return;
   isLoading.value = true;
   isError.value = false;
+  const requestTargetLanguage = targetLang.value;
 
   // Generate a unique message ID for this request
   currentMessageId.value = `mobile-input-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
@@ -365,7 +371,7 @@ const handleTranslate = async () => {
     const payload = {
       text: inputText.value,
       sourceLanguage: sourceLang.value,
-      targetLanguage: targetLang.value,
+      targetLanguage: requestTargetLanguage,
       provider: currentProvider.value,
       isExplicitProvider: isExplicitProvider.value,
       mode: TranslationMode.Mobile_Translate,
@@ -381,15 +387,23 @@ const handleTranslate = async () => {
       if (translated) {
         logger.debug("Manual translation successful");
         resultText.value = translated;
+        translationTargetLanguage.value =
+          resultData.targetLanguage || requestTargetLanguage;
         resultMode.value = resultData.mode;
 
         // Update store for persistence across view changes
         mobileStore.updateSelectionData({
           translation: translated,
+          translationTargetLanguage: translationTargetLanguage.value,
           mode: resultData.mode,
         });
       } else {
         logger.info("Manual translation returned empty result");
+        translationTargetLanguage.value = null;
+        mobileStore.updateSelectionData({
+          translation: "",
+          translationTargetLanguage: null,
+        });
         resultText.value = t(
           "mobile_input_no_result_error",
           "No translation found.",
@@ -423,6 +437,7 @@ const handleTranslate = async () => {
       }
 
       isError.value = true;
+      translationTargetLanguage.value = null;
       logger.error("Manual translation failed", { error: message });
       resultText.value = message;
     }
@@ -453,6 +468,7 @@ const handleTranslate = async () => {
         return;
       }
       isError.value = true;
+      translationTargetLanguage.value = null;
       logger.error("Manual translation exception", { error: message });
       resultText.value = message;
       return;
@@ -460,6 +476,7 @@ const handleTranslate = async () => {
 
     // Local/non-translation error: preserve existing presentation.
     isError.value = true;
+    translationTargetLanguage.value = null;
     const errorInfo = await getErrorForDisplay(error, "mobile-input");
     logger.error("Manual translation exception", { error: errorInfo.message });
     resultText.value = errorInfo.message;
@@ -510,7 +527,8 @@ const onTextCopied = () => {
 };
 const onSpeak = async (data) => {
   const text = data?.text || resultText.value;
-  const lang = data?.language || targetLang.value;
+  const lang =
+    data?.language || translationTargetLanguage.value || targetLang.value;
   const isDict = data?.isDictionary ?? isDictionary.value;
   if (text) await tts.speak(text, lang, { isDictionary: isDict });
 };
