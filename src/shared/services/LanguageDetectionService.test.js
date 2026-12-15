@@ -629,18 +629,21 @@ describe('LanguageDetectionService - detailed detection contract', () => {
     expect(isTrustedSourceDetection(result)).toBe(false);
   });
 
-  it('rejects Swedish detection on Hebrew text without inventing a preference fallback', async () => {
-    mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'sv', percentage: 100 }] });
+  it.each(['af', 'ca', 'cs', 'da', 'et', 'fi', 'hr', 'hu', 'lt', 'lv', 'no', 'pl', 'sk', 'sl', 'sq', 'sv', 'vi'])(
+    'rejects reliable %s detection on Hebrew text without inventing a preference fallback',
+    async (language) => {
+      mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language, percentage: 100 }] });
 
-    const result = await LanguageDetectionService.detectDetailed('עברית');
+      const result = await LanguageDetectionService.detectDetailed('עברית');
 
-    expect(result).toMatchObject({
-      language: null,
-      confidence: DETECTION_CONFIDENCE.UNKNOWN,
-      provenance: DETECTION_PROVENANCE.UNKNOWN,
-    });
-    expect(isTrustedSourceDetection(result)).toBe(false);
-  });
+      expect(result).toMatchObject({
+        language: null,
+        confidence: DETECTION_CONFIDENCE.UNKNOWN,
+        provenance: DETECTION_PROVENANCE.UNKNOWN,
+      });
+      expect(isTrustedSourceDetection(result)).toBe(false);
+    },
+  );
 
   it('uses only the existing advisory preference after rejecting an incompatible new mapping', async () => {
     mockDetectLanguage.mockResolvedValue({ isReliable: true, languages: [{ language: 'sv', percentage: 100 }] });
