@@ -123,16 +123,20 @@ vi.mock('@/utils/dom/DomDirectionManager.js', () => ({
   BIDI_MARKS: { RLM: '\u200f', LRM: '\u200e' }
 }));
 
-vi.mock('./DomTranslatorUtils.js', () => ({
-  collectTextNodes: vi.fn((el) => [
-    { node: el.firstChild, text: 'Hello', uid: 'n1', blockId: 'b1', role: 'div' }
-  ]),
-  collectBlockGroups: vi.fn((el) => [
-    { id: 'n1', blockId: 'g1', text: 'Hello', leadingWS: '', trailingWS: '', preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['div'], mode: 'standard', node: el.firstChild }
-  ]),
-  generateElementId: vi.fn(() => 'test-el-id'),
-  extractContextMetadata: vi.fn(() => ({ contextSummary: 'test context' }))
-}));
+vi.mock('./DomTranslatorUtils.js', async () => {
+  const actual = await vi.importActual('./DomTranslatorUtils.js');
+  return {
+    ...actual,
+    collectTextNodes: vi.fn((el) => [
+      { node: el.firstChild, text: 'Hello', uid: 'n1', blockId: 'b1', role: 'div' }
+    ]),
+    collectBlockGroups: vi.fn((el) => [
+      { id: 'n1', blockId: 'g1', text: 'Hello', leadingWS: '', trailingWS: '', preWhitespace: false, directionHint: 'ltr', inlineParentTags: ['div'], mode: 'standard', node: el.firstChild }
+    ]),
+    generateElementId: vi.fn(() => 'test-el-id'),
+    extractContextMetadata: vi.fn(() => ({ contextSummary: 'test context' }))
+  };
+});
 
 vi.mock('./DomTranslatorState.js', async () => {
   const actual = await vi.importActual('./DomTranslatorState.js');
@@ -731,6 +735,7 @@ describe('DomTranslatorAdapter', () => {
           data: expect.objectContaining({
             sourceLanguage: 'auto',
             selectionPreferenceEligible: true,
+            operationDetectionInput: 'Hello',
           })
         })
       );
@@ -3325,8 +3330,9 @@ describe('DomTranslatorAdapter', () => {
 
       const { applyElementDirection, applyNodeDirection } = await import('@/utils/dom/DomDirectionManager.js');
 
-      await adapter.translateElement(testElement, { targetLanguage: 'fa' });
-      
+      const result = await adapter.translateElement(testElement, { targetLanguage: 'fa' });
+      expect(result).toMatchObject({ success: true, targetLanguage: 'ja' });
+
       // The accepted result uses the stream's effective target, not the request override.
       expect(applyNodeDirection).toHaveBeenCalledWith(
         expect.anything(),

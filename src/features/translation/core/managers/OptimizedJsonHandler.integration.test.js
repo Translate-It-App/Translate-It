@@ -14,6 +14,7 @@ vi.mock('webextension-polyfill', () => ({
     runtime: { getBrowserInfo: vi.fn(), getManifest: () => ({ version: '1.0.0' }) },
     storage: { local: { get: vi.fn(), set: vi.fn() } },
     tabs: { sendMessage: vi.fn() },
+    i18n: { detectLanguage: vi.fn() },
   },
 }));
 
@@ -71,7 +72,8 @@ import { rateLimitManager } from '@/features/translation/core/RateLimitManager.j
 import { LanguageSwappingService } from '@/features/translation/providers/LanguageSwappingService.js';
 import { LanguageDetectionService } from '@/shared/services/LanguageDetectionService.js';
 import { proxyManager } from '@/shared/proxy/ProxyManager.js';
-import { TranslationMode, getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync } from '@/shared/config/config.js';
+import browser from 'webextension-polyfill';
+import { TranslationMode, getAIConversationHistoryEnabledAsync, getBilingualTranslationEnabledAsync, getBilingualTranslationModesAsync } from '@/shared/config/config.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 
 // 'select-element' is the real MessageContexts.SELECT_ELEMENT value that
@@ -90,6 +92,15 @@ class RecordingProvider extends BaseProvider {
   async _batchTranslate(texts, sourceLang, targetLang) {
     this.batchCalls.push([sourceLang, targetLang, texts.slice()]);
     return texts.map((text) => `[tr]${typeof text === 'object' ? (text.t ?? text.text) : text}`);
+  }
+}
+
+class RecordingAIProvider extends RecordingProvider {
+  static isAI = true;
+
+  constructor() {
+    super();
+    this.providerName = 'OpenAI';
   }
 }
 
@@ -146,9 +157,9 @@ class CircuitFailureProvider extends BaseProvider {
   }
 }
 
-function buildHarness() {
-  const provider = new RecordingProvider();
-  const abortController = {
+function buildHarness(ProviderClass = RecordingProvider, { abortController: suppliedAbortController } = {}) {
+  const provider = new ProviderClass();
+  const abortController = suppliedAbortController ?? {
     signal: {
       aborted: false,
       addEventListener: vi.fn(),
@@ -180,41 +191,47 @@ function buildHarness() {
     provider,
     handler: new OptimizedJsonHandler(),
     engine,
+    abortController,
     swapSpy,
     detectSpy,
     translateSpy,
   };
 }
 
-function runOperation({ provider, handler, engine }) {
+function runOperation({ provider, handler, engine, operationDetectionInput, text, sender = {} }) {
   return handler.execute(
     engine,
     {
-      text: JSON.stringify(['hello world one', 'hello world two']),
+      text: text ?? JSON.stringify(['hello world one', 'hello world two']),
       sourceLanguage: 'auto',
       targetLanguage: 'fa',
       mode: TranslationMode.Select_Element,
       messageId: 'msg-integration',
       sessionId: 'sess-integration',
       options: {},
+      operationDetectionInput,
     },
     provider,
     'auto',
     'fa',
     'msg-integration',
-    {},
+    sender,
   );
 }
 
 describe('OptimizedJsonHandler → ProviderCoordinator integration', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resolveOperationSourceLanguage.mockReset();
+    browser.i18n.detectLanguage.mockReset();
+    browser.tabs.sendMessage.mockClear();
     resolveOperationSourceLanguage.mockResolvedValue({
       canBypassSequentialGate: false,
       bypassReason: 'LOW_CONFIDENCE',
     });
     getBilingualTranslationEnabledAsync.mockResolvedValue(false);
     getBilingualTranslationModesAsync.mockResolvedValue({});
+    getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
   });
 
   it('runs one trusted detection and one swap entry on batch 1 when bilingual is enabled', async () => {
@@ -251,6 +268,181 @@ describe('OptimizedJsonHandler → ProviderCoordinator integration', () => {
     });
   });
 
+  it.each([false, true])('keeps an operation-level recovered pair across batches (history=%s) without bypassing first-batch sequencing', async (historyEnabled) => {
+    getAIConversationHistoryEnabledAsync.mockResolvedValue(historyEnabled);
+    resolveOperationSourceLanguage.mockResolvedValue({
+      canBypassSequentialGate: false,
+      bypassReason: 'MIXED_LANGUAGE_RISK',
+      mixedLanguageRisk: true,
+      directionRecoveryApplied: true,
+      recoveredPair: { sourceLanguage: 'fa', targetLanguage: 'en' },
+    });
+    const { provider, handler, engine, swapSpy, detectSpy, translateSpy } = buildHarness();
+
+    const result = await runOperation({ provider, handler, engine });
+
+    expect(result.success).toBe(true);
+    expect(translateSpy).toHaveBeenCalledTimes(2);
+    expect(provider.batchCalls).toHaveLength(2);
+    provider.batchCalls.forEach(([source, target]) => {
+      expect([source, target]).toEqual(['fa', 'en']);
+    });
+    expect(translateSpy.mock.calls.map(([, source, target, options]) => [
+      source, target, options.languagePairResolved,
+    ])).toEqual([
+      ['fa', 'en', true],
+      ['fa', 'en', true],
+    ]);
+    expect(swapSpy).not.toHaveBeenCalled();
+    expect(detectSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['original Persian Language reproduction', 'این یک آزمایش برای جابه‌جایی Language می‌باشد.', ['این یک آزمایش برای جابه‌جایی Language می‌باشد.']],
+    ['inline-formatted eligible units', 'این یک آزمایش برای جابه‌جایی Language می‌باشد.', ['این یک آزمایش برای جابه‌جایی ', 'Language', ' می‌باشد.']],
+  ])('recovers real Select Element direction for %s and keeps one pair through ordered batches', async (_label, fullInput, units) => {
+    const { resolveOperationSourceLanguage: realResolver } = await vi.importActual('@/features/translation/core/OperationSourceLanguageResolver.js');
+    resolveOperationSourceLanguage.mockImplementation(realResolver);
+    getBilingualTranslationEnabledAsync.mockResolvedValue(true);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [SELECT_ELEMENT_MODE]: true });
+
+    const { provider, handler, engine, swapSpy, detectSpy, translateSpy } = buildHarness();
+    detectSpy.mockRestore();
+    engine.createIntelligentBatches.mockImplementation((segments) => segments.map((segment) => [segment]));
+    const firstBatchStarted = deferred();
+    const releaseFirstBatch = deferred();
+    const originalBatchTranslate = provider._batchTranslate.bind(provider);
+    provider._batchTranslate = async (...args) => {
+      if (provider.batchCalls.length === 0) {
+        firstBatchStarted.resolve();
+        await releaseFirstBatch.promise;
+      }
+      return originalBatchTranslate(...args);
+    };
+    browser.i18n.detectLanguage.mockImplementation(async (sample) => {
+      if (sample === fullInput) {
+        return { isReliable: false, languages: [{ language: 'fa', percentage: 70 }, { language: 'en', percentage: 30 }] };
+      }
+      return { isReliable: true, languages: [{ language: 'fa', percentage: 100 }] };
+    });
+
+    const execution = runOperation({
+      provider,
+      handler,
+      engine,
+      operationDetectionInput: fullInput,
+      text: JSON.stringify(units),
+      sender: { tab: { id: 42 }, frameId: 3 },
+    });
+    await firstBatchStarted.promise;
+    expect(translateSpy).toHaveBeenCalledTimes(1);
+    expect(translateSpy.mock.calls[0].slice(1, 3)).toEqual(['fa', 'en']);
+    expect(translateSpy.mock.calls[0][3]).toMatchObject({ languagePairResolved: true, mixedLanguageRisk: true });
+    expect(provider.batchCalls).toHaveLength(0);
+    releaseFirstBatch.resolve();
+
+    const result = await execution;
+    expect(result.success).toBe(true);
+    expect(translateSpy).toHaveBeenCalledTimes(units.length);
+    expect(translateSpy.mock.calls.map(([, source, target, options]) => [
+      source, target, options.languagePairResolved, options.mixedLanguageRisk,
+    ])).toEqual(Array.from({ length: units.length }, () => ['fa', 'en', true, true]));
+    expect(provider.batchCalls).toHaveLength(units.length);
+    provider.batchCalls.forEach(([source, target]) => expect([source, target]).toEqual(['fa', 'en']));
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(units.length);
+    browser.tabs.sendMessage.mock.calls.forEach(([tabId, message, frame]) => {
+      expect(tabId).toBe(42);
+      expect(frame).toEqual({ frameId: 3 });
+      expect(message.data).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
+    });
+    expect(swapSpy).toHaveBeenCalledTimes(1);
+    expect(browser.i18n.detectLanguage).toHaveBeenCalledTimes(2);
+
+    const resolution = await resolveOperationSourceLanguage.mock.results[0].value;
+    expect(resolution).toMatchObject({
+      effectiveSourceLanguage: 'fa',
+      effectiveTargetLanguage: 'en',
+      directionRecoveryApplied: true,
+      recoveredPair: { sourceLanguage: 'fa', targetLanguage: 'en' },
+      mixedLanguageRisk: true,
+      canBypassSequentialGate: false,
+      detection: { provenance: 'statistical', reliable: false, mixedLanguage: true },
+    });
+    expect(result).toMatchObject({ sourceLanguage: 'fa', targetLanguage: 'en' });
+  });
+
+  it('does not dispatch or return a stale pair when cancelled during secondary recovery detection', async () => {
+    const { resolveOperationSourceLanguage: realResolver } = await vi.importActual('@/features/translation/core/OperationSourceLanguageResolver.js');
+    resolveOperationSourceLanguage.mockImplementation(realResolver);
+    getBilingualTranslationEnabledAsync.mockResolvedValue(true);
+    getBilingualTranslationModesAsync.mockResolvedValue({ [SELECT_ELEMENT_MODE]: true });
+    const fullInput = 'این یک آزمایش برای جابه‌جایی Language می‌باشد.';
+    const secondaryDetection = deferred();
+    const { provider, handler, engine, abortController, detectSpy, translateSpy } = buildHarness(
+      RecordingProvider,
+      { abortController: new AbortController() },
+    );
+    detectSpy.mockRestore();
+    browser.i18n.detectLanguage.mockImplementation((sample) => {
+      if (sample === fullInput) {
+        return Promise.resolve({ isReliable: false, languages: [{ language: 'fa', percentage: 70 }, { language: 'en', percentage: 30 }] });
+      }
+      return secondaryDetection.promise;
+    });
+
+    const execution = runOperation({
+      provider, handler, engine, operationDetectionInput: fullInput,
+      text: JSON.stringify([fullInput]),
+    });
+    await vi.waitFor(() => expect(browser.i18n.detectLanguage).toHaveBeenCalledTimes(2));
+    const resolverSettlement = resolveOperationSourceLanguage.mock.results[0].value;
+    expect(browser.i18n.detectLanguage.mock.results[1].type).toBe('return');
+    let resolverSettled = false;
+    resolverSettlement.then(() => { resolverSettled = true; }, () => { resolverSettled = true; });
+    await Promise.resolve();
+    expect(resolverSettled).toBe(false);
+    abortController.abort('user-cancelled');
+    const result = await execution;
+    expect(result).toMatchObject({
+      success: false,
+      error: { type: ErrorTypes.USER_CANCELLED, isCancelled: true },
+    });
+    expect(translateSpy).not.toHaveBeenCalled();
+
+    secondaryDetection.resolve({ isReliable: true, languages: [{ language: 'fa', percentage: 100 }] });
+    await expect(resolverSettlement).rejects.toMatchObject({ type: ErrorTypes.USER_CANCELLED });
+
+    expect(translateSpy).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty('sourceLanguage');
+    expect(result).not.toHaveProperty('targetLanguage');
+  });
+
+  it('passes the recovered pair to AI provider batches without enabling trusted AUTO bypass', async () => {
+    resolveOperationSourceLanguage.mockResolvedValue({
+      canBypassSequentialGate: false,
+      bypassReason: 'MIXED_LANGUAGE_RISK',
+      mixedLanguageRisk: true,
+      directionRecoveryApplied: true,
+      recoveredPair: { sourceLanguage: 'fa', targetLanguage: 'en' },
+    });
+    const { provider, handler, engine, detectSpy, translateSpy } = buildHarness(RecordingAIProvider);
+
+    const result = await runOperation({ provider, handler, engine });
+
+    expect(result.success).toBe(true);
+    expect(provider.batchCalls).toHaveLength(2);
+    provider.batchCalls.forEach(([source, target]) => {
+      expect([source, target]).toEqual(['fa', 'en']);
+    });
+    expect(translateSpy.mock.calls.map(([, source, target, options]) => [
+      source, target, options.languagePairResolved,
+    ])).toEqual([
+      ['fa', 'en', true],
+      ['fa', 'en', true],
+    ]);
+    expect(detectSpy).not.toHaveBeenCalled();
+  });
+
   it('runs one swap entry and one detect entry on batch 1 when bilingual is disabled', async () => {
     // Bilingual OFF: swap entry still runs on batch 1 but early-returns without
     // internal detection; ProviderCoordinator performs the single auto-detect
@@ -279,6 +471,12 @@ describe('OptimizedJsonHandler → ProviderCoordinator integration', () => {
     });
   });
 });
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => { resolve = res; });
+  return { promise, resolve };
+}
 
 describe('OptimizedJsonHandler physical abort propagation', () => {
   beforeEach(() => {

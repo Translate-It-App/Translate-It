@@ -124,6 +124,51 @@ describe('LanguageSwappingService', () => {
     })).resolves.toEqual(['ml', 'en']);
   });
 
+  it('allows only explicitly authorized Select Element dominant recovery while preserving strict structured policy', async () => {
+    const text = 'മലയാളം മലയാളം ಕನ್ನಡ';
+    const detection = { language: 'ml', reliable: true, mixedLanguage: true };
+    nativeDetect.mockResolvedValue(native(true, ['ml', 100]));
+    const recovery = {
+      text,
+      nativeLanguages: native(true, ['ml', 100]).languages,
+      checkCancellation: vi.fn(),
+    };
+    await expect(swap(text, 'auto', 'ml', 'en', {
+      mode: Select_Element,
+      detection,
+      recovery,
+      bilingualEnabled: true,
+    })).resolves.toEqual(['auto', 'ml']);
+    await expect(swap(text, 'auto', 'ml', 'en', {
+      mode: Select_Element,
+      detection,
+      recovery,
+      bilingualEnabled: true,
+      allowSelectElementRecovery: true,
+      requireDominantRecovery: true,
+    })).resolves.toEqual(['ml', 'en']);
+  });
+
+  it('keeps a Select Element explicit source even when recovery is allowed and trusted evidence matches the target', async () => {
+    const text = 'متن فارسی';
+    nativeDetect.mockResolvedValue(native(true, ['fa', 100]));
+    await expect(swap(text, 'de', 'fa', 'de', {
+      mode: Select_Element,
+      allowSelectElementRecovery: true,
+      requireDominantRecovery: false,
+      bilingualEnabled: true,
+      detection: {
+        language: 'fa',
+        provenance: 'statistical',
+        confidence: 'high',
+        reliable: true,
+        mixedLanguage: false,
+      },
+      recovery: { text, checkCancellation: vi.fn() },
+    })).resolves.toEqual(['de', 'fa']);
+    expect(nativeDetect).not.toHaveBeenCalled();
+  });
+
   it.each([Select_Element, PDF])('keeps %s strict', async (mode) => {
     nativeDetect.mockResolvedValue(native(false, ['fa', 100]));
     getLanguageDetectionPreferencesAsync.mockResolvedValue({ 'arabic-script': 'fa' });

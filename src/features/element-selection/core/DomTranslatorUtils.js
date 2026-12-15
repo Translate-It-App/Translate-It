@@ -18,6 +18,15 @@ import {
 } from '../utils/shadowDom.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'DomTranslatorUtils');
+const detectionSeparators = new WeakMap();
+
+function recordDetectionSeparator(capture, node) {
+  if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BR') {
+    if (!hasHiddenAncestor(node)) capture.pending += '\n';
+  } else if (node.nodeType === Node.TEXT_NODE && /^\s*$/u.test(node.nodeValue || '')) {
+    capture.pending += node.nodeValue || '';
+  }
+}
 
 /**
  * Finds the closest block-level parent for a node based on context boundaries
@@ -336,6 +345,7 @@ export function collectTextNodes(element, options = {}) {
   const textNodesData = [];
   const blockMap = new WeakMap();
   const blockCounter = { value: 0 };
+  const separatorCapture = { pending: '', before: [] };
   
   // 2. High-performance filter that rejects entire branches
   const filter = (node) => {
@@ -354,7 +364,7 @@ export function collectTextNodes(element, options = {}) {
         // Skip current element but visit children if style check fails
       }
 
-      return NodeFilter.FILTER_SKIP;
+      return node.tagName === 'BR' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     }
 
     // Leaf Filtering (Text Nodes)
@@ -364,7 +374,8 @@ export function collectTextNodes(element, options = {}) {
       }
 
       const trimmed = node.textContent.trim();
-      if (!trimmed || DOM_FILTERS.isTechnicalPattern(trimmed) || DOM_FILTERS.isFormattingOnly(trimmed)) {
+      if (!trimmed) return NodeFilter.FILTER_ACCEPT;
+      if (DOM_FILTERS.isTechnicalPattern(trimmed) || DOM_FILTERS.isFormattingOnly(trimmed)) {
         return NodeFilter.FILTER_REJECT;
       }
       
@@ -384,23 +395,33 @@ export function collectTextNodes(element, options = {}) {
 
   let nodeCounter = 0;
   walkSelectTree(element, filter, (node) => {
-    // Skip element nodes in the loop, we only process accepted text nodes
-    if (node.nodeType === Node.ELEMENT_NODE) return;
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.tagName === 'BR' && !hasHiddenAncestor(node)) recordDetectionSeparator(separatorCapture, node);
+      return;
+    }
+    if (!node.textContent.trim()) {
+      recordDetectionSeparator(separatorCapture, node);
+      return;
+    }
 
     const blockOwner = getBlockOwner(node);
     const blockId = getBlockId(blockOwner, blockMap, blockCounter, 'sb', options.includeOpenShadowRoots);
 
     nodeCounter++;
-      textNodesData.push({
-        node,
-        text: node.textContent || '',
-        renderedPath: getSelectRenderedPath(element, node),
+    separatorCapture.before.push(separatorCapture.pending);
+    separatorCapture.pending = '';
+    textNodesData.push({
+      node,
+      text: node.textContent || '',
+      renderedPath: getSelectRenderedPath(element, node),
       uid: `n${nodeCounter}`,
       blockId,
       role: blockOwner?.tagName?.toLowerCase() || 'shadow-root'
     });
   }, { ...options, selectedRoot: element });
 
+  separatorCapture.trailing = separatorCapture.pending;
+  detectionSeparators.set(textNodesData, separatorCapture);
   logger.debug(`Collected ${textNodesData.length} text nodes with structural data.`);
   
   // Diagnostic Ancestor Path Logging
@@ -453,6 +474,7 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
   }
 
   const units = [];
+  const separatorCapture = { pending: '', before: [] };
 
   // 2. High-performance filter that rejects entire branches
   const filter = (node) => {
@@ -471,7 +493,7 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
         // Skip current element but visit children if style check fails
       }
 
-      return NodeFilter.FILTER_SKIP;
+      return node.tagName === 'BR' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     }
 
     // Leaf Filtering (Text Nodes)
@@ -481,7 +503,8 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
       }
 
       const trimmed = node.textContent.trim();
-      if (!trimmed || DOM_FILTERS.isTechnicalPattern(trimmed) || DOM_FILTERS.isFormattingOnly(trimmed)) {
+      if (!trimmed) return NodeFilter.FILTER_ACCEPT;
+      if (DOM_FILTERS.isTechnicalPattern(trimmed) || DOM_FILTERS.isFormattingOnly(trimmed)) {
         return NodeFilter.FILTER_REJECT;
       }
 
@@ -496,8 +519,14 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
 
   let nodeCounter = 0;
   walkSelectTree(element, filter, (node) => {
-    // Skip element nodes in the loop, we only process accepted text nodes
-    if (node.nodeType === Node.ELEMENT_NODE) return;
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.tagName === 'BR' && !hasHiddenAncestor(node)) recordDetectionSeparator(separatorCapture, node);
+      return;
+    }
+    if (!node.textContent.trim()) {
+      recordDetectionSeparator(separatorCapture, node);
+      return;
+    }
 
     const blockOwner = getBlockOwner(node);
     
@@ -512,6 +541,8 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
     nodeCounter++;
     const uid = `n${nodeCounter}`;
     const rawText = node.textContent || '';
+    separatorCapture.before.push(separatorCapture.pending);
+    separatorCapture.pending = '';
     
     // Boundary strip-and-restore model
     const leadingWS = (rawText.match(/^(\s*)/) || [''])[0];
@@ -549,6 +580,8 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
     units.push(unit);
   }, { ...options, selectedRoot: element });
 
+  separatorCapture.trailing = separatorCapture.pending;
+  detectionSeparators.set(units, separatorCapture);
   logger.debug(`[collectBlockGroups] Collected ${units.length} units cleanly in session.`);
   
   // Diagnostic Ancestor Path Logging
@@ -570,6 +603,34 @@ export function collectBlockGroups(element, sessionContext = {}, options = {}) {
   });
 
   return units;
+}
+
+export function buildSelectElementDetectionInput(units, maxChars) {
+  let input = '';
+  let previousBlockId;
+  const separators = detectionSeparators.get(units);
+  for (const [index, unit] of units.entries()) {
+    const text = unit?.sourceText ?? unit?.text ?? unit?.t ?? '';
+    if (typeof text !== 'string' || !text) continue;
+    const blockId = unit?.blockId ?? unit?.b;
+    let separator = separators?.before[index] || '';
+    if (input
+      && blockId !== undefined
+      && previousBlockId !== undefined
+      && blockId !== previousBlockId
+      && !/\s$/u.test(input)
+      && !/^\s/u.test(text)
+      && !separator.includes('\n')) {
+      separator = `\n${separator}`;
+    }
+    if (input.length + separator.length + text.length > maxChars) return null;
+    input += separator + text;
+    previousBlockId = blockId;
+  }
+  const trailing = input ? separators?.trailing || '' : '';
+  if (input.length + trailing.length > maxChars) return null;
+  input += trailing;
+  return input;
 }
 
 /**

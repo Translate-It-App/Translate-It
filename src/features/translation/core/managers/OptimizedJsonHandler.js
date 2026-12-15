@@ -238,6 +238,7 @@ export class OptimizedJsonHandler {
       let bypassAutoSequentialGate = false;
       let mixedLanguageRisk = false;
       let preferenceCandidatePair = null;
+      let recoveredOperationPair = null;
       if ((mode === TranslationMode.Select_Element || !historyEnabled)
           && sourceLanguage === 'auto'
           && batches.length > 0) {
@@ -269,6 +270,18 @@ export class OptimizedJsonHandler {
             mode,
             providerName: providerInstance.providerName,
             supportsBilingual,
+            operationDetectionInput: mode === TranslationMode.Select_Element
+              ? data.operationDetectionInput
+              : undefined,
+            checkCancellation: () => {
+              if (abortController.signal.aborted || engine.isCancelled(messageId)) {
+                throw createAbortError(abortController.signal);
+              }
+              if (operationDeadlineAt - Date.now() <= 0) {
+                if (!abortController.signal.aborted) abortController.abort('timeout');
+                throw createOperationTimeoutError();
+              }
+            },
             selectionPreferenceEligible: mode === TranslationMode.Select_Element
               && data.selectionPreferenceEligible === true
               && Array.isArray(segments)
@@ -292,6 +305,12 @@ export class OptimizedJsonHandler {
           }
 
           mixedLanguageRisk = operationResolution.mixedLanguageRisk === true;
+          if (operationResolution.directionRecoveryApplied === true
+              && operationResolution.recoveredPair
+              && mixedLanguageRisk
+              && operationResolution.canBypassSequentialGate !== true) {
+            recoveredOperationPair = operationResolution.recoveredPair;
+          }
           if (operationResolution.preferenceBasedSwap === true
               && mode === TranslationMode.Select_Element
               && data.selectionPreferenceEligible === true
@@ -361,7 +380,7 @@ export class OptimizedJsonHandler {
       // batch proves a concrete source (AUTO denied path). Later batches and
       // parent recovery inherit this fact so ProviderCoordinator does not
       // re-run semantic swap/detection per batch.
-      let languagePairResolved = bypassAutoSequentialGate;
+      let languagePairResolved = bypassAutoSequentialGate || recoveredOperationPair !== null;
       let operationPairInvalid = false;
       const autoLanguagePairPending = sourceLanguage === 'auto' && !bypassAutoSequentialGate;
 
@@ -1100,10 +1119,11 @@ const parentError = createParentValidationError(parentIdStr, sourceText, transla
         let batchLanguagePair = {
           // Carry the selected candidate without treating it as a settled pair;
           // the operation-level source remains AUTO until first-batch success.
-          sourceLanguage: preferenceCandidatePair && !languagePairResolved
+          sourceLanguage: recoveredOperationPair?.sourceLanguage
+            ?? (preferenceCandidatePair && !languagePairResolved
             ? preferenceCandidatePair.sourceLanguage
-            : detectedSourceLanguage,
-          targetLanguage,
+            : detectedSourceLanguage),
+          targetLanguage: recoveredOperationPair?.targetLanguage ?? targetLanguage,
           languagePairResolved,
         };
         let timeoutId = null;
@@ -1523,6 +1543,9 @@ hasErrors = true;
       statsManager.printSummary(sessionId, { status: 'Streaming', success: !hasErrors, clear: true });
 
       const formattedError = lastError ? MessageFormat.serializeTranslationError(lastError) : null;
+      const finalLanguagePair = recoveredOperationPair ?? (!mixedLanguageRisk && languagePairResolved
+        ? { sourceLanguage: detectedSourceLanguage, targetLanguage }
+        : null);
 
       return {
         success: !hasErrors,
@@ -1534,11 +1557,12 @@ hasErrors = true;
           batchCount: batches.length
         },
         ...(mode === TranslationMode.Select_Element
-          && !mixedLanguageRisk && !operationPairInvalid && languagePairResolved
-          && detectedSourceLanguage !== 'auto'
-          && typeof targetLanguage === 'string'
-          && targetLanguage.toLowerCase() !== 'auto'
-          ? { sourceLanguage: detectedSourceLanguage, targetLanguage }
+          && !operationPairInvalid
+          && typeof finalLanguagePair?.sourceLanguage === 'string'
+          && finalLanguagePair.sourceLanguage.toLowerCase() !== 'auto'
+          && typeof finalLanguagePair.targetLanguage === 'string'
+          && finalLanguagePair.targetLanguage.toLowerCase() !== 'auto'
+          ? finalLanguagePair
           : {}),
         ...(conversationAcceptanceRegistered && { conversationAcceptance: true })
       };

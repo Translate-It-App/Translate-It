@@ -141,6 +141,7 @@ Modes: `Select_Element`.
 - **Revert** (`SelectElementManager.revertTranslations`) restores the **original text and direction metadata** (`restoreElementDirection`, removes `data-has-original`).
 - **Block-group reconstruction is atomic.** `BlockGroupReconstructor` validates first (segment markers, node connectivity/content), then commits all units synchronously. Atomicity is enforced through validation plus transactional rollback: validation occurs before mutation, mutation may then begin, and a mutation-phase failure triggers best-effort rollback of the affected transaction. Rollback failures are aggregated as secondary diagnostics and never replace the primary mutation failure.
 - **Effective target controls DOM formatting.** Accepted streaming batch metadata determines result direction and language hints, even when the request carried an explicit target override; requested settings remain distinct from effective result metadata.
+- **Select Element dominant-language recovery is operation-scoped.** When enabled and the complete active-mode eligible input is within 50,000 UTF-16 code units, one recovered concrete pair applies across batches and structured recovery. The pair does not promote mixed evidence to trusted AUTO or bypass first-batch sequencing; over-budget, Page, and structured PDF behavior remain unchanged.
 
 Revert can be invoked for a partial state: `preserveTranslations` keeps intervening decomposable successes; only reverted on explicit user action.
 

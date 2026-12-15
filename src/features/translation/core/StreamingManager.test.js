@@ -361,7 +361,7 @@ describe('StreamingManager', () => {
   });
 
   describe('completeStream', () => {
-    it('should finalize the session and send TRANSLATION_STREAM_END', async () => {
+    it('should finalize the session and send the effective pair in TRANSLATION_STREAM_END', async () => {
       const { default: browser } = await import('webextension-polyfill');
       const { statsManager } = await import('@/features/translation/core/TranslationStatsManager.js');
       
@@ -370,7 +370,9 @@ describe('StreamingManager', () => {
       
       streamingManager.initializeStream(messageId, sender, { providerName: 'P' }, ['s1']);
       
-      await streamingManager.completeStream(messageId, true);
+      await streamingManager.completeStream(messageId, true, {
+        translationMode: 'select-element', sourceLanguage: 'fa', targetLanguage: 'en',
+      });
 
       const info = streamingManager.getStreamInfo(messageId);
       expect(info.status).toBe('completed');
@@ -381,7 +383,10 @@ describe('StreamingManager', () => {
         action: MessageActions.TRANSLATION_STREAM_END,
         data: expect.objectContaining({
           success: true,
-          completed: true
+          completed: true,
+          translationMode: 'select-element',
+          sourceLanguage: 'fa',
+          targetLanguage: 'en',
         })
       }));
 

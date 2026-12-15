@@ -104,7 +104,8 @@ vi.mock('@/features/page-translation/PageTranslationConstants.js', () => ({
   PAGE_TRANSLATION_ATTRIBUTES: { HAS_ORIGINAL: 'data-has-original' },
 }));
 
-vi.mock('./DomTranslatorUtils.js', () => ({
+vi.mock('./DomTranslatorUtils.js', async (importOriginal) => ({
+  ...await importOriginal(),
   collectTextNodes: vi.fn((element) => Array.from(element.childNodes)
     .filter(node => node.nodeType === Node.TEXT_NODE)
     .map((node, index) => ({

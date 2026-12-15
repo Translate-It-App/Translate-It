@@ -1746,12 +1746,14 @@ describe('UnifiedTranslationService', () => {
       );
     });
 
-    it('publishes the effective interactive stream pair without changing the requested pair', async () => {
+    it.each([
+      ['popup', 'این یک آزمایش Language می‌باشد.'],
+      ['select-element', JSON.stringify([{ i: 'n1', t: 'این یک آزمایش Language می‌باشد.' }])],
+    ])('publishes the effective %s stream pair without changing the requested pair', async (mode, text) => {
       const message = {
         messageId: 'm-recovered-stream',
-        context: 'popup',
-        data: { text: 'این یک آزمایش Language می‌باشد.', mode: 'popup', provider: 'google',
-          sourceLanguage: 'auto', targetLanguage: 'fa' },
+        context: mode,
+        data: { text, mode, provider: 'google', sourceLanguage: 'auto', targetLanguage: 'fa' },
       };
       streamingManagerMock.getStreamInfo.mockReturnValue({ providerName: 'Google' });
       service.modeCoordinator.processRequest.mockResolvedValue({
@@ -1761,7 +1763,7 @@ describe('UnifiedTranslationService', () => {
       await service.handleTranslationRequest(message, { tab: { id: 7 } });
 
       expect(streamingManagerMock.completeStream).toHaveBeenCalledWith(message.messageId, true, {
-        translationMode: 'popup', sourceLanguage: 'fa', targetLanguage: 'en',
+        translationMode: mode, sourceLanguage: 'fa', targetLanguage: 'en',
       });
       expect(message.data).toMatchObject({ sourceLanguage: 'auto', targetLanguage: 'fa' });
     });

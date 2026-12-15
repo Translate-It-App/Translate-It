@@ -33,13 +33,25 @@ export class LanguageSwappingService {
   }
 
   static async applyLanguageSwapping(text, sourceLang, targetLang, originalSourceLang = 'English', options = {}) {
-    const { providerName = 'LanguageSwapping', mode, originalMode, requireTrustedDetection, allowStructuredPreference, recovery } = options;
+    const {
+      providerName = 'LanguageSwapping',
+      mode,
+      originalMode,
+      requireTrustedDetection,
+      allowStructuredPreference,
+      allowSelectElementRecovery,
+      requireDominantRecovery,
+      recovery,
+    } = options;
     const unchanged = [sourceLang, targetLang];
 
     try {
       const effectiveMode = originalMode || mode;
       if (mode === TranslationMode.Page || originalMode === TranslationMode.Page) return unchanged;
       const strict = requireTrustedDetection || isStructuredBatchMode(mode) || isStructuredBatchMode(effectiveMode);
+      const selectElementRecovery = allowSelectElementRecovery === true
+        && mode === TranslationMode.Select_Element
+        && effectiveMode === TranslationMode.Select_Element;
       const source = this._normalizeLangValue(sourceLang);
       const isAutoSource = source === AUTO_DETECT_VALUE;
       if (strict && !isAutoSource) return unchanged;
@@ -60,7 +72,7 @@ export class LanguageSwappingService {
         && mode === TranslationMode.Select_Element
         && effectiveMode === TranslationMode.Select_Element
         && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE;
-      const baselineAllowed = !detection.mixedLanguage && (isTrustedSourceDetection(detection)
+      const baselineAllowed = !requireDominantRecovery && !detection.mixedLanguage && (isTrustedSourceDetection(detection)
         || (bilingual && !strict && detection.provenance === DETECTION_PROVENANCE.USER_LANGUAGE)
         || (bilingual && structuredPreference));
 
@@ -73,7 +85,7 @@ export class LanguageSwappingService {
       if (!reverseTarget) return unchanged;
 
       if (!baselineAllowed) {
-        if (!recovery || !bilingual || !isAutoSource || dictionary || strict) return unchanged;
+        if (!recovery || !bilingual || !isAutoSource || dictionary || (strict && !selectElementRecovery)) return unchanged;
         if (!await canRecoverDominantLanguage({
           ...recovery,
           target,
