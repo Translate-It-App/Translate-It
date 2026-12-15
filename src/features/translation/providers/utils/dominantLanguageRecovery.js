@@ -1,4 +1,5 @@
 import { sanitizeDetectionSample } from '@/shared/services/LanguageDetectionService.js';
+import { getCanonicalCode } from '@/shared/config/languageConstants.js';
 
 const LETTER = /\p{L}/u;
 const SCRIPT_PATTERNS = [
@@ -8,6 +9,9 @@ const SCRIPT_PATTERNS = [
 ].map((script) => [script, new RegExp(`\\p{Script=${script}}`, 'u')]);
 const scriptOf = (char) => SCRIPT_PATTERNS.find(([, pattern]) => pattern.test(char))?.[0] ?? 'Other';
 const familyOf = (script) => ['Han', 'Hiragana', 'Katakana', 'Hangul'].includes(script) ? 'CJK' : script;
+const canonicalLanguage = (language) => typeof language === 'string' && language.trim()
+  ? getCanonicalCode(language)
+  : null;
 
 function targetScripts(target) {
   try {
@@ -24,8 +28,10 @@ function targetScripts(target) {
   } catch { return []; }
 }
 
-const matches = (result, target) => typeof result?.language === 'string'
-  && result.language.toLowerCase() === target.toLowerCase();
+const matches = (result, target) => {
+  const resultLanguage = canonicalLanguage(result?.language);
+  return resultLanguage !== null && resultLanguage === canonicalLanguage(target);
+};
 const reliable = (result) => result?.reliable === true;
 
 function secondarySample(text) {
@@ -52,25 +58,33 @@ export async function canRecoverDominantLanguage({
   if (typeof target !== 'string' || !target || typeof detection?.language !== 'string'
       || !matches(detection, target)) return false;
 
+  const native = Array.isArray(nativeLanguages) ? nativeLanguages : [];
   const letters = [...source].filter((char) => LETTER.test(char));
   const scripts = letters.map(scriptOf);
   const targetSet = new Set(targetScripts(target));
   const targetShare = letters.length
     ? scripts.filter((script) => targetSet.has(script)).length / letters.length : 0;
   const mixed = detection.mixedLanguage === true
-    || new Set(nativeLanguages.map((row) => row?.language)
-      .filter((language) => typeof language === 'string' && language)).size > 1
+    || new Set(native.map((row) => canonicalLanguage(row?.language)).filter(Boolean)).size > 1
     || new Set(scripts.map(familyOf).filter((family) => family !== 'Other')).size > 1;
   if (!mixed || letters.length < 4 || targetShare < 0.6 || targetSet.size === 0) return false;
 
-  const positive = nativeLanguages.map((row) => ({
-    language: row?.language,
-    percentage: Number(row?.percentage),
-  })).filter((row) => Number.isFinite(row.percentage) && row.percentage > 0);
+  const positive = [];
+  for (const row of native) {
+    let percentage;
+    try {
+      percentage = Number(row?.percentage);
+    } catch {
+      continue;
+    }
+    if (Number.isFinite(percentage) && percentage > 0) {
+      positive.push({ language: canonicalLanguage(row?.language), percentage });
+    }
+  }
   const total = positive.reduce((sum, row) => sum + row.percentage, 0);
+  const targetLanguage = canonicalLanguage(target);
   const targetNativeShare = total
-    ? positive.reduce((sum, row) => sum + (typeof row.language === 'string'
-      && row.language.toLowerCase() === target.toLowerCase() ? row.percentage : 0), 0) / total
+    ? positive.reduce((sum, row) => sum + (row.language === targetLanguage ? row.percentage : 0), 0) / total
     : null;
   if (targetNativeShare !== null && targetNativeShare < 0.5) return false;
 

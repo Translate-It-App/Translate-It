@@ -378,14 +378,14 @@ const CANONICAL_CODE_MAP = {
   'iw': 'he',
   'nb': 'no',
 
-  // Filipino/Tagalog variations
+  // Filipino and Tagalog remain distinct canonical codes.
   'fil': 'fil',
   'tl': 'tl',
 };
 
 /**
  * Get canonical code for a language code
- * Handles variations like zh-CN -> zh, tl -> fil
+ * Handles explicitly registered aliases such as zh-Hans -> zh-cn and iw -> he.
  * @param {string} code - Language code to canonicalize
  * @returns {string} Canonical language code
  */

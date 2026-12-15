@@ -71,6 +71,22 @@ describe('ProviderCoordinator dominant-language recovery integration', () => {
     expect(browser.i18n.detectLanguage.mock.calls[0][0]).toBe(sample);
   });
 
+  it.each([
+    ['Chrome', [{ language: 'zh', percentage: 89 }, { language: 'es', percentage: 10 }]],
+    ['Firefox', [{ language: 'zh', percentage: 87 }]],
+  ])('recovers supplied Chinese input with the historical %s distribution unchanged', async (_browser, languages) => {
+    const text = '今天我早早到了办公室，把会议文件整理进“Teams”。';
+    browser.i18n.detectLanguage.mockResolvedValue({ isReliable: true, languages });
+
+    const result = await providerCoordinator.execute(
+      provider, text, AUTO_DETECT_VALUE, 'zh-cn', { mode: TranslationMode.Popup_Translate },
+    );
+
+    expect(provider._batchTranslate.mock.calls[0].slice(0, 3)).toEqual([[text], 'zh-cn', 'en']);
+    expect(browser.i18n.detectLanguage.mock.calls[0][0]).toBe(text);
+    expect(result).toMatchObject({ sourceLanguage: 'zh-cn', targetLanguage: 'en' });
+  });
+
   it.each([499, 500, 501, 50000])(
     'uses the complete eligible native sample at length %i',
     async (length) => {
