@@ -72,9 +72,13 @@ export const getWritingScriptFamilies = (text) => {
 
 const LANGUAGE_SCRIPT_FAMILIES = {
   ...Object.fromEntries(LATIN_SCRIPT_LANGUAGES.map((language) => [language, 'latin'])),
+  ...Object.fromEntries(['af', 'ca', 'cs', 'da', 'et', 'fi', 'hr', 'hu', 'lt', 'lv', 'no', 'pl', 'sk', 'sl', 'sq', 'sv', 'vi']
+    .map((language) => [language, 'latin'])),
   ...Object.fromEntries(ARABIC_SCRIPT_LANGUAGES.map((language) => [language, 'arabic'])),
   ...Object.fromEntries(CHINESE_SCRIPT_LANGUAGES.map((language) => [language, 'han'])),
   ...Object.fromEntries(DEVANAGARI_SCRIPT_LANGUAGES.map((language) => [language, 'devanagari'])),
+  bn: 'bengali', kn: 'kannada', ml: 'malayalam', or: 'oriya',
+  si: 'sinhala', ta: 'tamil', te: 'telugu', th: 'thai',
   ru: 'cyrillic', uk: 'cyrillic', bg: 'cyrillic', mk: 'cyrillic',
   he: 'hebrew', el: 'greek', ja: 'cjk', ko: 'hangul',
   sr: ['latin', 'cyrillic'],

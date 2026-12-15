@@ -102,6 +102,25 @@ describe('OperationSourceLanguageResolver', () => {
     },
   );
 
+  it('keeps a rejected-candidate advisory fallback out of structured AUTO resolution and gate bypass', async () => {
+    detectDetailed.mockResolvedValue(detection('fa', 'low', 'user-language', false));
+
+    const result = await resolveOperationSourceLanguage({
+      text: 'مرحبا',
+      sourceLanguage: 'auto',
+      targetLanguage: 'en',
+      mode: 'pdf-translation',
+    });
+
+    expect(result).toMatchObject({
+      detectedSourceLanguage: 'fa',
+      effectiveSourceLanguage: 'auto',
+      canBypassSequentialGate: false,
+      detection: { provenance: 'user-language', reliable: false },
+    });
+    expect(applyLanguageSwapping).not.toHaveBeenCalled();
+  });
+
   it('allows an explicitly eligible single-node Select Element preference to choose direction without bypassing the gate', async () => {
     detectDetailed.mockResolvedValue(detection('fa', 'low', 'user-language', false, 100));
     applyLanguageSwapping.mockResolvedValue(['fa', 'en']);
