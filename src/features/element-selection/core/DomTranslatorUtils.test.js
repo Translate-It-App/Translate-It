@@ -20,6 +20,131 @@ describe('DomTranslatorUtils', () => {
   });
 
   describe('buildSelectElementDetectionInput', () => {
+    it.each([
+      ['v2', (root) => collectTextNodes(root, { extractionMode: SelectElementExtractionMode.V2 })],
+      ['v3', (root) => collectBlockGroups(root, {}, { extractionMode: SelectElementExtractionMode.V3 })],
+    ])('preserves rendered separators for %s detection without changing translation units', (mode, collect) => {
+      const root = document.createElement('div');
+      root.innerHTML = '<p><span>این</span> <span>یک</span> <strong>آزمایش</strong> Language</p>'
+        + '<p><span>Trans</span><strong>late</strong><br> tail</p>'
+        + '<p>Leading <em>nested </em>formatting trailing</p>'
+        + '<div><p>Block one</p><p>Block two</p></div>'
+        + '<p>before <span style="display:none">hidden</span><span style="visibility:hidden"><br></span> after <span translate="no"><br>excluded</span> visible</p>';
+      document.body.append(root);
+
+      const units = collect(root);
+      const providerContent = units.map(unit => unit.text);
+      expect(providerContent).toEqual(mode === 'v2'
+        ? ['این', 'یک', 'آزمایش', ' Language', 'Trans', 'late', ' tail', 'Leading ', 'nested ', 'formatting trailing',
+          'Block one', 'Block two', 'before ', ' after ', ' visible']
+        : ['این', 'یک', 'آزمایش', 'Language', 'Trans', 'late', 'tail', 'Leading', 'nested', 'formatting trailing',
+          'Block one', 'Block two', 'before', 'after', 'visible']);
+      expect(buildSelectElementDetectionInput(units, 50000)).toBe(
+        'این یک آزمایش Language\nTranslate\n tail\nLeading nested formatting trailing\nBlock one\nBlock two\nbefore  after  visible'
+      );
+    });
+
+    it.each([
+      ['standalone whitespace', (root) => root.append(
+        Object.assign(document.createElement('span'), { textContent: 'one' }),
+        document.createTextNode(' \n '),
+        Object.assign(document.createElement('span'), { textContent: 'two' }),
+      ), 'one \n two'],
+      ['adjacent inline elements', (root) => root.append(
+        Object.assign(document.createElement('span'), { textContent: 'Trans' }),
+        Object.assign(document.createElement('strong'), { textContent: 'late' }),
+      ), 'Translate'],
+      ['explicit line break', (root) => root.append(
+        Object.assign(document.createElement('span'), { textContent: 'one' }),
+        document.createElement('br'),
+        Object.assign(document.createElement('span'), { textContent: 'two' }),
+      ), 'one\ntwo'],
+      ['leading and trailing whitespace', (root) => root.append(
+        document.createTextNode('  leading '),
+        Object.assign(document.createElement('em'), { textContent: 'nested' }),
+        document.createTextNode(' trailing  '),
+      ), '  leading nested trailing  '],
+    ])('captures %s during both extraction traversals', (_case, setup, expected) => {
+      const root = document.createElement('p');
+      setup(root);
+      document.body.append(root);
+
+      for (const [mode, collect] of [
+        ['v2', () => collectTextNodes(root, { extractionMode: SelectElementExtractionMode.V2 })],
+        ['v3', () => collectBlockGroups(root, {}, { extractionMode: SelectElementExtractionMode.V3 })],
+      ]) {
+        expect(buildSelectElementDetectionInput(collect(), 50000), mode).toBe(expected);
+      }
+    });
+
+    it('counts captured separators against the complete-input budget', () => {
+      const root = document.createElement('p');
+      root.innerHTML = '<span>x</span> <span>y</span>';
+      document.body.append(root);
+      const units = collectTextNodes(root, { extractionMode: SelectElementExtractionMode.V2 });
+
+      expect(buildSelectElementDetectionInput(units, 3)).toBe('x y');
+      expect(buildSelectElementDetectionInput(units, 2)).toBeNull();
+    });
+
+    it.each([
+      ['v2', (root, includeOpenShadowRoots) => collectTextNodes(root, {
+        extractionMode: SelectElementExtractionMode.V2, includeOpenShadowRoots,
+      })],
+      ['v3', (root, includeOpenShadowRoots) => collectBlockGroups(root, {}, {
+        extractionMode: SelectElementExtractionMode.V3, includeOpenShadowRoots,
+      })],
+    ])('captures each separator once in %s with open-shadow traversal on and off', (_mode, collect) => {
+      for (const includeOpenShadowRoots of [false, true]) {
+        const singleBreak = document.createElement('p');
+        singleBreak.innerHTML = '<span>one</span><br><span>two</span>';
+        const singleBreakUnits = collect(singleBreak, includeOpenShadowRoots);
+        expect(buildSelectElementDetectionInput(singleBreakUnits, 50)).toBe('one\ntwo');
+        expect(buildSelectElementDetectionInput(singleBreakUnits, 7)).toBe('one\ntwo');
+        expect(buildSelectElementDetectionInput(singleBreakUnits, 6)).toBeNull();
+
+        const doubleBreak = document.createElement('p');
+        doubleBreak.innerHTML = '<span>one</span><br><br><span>two</span>';
+        const doubleBreakUnits = collect(doubleBreak, includeOpenShadowRoots);
+        expect(buildSelectElementDetectionInput(doubleBreakUnits, 50)).toBe('one\n\ntwo');
+        expect(buildSelectElementDetectionInput(doubleBreakUnits, 8)).toBe('one\n\ntwo');
+        expect(buildSelectElementDetectionInput(doubleBreakUnits, 7)).toBeNull();
+
+        const whitespace = document.createElement('p');
+        whitespace.append(
+          Object.assign(document.createElement('span'), { textContent: 'one' }),
+          document.createTextNode(' \n '),
+          Object.assign(document.createElement('span'), { textContent: 'two' }),
+        );
+        expect(buildSelectElementDetectionInput(collect(whitespace, includeOpenShadowRoots), 9)).toBe('one \n two');
+
+        const excludedBoundaries = document.createElement('p');
+        excludedBoundaries.innerHTML = 'one<span style="display:none"><br>hidden</span>'
+          + '<span translate="no"><br>excluded</span>two';
+        expect(buildSelectElementDetectionInput(collect(excludedBoundaries, includeOpenShadowRoots), 6)).toBe('onetwo');
+      }
+    });
+
+    it.each([
+      ['v2', (root, includeOpenShadowRoots) => collectTextNodes(root, {
+        extractionMode: SelectElementExtractionMode.V2, includeOpenShadowRoots,
+      })],
+      ['v3', (root, includeOpenShadowRoots) => collectBlockGroups(root, {}, {
+        extractionMode: SelectElementExtractionMode.V3, includeOpenShadowRoots,
+      })],
+    ])('captures real open-shadow separators once in %s', (_mode, collect) => {
+      const host = document.createElement('x-separators');
+      const shadow = host.attachShadow({ mode: 'open' });
+      shadow.append('one');
+      shadow.append(document.createElement('br'), document.createElement('br'), 'two');
+
+      const shadowUnits = collect(host, true);
+      expect(buildSelectElementDetectionInput(shadowUnits, 50)).toBe('one\n\ntwo');
+      expect(buildSelectElementDetectionInput(shadowUnits, 8)).toBe('one\n\ntwo');
+      expect(buildSelectElementDetectionInput(shadowUnits, 7)).toBeNull();
+      expect(buildSelectElementDetectionInput(collect(host, false), 8)).toBe('');
+    });
+
     it('preserves V2/V3 extracted text, inline whitespace and block boundaries without transport markers', () => {
       const input = buildSelectElementDetectionInput([
         { text: 'این یک آزمایش برای جابه‌جایی ' , blockId: 'p1' },

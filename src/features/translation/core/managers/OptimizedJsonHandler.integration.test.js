@@ -231,6 +231,7 @@ describe('OptimizedJsonHandler → ProviderCoordinator integration', () => {
     });
     getBilingualTranslationEnabledAsync.mockResolvedValue(false);
     getBilingualTranslationModesAsync.mockResolvedValue({});
+    getAIConversationHistoryEnabledAsync.mockResolvedValue(false);
   });
 
   it('runs one trusted detection and one swap entry on batch 1 when bilingual is enabled', async () => {
