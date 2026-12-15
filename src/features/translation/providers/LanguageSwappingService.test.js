@@ -76,7 +76,7 @@ describe('LanguageSwappingService', () => {
     },
   );
 
-  it('reuses a repeated segment detection without collapsing its three votes', async () => {
+  it('does not probe repeated segments when dominant-language recovery lacks a script candidate', async () => {
     const text = 'Ceci. This segment. This segment. This segment.';
     nativeDetect.mockImplementation(async (sample) => native(true, [sample === 'Ceci.' ? 'fr' : 'en', 100]));
 
@@ -87,8 +87,8 @@ describe('LanguageSwappingService', () => {
         nativeLanguages: native(false, ['en', 60], ['fr', 40]).languages,
         checkCancellation: vi.fn(),
       },
-    })).resolves.toEqual(['en', 'fa']);
-    expect(nativeDetect.mock.calls).toEqual([['Ceci.'], ['This segment.']]);
+    })).resolves.toEqual(['auto', 'en']);
+    expect(nativeDetect).not.toHaveBeenCalled();
   });
 
   it.each([

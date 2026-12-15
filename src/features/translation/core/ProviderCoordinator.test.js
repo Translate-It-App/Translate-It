@@ -34,6 +34,7 @@ vi.mock('@/shared/logging/logger.js', () => ({
 }));
 
 vi.mock("@/features/translation/providers/LanguageSwappingService.js", () => ({
+  readBilingualEnabledForMode: vi.fn(() => Promise.resolve(true)),
   LanguageSwappingService: {
     applyLanguageSwapping: vi.fn((text, src, tgt) => Promise.resolve([src, tgt]))
   }
