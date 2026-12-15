@@ -94,6 +94,20 @@ describe('Settings Migrations', () => {
     expect(CONFIG.BILINGUAL_TRANSLATION_MODES[TranslationMode.Page]).toBeUndefined();
   });
 
+  it('defaults a missing Mobile Bilingual mode to on and preserves explicit values', async () => {
+    const missing = await runSettingsMigrations({
+      BILINGUAL_TRANSLATION_MODES: { [TranslationMode.Selection]: true },
+    });
+    expect(missing.updates.BILINGUAL_TRANSLATION_MODES[TranslationMode.Mobile_Translate]).toBe(true);
+
+    for (const value of [false, true]) {
+      const existing = await runSettingsMigrations({
+        BILINGUAL_TRANSLATION_MODES: { [TranslationMode.Mobile_Translate]: value },
+      });
+      expect(existing.updates.BILINGUAL_TRANSLATION_MODES[TranslationMode.Mobile_Translate]).toBe(value);
+    }
+  });
+
   it('adds default hidden providers only when the persisted key is missing', async () => {
     const defaults = [
       ProviderRegistryIds.BING,
