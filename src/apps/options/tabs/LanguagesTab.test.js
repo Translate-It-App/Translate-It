@@ -4,7 +4,6 @@ import { reactive, ref, nextTick } from 'vue';
 import LanguagesTab from './LanguagesTab.vue';
 import { getDeepLLanguageIdentity, normalizeDeepLLanguageCatalog } from '@/features/translation/providers/DeepLLanguageDiscovery.js';
 import { CONFIG, TranslationMode } from '@/shared/config/config.js';
-
 // Mock vue-router (useRouter for the tab, useRoute/useRouter for the mocked highlight manager path)
 const pushMock = vi.fn();
 vi.mock('vue-router', () => ({
@@ -181,15 +180,18 @@ describe('LanguagesTab.vue - DeepL language metadata', () => {
     };
     const wrapper = mountTab({
       checkboxStub: {
-        props: ['modelValue', 'label'],
+        props: ['id', 'modelValue', 'label'],
         emits: ['update:modelValue'],
-        template: '<button :aria-label="label" :aria-pressed="modelValue" @click="$emit(\'update:modelValue\', !modelValue)" />',
+        template: '<button :id="id" :aria-label="label" :aria-pressed="modelValue" @click="$emit(\'update:modelValue\', !modelValue)" />',
       },
     });
     await flushPromises();
 
     const mobileToggle = wrapper.find('[aria-label="bilingual_mode_mobile_translate_label"]');
     expect(mobileToggle.exists()).toBe(true);
+    expect(mobileToggle.attributes('id')).toBe('BILINGUAL_MODE_MOBILE_TRANSLATE');
+    expect(wrapper.findAll('.mode-checkbox').filter((checkbox) => checkbox.attributes('id')))
+      .toHaveLength(1);
     expect(mobileToggle.attributes('aria-pressed')).toBe('true');
     await mobileToggle.trigger('click');
 

@@ -217,6 +217,7 @@
               <div class="bilingual-modes-list">
                 <BaseCheckbox
                   v-for="mode in visibleBilingualModes"
+                  :id="mode === TranslationMode.Mobile_Translate ? 'BILINGUAL_MODE_MOBILE_TRANSLATE' : undefined"
                   :key="mode"
                   :model-value="bilingualTranslationModes[mode] === true"
                   :label="modeLabels[mode]"
