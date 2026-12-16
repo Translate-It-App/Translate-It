@@ -34,6 +34,7 @@
         <label class="setting-label">{{ t('excluded_sites_label') || 'Exclude these sites (comma separated)' }}</label>
         <BaseTextarea
           v-model="excludedSites"
+          :spellcheck="false"
           :rows="3"
           placeholder="example.com, anotherdomain.org"
           dir="ltr"
