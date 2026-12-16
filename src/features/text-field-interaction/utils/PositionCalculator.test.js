@@ -25,8 +25,9 @@ describe('PositionCalculator', () => {
   });
 
   describe('calculateOptimalPosition', () => {
-    it('should calculate top-right for a single-line input in center of screen', () => {
+    it('centers a single-line icon at the inline end', () => {
       const el = document.createElement('input');
+      document.body.append(el);
       // Mock getBoundingClientRect
       el.getBoundingClientRect = vi.fn(() => ({
         top: 300,
@@ -41,17 +42,14 @@ describe('PositionCalculator', () => {
 
       const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize);
 
-      // Default for single-line is top-right (rect.top - icon.height - margin, rect.right - icon.width)
-      // Margin is 4, Icon height is 28.
-      // Top: 300 - 28 - 4 = 268
-      // Left: 600 - 28 = 572
-      expect(result.top).toBe(268);
-      expect(result.left).toBe(572);
-      expect(result.placement).toBe('top-right');
+      expect(result.top).toBe(301);
+      expect(result.left).toBe(568);
+      expect(result.placement).toBe('inside-right');
     });
 
     it('should calculate inside-bottom-right for a textarea (multiline)', () => {
       const el = document.createElement('textarea');
+      document.body.append(el);
       el.getBoundingClientRect = vi.fn(() => ({
         top: 300,
         left: 400,
@@ -65,16 +63,25 @@ describe('PositionCalculator', () => {
 
       const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize);
 
-      // Default for multiline is inside-bottom-right (rect.bottom - icon.height - margin, rect.right - icon.width - margin)
-      // Bottom: 500 - 28 - 4 = 468
-      // Right: 600 - 28 - 4 = 568
       expect(result.top).toBe(468);
       expect(result.left).toBe(568);
       expect(result.placement).toBe('inside-bottom-right');
     });
 
+    it('centers a short textarea instead of bottom-aligning it', () => {
+      const el = document.createElement('textarea');
+      document.body.append(el);
+      el.getBoundingClientRect = () => ({ left: 200, top: 200, right: 400, bottom: 232, width: 200, height: 32 });
+
+      const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize, { checkCollisions: false });
+
+      expect(result.top).toBe(202);
+      expect(result.placement).toBe('inside-right');
+    });
+
     it('should handle edge of viewport (bottom-right corner)', () => {
       const el = document.createElement('input');
+      document.body.append(el);
       // Positioned near bottom-right of viewport (1024x768)
       el.getBoundingClientRect = vi.fn(() => ({
         top: 700,
@@ -92,25 +99,217 @@ describe('PositionCalculator', () => {
       // Top-right would be: 700 - 28 - 4 = 668 (Valid)
       // Left: 1000 - 28 = 972. 972 + 28 = 1000 (Within 1024 - 8 margin = 1016)
       // So top-right is still valid.
-      expect(result.placement).toBe('top-right');
+      expect(result.placement).toBe('inside-right');
     });
 
-    it('should use fallback if no optimal position found', () => {
+    it('does not place an icon for a detached field', () => {
       const el = document.createElement('input');
-      // Element covers the whole viewport
-      el.getBoundingClientRect = vi.fn(() => ({
-        top: 0,
-        left: 0,
-        bottom: 768,
-        right: 1024,
-        width: 1024,
-        height: 768,
-        x: 0,
-        y: 0
-      }));
+      expect(PositionCalculator.calculateOptimalPosition(el, mockIconSize)).toBeNull();
+    });
 
-      const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize);
-      expect(result.isFallback).toBe(true);
+    it('uses logical inline-end for RTL and clips to the visible ancestor box', () => {
+      const clip = document.createElement('div');
+      const el = document.createElement('input');
+      document.body.append(clip);
+      clip.append(el);
+      clip.style.overflowX = 'hidden';
+      clip.style.overflowY = 'hidden';
+      clip.getBoundingClientRect = () => ({ left: 100, top: 100, right: 260, bottom: 200, width: 160, height: 100 });
+      Object.defineProperties(clip, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 160 }, clientHeight: { value: 100 } });
+      el.dir = 'rtl';
+      el.getBoundingClientRect = () => ({ left: 80, top: 120, right: 300, bottom: 150, width: 220, height: 30 });
+      const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize, { checkCollisions: false });
+      expect(result.left).toBe(104);
+      expect(result.placement).toBe('inside-left');
+      document.body.removeChild(clip);
+    });
+
+    it('does not clip to an overflow-visible ancestor', () => {
+      const wrapper = document.createElement('div');
+      const target = document.createElement('textarea');
+      document.body.append(wrapper);
+      wrapper.append(target);
+      wrapper.style.overflow = 'visible';
+      wrapper.getBoundingClientRect = () => ({ left: 100, top: 100, right: 120, bottom: 145, width: 20, height: 45 });
+      target.getBoundingClientRect = () => ({ left: 100, top: 100, right: 300, bottom: 200, width: 200, height: 100 });
+
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize)).toMatchObject({ left: 268, top: 168 });
+      wrapper.remove();
+    });
+
+    it('follows open shadow roots when finding clipping ancestors', () => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const root = host.attachShadow({ mode: 'open' });
+      const clip = document.createElement('div');
+      const target = document.createElement('textarea');
+      root.append(clip);
+      clip.append(target);
+      clip.style.overflowX = 'hidden';
+      clip.style.overflowY = 'hidden';
+      clip.getBoundingClientRect = () => ({ left: 100, top: 100, right: 260, bottom: 240, width: 160, height: 140 });
+      Object.defineProperties(clip, {
+        clientLeft: { value: 0 }, clientTop: { value: 0 },
+        clientWidth: { value: 160 }, clientHeight: { value: 140 }
+      });
+      target.getBoundingClientRect = () => ({ left: 80, top: 110, right: 300, bottom: 210, width: 220, height: 100 });
+
+      const result = PositionCalculator.calculateOptimalPosition(target, mockIconSize, { checkCollisions: false });
+
+      expect(result.left).toBe(228);
+      expect(result.placement).toBe('inside-bottom-right');
+      host.remove();
+    });
+
+    it('returns null when the visible field fragment cannot contain a safe icon', () => {
+      const el = document.createElement('input');
+      document.body.append(el);
+      el.getBoundingClientRect = () => ({ left: 0, top: 0, right: 12, bottom: 20, width: 12, height: 20 });
+      expect(PositionCalculator.calculateOptimalPosition(el, mockIconSize)).toBeNull();
+    });
+
+    it('keeps existing icon size and treats a tall input as single-line', () => {
+      const el = document.createElement('input');
+      document.body.append(el);
+      el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 220, bottom: 180, width: 120, height: 80 });
+      const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize, { checkCollisions: false });
+      expect(result.height).toBe(28);
+      expect(result.placement).toBe('inside-right');
+    });
+
+    it('tries inline-start when a visible control collides with inline-end', () => {
+      const el = document.createElement('input');
+      const button = document.createElement('button');
+      document.body.append(el, button);
+      el.getBoundingClientRect = () => ({ left: 300, top: 300, right: 500, bottom: 340, width: 200, height: 40 });
+      button.getBoundingClientRect = () => ({ left: 470, top: 306, right: 498, bottom: 334, width: 28, height: 28 });
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: (x) => x > 450 ? [button] : [el]
+      });
+      const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize, { checkCollisions: true });
+      expect(result.placement).toBe('inside-left');
+      delete document.elementsFromPoint;
+      document.body.replaceChildren();
+    });
+
+    it('uses the target iframe document viewport and visible field rectangle', () => {
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const frameDoc = frame.contentDocument;
+      frame.getBoundingClientRect = () => ({ left: 0, top: 0, right: 600, bottom: 768, width: 600, height: 768 });
+      Object.defineProperties(frame, {
+        clientWidth: { value: 600 }, clientHeight: { value: 768 },
+        offsetWidth: { value: 600 }, offsetHeight: { value: 768 }
+      });
+      const el = frameDoc.createElement('input');
+      frameDoc.body.append(el);
+      Object.defineProperty(frame.contentWindow, 'innerWidth', { configurable: true, value: 600 });
+      Object.defineProperty(frame.contentWindow, 'innerHeight', { configurable: true, value: 400 });
+      Object.defineProperty(frameDoc.documentElement, 'clientWidth', { configurable: true, value: 600 });
+      Object.defineProperty(frameDoc.documentElement, 'clientHeight', { configurable: true, value: 400 });
+      el.getBoundingClientRect = () => ({ left: 200, top: 100, right: 400, bottom: 140, width: 200, height: 40 });
+      const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize, { checkCollisions: false });
+      expect(result.left).toBe(368);
+      expect(result.placement).toBe('inside-right');
+      frame.remove();
+    });
+
+    it('clips iframe-local placement to accessible same-origin parent overflow', () => {
+      const clip = document.createElement('div');
+      const frame = document.createElement('iframe');
+      document.body.append(clip);
+      clip.append(frame);
+      clip.style.overflowX = 'hidden';
+      clip.style.overflowY = 'hidden';
+      clip.getBoundingClientRect = () => ({ left: 100, top: 50, right: 300, bottom: 250, width: 200, height: 200 });
+      Object.defineProperties(clip, {
+        clientLeft: { value: 0 }, clientTop: { value: 0 },
+        clientWidth: { value: 200 }, clientHeight: { value: 200 }
+      });
+      frame.getBoundingClientRect = () => ({ left: 50, top: 50, right: 350, bottom: 250, width: 300, height: 200 });
+      Object.defineProperties(frame, {
+        clientLeft: { value: 0 }, clientTop: { value: 0 },
+        clientWidth: { value: 300 }, clientHeight: { value: 200 },
+        offsetWidth: { value: 300 }, offsetHeight: { value: 200 }
+      });
+      const frameDoc = frame.contentDocument;
+      Object.defineProperties(frame.contentWindow, {
+        innerWidth: { configurable: true, value: 300 },
+        innerHeight: { configurable: true, value: 200 }
+      });
+      const el = frameDoc.createElement('input');
+      frameDoc.body.append(el);
+      Object.defineProperties(frameDoc.documentElement, {
+        clientWidth: { configurable: true, value: 300 },
+        clientHeight: { configurable: true, value: 200 }
+      });
+      el.getBoundingClientRect = () => ({ left: 20, top: 40, right: 280, bottom: 80, width: 260, height: 40 });
+
+      const result = PositionCalculator.calculateOptimalPosition(el, mockIconSize, { checkCollisions: false });
+
+      expect(result.left).toBe(218);
+      frame.remove();
+    });
+
+    it('uses scaled client boxes for fields and clipping ancestors', () => {
+      const clip = document.createElement('div');
+      const target = document.createElement('input');
+      document.body.append(clip);
+      clip.append(target);
+      clip.style.overflowX = 'hidden';
+      clip.style.overflowY = 'hidden';
+      clip.getBoundingClientRect = () => ({ left: 100, top: 100, right: 260, bottom: 200, width: 160, height: 100 });
+      Object.defineProperties(clip, {
+        offsetWidth: { value: 80 }, offsetHeight: { value: 50 },
+        clientWidth: { value: 80 }, clientHeight: { value: 50 },
+        clientLeft: { value: 0 }, clientTop: { value: 0 }
+      });
+      target.getBoundingClientRect = () => ({ left: 120, top: 120, right: 280, bottom: 180, width: 160, height: 60 });
+      Object.defineProperties(target, {
+        offsetWidth: { value: 80 }, offsetHeight: { value: 30 },
+        clientWidth: { value: 80 }, clientHeight: { value: 30 },
+        clientLeft: { value: 0 }, clientTop: { value: 0 }
+      });
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize, { checkCollisions: false }).left).toBe(228);
+      clip.remove();
+    });
+
+    it('clips nested same-origin iframe fields through every accessible ancestor', () => {
+      const clip = document.createElement('div');
+      const outer = document.createElement('iframe');
+      const inner = document.createElement('iframe');
+      document.body.append(clip);
+      clip.append(outer);
+      clip.style.overflowX = 'hidden';
+      clip.style.overflowY = 'hidden';
+      let clipWidth = 90;
+      clip.getBoundingClientRect = () => ({ left: 0, top: 0, right: clipWidth, bottom: 150, width: clipWidth, height: 150 });
+      Object.defineProperties(clip, {
+        clientWidth: { get: () => clipWidth }, clientHeight: { value: 150 }
+      });
+      outer.contentDocument.body.append(inner);
+      const targetDoc = inner.contentDocument;
+      Object.defineProperties(outer.contentWindow, { innerWidth: { configurable: true, value: 400 }, innerHeight: { configurable: true, value: 300 } });
+      Object.defineProperties(inner.contentWindow, { innerWidth: { configurable: true, value: 200 }, innerHeight: { configurable: true, value: 150 } });
+      Object.defineProperties(targetDoc.documentElement, { clientWidth: { configurable: true, value: 200 }, clientHeight: { configurable: true, value: 150 } });
+      outer.getBoundingClientRect = () => ({ left: 0, top: 0, right: 200, bottom: 150, width: 200, height: 150 });
+      inner.getBoundingClientRect = () => ({ left: 50, top: 0, right: 250, bottom: 150, width: 200, height: 150 });
+      Object.defineProperties(outer, {
+        offsetWidth: { value: 400 }, offsetHeight: { value: 300 },
+        clientWidth: { value: 400 }, clientHeight: { value: 300 }
+      });
+      Object.defineProperties(inner, {
+        offsetWidth: { value: 200 }, offsetHeight: { value: 150 },
+        clientWidth: { value: 200 }, clientHeight: { value: 150 }
+      });
+      const target = targetDoc.createElement('input');
+      targetDoc.body.append(target);
+      target.getBoundingClientRect = () => ({ left: 20, top: 20, right: 180, bottom: 60, width: 160, height: 40 });
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize)).toMatchObject({ left: 98, top: 26 });
+      clipWidth = 30;
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize)).toBeNull();
+      clip.remove();
     });
   });
 
@@ -126,10 +325,10 @@ describe('PositionCalculator', () => {
       expect(PositionCalculator.isMultilineElement(el)).toBe(true);
     });
 
-    it('should return true for tall input', () => {
+    it('should return false for tall input', () => {
       const el = document.createElement('input');
       el.getBoundingClientRect = vi.fn(() => ({ height: 50 }));
-      expect(PositionCalculator.isMultilineElement(el)).toBe(true);
+      expect(PositionCalculator.isMultilineElement(el)).toBe(false);
     });
 
     it('should return false for standard input', () => {

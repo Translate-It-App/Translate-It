@@ -43,7 +43,7 @@ describe('TextFieldIcon.vue', () => {
     expect(style).toContain('position: absolute');
   });
 
-  it('should apply correct placement transform', () => {
+  it('uses calculated top-left coordinates without placement transforms', () => {
     const wrapper = mount(TextFieldIcon, {
       props: {
         ...defaultProps,
@@ -52,7 +52,7 @@ describe('TextFieldIcon.vue', () => {
     });
 
     const style = wrapper.find('button').attributes('style');
-    expect(style).toContain('transform: translate(-100%, 0)');
+    expect(style).not.toContain('transform: translate');
   });
 
   it('should emit click event when clicked', async () => {

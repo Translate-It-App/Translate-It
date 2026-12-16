@@ -9,23 +9,13 @@ export const textFieldIconConfig = {
     // Note: 'absolute' doesn't work well in Shadow DOM, keeping 'fixed' for now
     defaultPositioningMode: 'fixed',
 
-    // Preferred placement order for single-line elements
-    singleLinePlacements: ['top-right', 'bottom-right', 'top-left', 'bottom-left', 'inside-right', 'inside-left'],
-
-    // Preferred placement order for multiline elements (textarea, WYSIWYG)
-    multiLinePlacements: ['inside-bottom-right', 'inside-bottom-left', 'inside-top-right', 'bottom-right', 'top-right', 'bottom-left'],
-
     // Distance from target element (pixels)
     elementMargin: 4,
-
-    // Minimum distance from viewport edges (pixels)
-    viewportMargin: 8,
 
     // Collision detection settings
     collision: {
       enabled: true,
       overlapThreshold: 0.3, // 30% overlap triggers collision
-      padding: 2
     }
   },
   
@@ -53,8 +43,7 @@ export const textFieldIconConfig = {
   // Responsive behavior
   responsive: {
     mobile: {
-      sizeMultiplier: 1.2, // 20% larger on mobile
-      preferredPlacements: ['bottom-right', 'bottom-left', 'top-right', 'top-left']
+      sizeMultiplier: 1.2 // 20% larger on mobile
     },
     
     // Breakpoints
@@ -63,16 +52,12 @@ export const textFieldIconConfig = {
   
   // Attachment system settings
   attachment: {
-    updateThrottle: 16, // ~60fps
-    
     // Observer settings
     resizeObserver: {
       enabled: true
     },
     intersectionObserver: {
-      enabled: true,
-      threshold: 0.1,
-      rootMargin: '50px'
+      enabled: true
     }
   },
   
@@ -85,9 +70,6 @@ export const textFieldIconConfig = {
   
   // Element detection settings
   detection: {
-    // Minimum height for input to be considered multiline
-    multilineHeightThreshold: 40,
-    
     // WYSIWYG editor selectors
     wysiwyg: {
       selectors: [

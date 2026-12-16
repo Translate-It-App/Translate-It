@@ -12,25 +12,25 @@ import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { textFieldIconConfig } from '../config/positioning.js';
 
 export class ElementAttachment extends ResourceTracker {
-  constructor(iconId, targetElement, iconUpdateCallback, positioningMode = null) {
+  constructor(iconId, targetElement, iconUpdateCallback, positioningMode = null, initialPosition = undefined) {
     super(`element-attachment-${iconId}`);
 
     this.iconId = iconId;
     this.targetElement = targetElement;
     this.iconUpdateCallback = iconUpdateCallback; // Function to update icon position
     this.positioningMode = positioningMode || textFieldIconConfig.positioning.defaultPositioningMode;
+    this.initialPosition = initialPosition;
+    this.hasInitialPosition = initialPosition !== undefined;
     this.isAttached = false;
 
-    // Cache last known positions to detect changes
-    this.lastElementRect = null;
     this.lastIconPosition = null;
-    this.lastViewport = null;
 
     
 
     // Observers and listeners
     this.resizeObserver = null;
     this.intersectionObserver = null;
+    this.mutationObserver = null;
 
     this.logger = getScopedLogger(LOG_COMPONENTS.TEXT_FIELD_INTERACTION, 'ElementAttachment');
 
@@ -58,28 +58,30 @@ export class ElementAttachment extends ResourceTracker {
       elementTag: this.targetElement.tagName
     });
 
-    // Store initial element position and calculate initial icon position
-    this.updateElementRect();
-    this.updateViewportInfo();
-
-    // Calculate and store initial position to maintain consistency
-    const initialPosition = PositionCalculator.calculateOptimalPosition(
-      this.targetElement,
-      null,
-      {
-        checkCollisions: true,
-        positioningMode: this.positioningMode
-      }
-    );
-    this.lastIconPosition = initialPosition;
-
     // Setup observers and listeners
     this.setupResizeObserver();
     this.setupIntersectionObserver();
+    this.setupMutationObserver();
+    this.setupLayoutShiftObserver();
     this.setupSmoothScrollFollowing();
 
     this.isAttached = true;
-    this.logger.debug('ElementAttachment attached successfully with initial placement:', initialPosition.placement);
+    if (this.hasInitialPosition) {
+      this.lastIconPosition = this.initialPosition;
+      this.isVisible = false;
+      if (!this.intersectionObserver && this.initialPosition) {
+        this.isVisible = true;
+        this.notifyIconUpdate({
+          position: this.initialPosition,
+          visible: true,
+          positioningMode: this.positioningMode,
+          reason: 'initial-position'
+        });
+      }
+    } else {
+      this.updatePosition();
+    }
+    this.logger.debug('ElementAttachment attached successfully');
   }
 
   /**
@@ -93,6 +95,11 @@ export class ElementAttachment extends ResourceTracker {
     this.logger.debug('Detaching ElementAttachment for icon:', this.iconId);
 
     this.removeScrollListeners();
+    if (this.scrollThrottleId != null) {
+      (this.targetElement?.ownerDocument?.defaultView || window).cancelAnimationFrame(this.scrollThrottleId);
+      this.scrollThrottleId = null;
+    }
+    this._scheduleVersion = (this._scheduleVersion || 0) + 1;
     // Cleanup will be handled by ResourceTracker.cleanup()
     super.cleanup();
     
@@ -107,22 +114,24 @@ export class ElementAttachment extends ResourceTracker {
    * Setup ResizeObserver to monitor element size changes
    */
   setupResizeObserver() {
-    if (!textFieldIconConfig.attachment.resizeObserver.enabled || !window.ResizeObserver) {
-      this.logger.warn('ResizeObserver disabled or not supported, falling back to periodic checks');
+    const win = this.targetElement.ownerDocument.defaultView;
+    if (!textFieldIconConfig.attachment.resizeObserver.enabled || !win.ResizeObserver) {
       return;
     }
 
-    this.resizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.target === this.targetElement) {
-          this.logger.debug('Element size changed, updating position');
-          this.throttledUpdatePosition();
-          break;
-        }
-      }
+    this.resizeObserver = new win.ResizeObserver(() => {
+      this.throttledUpdatePosition();
     });
 
-    this.resizeObserver.observe(this.targetElement);
+    let node = this.targetElement;
+    const seen = new Set();
+    while (node && !seen.has(node)) {
+      seen.add(node);
+      if (node.nodeType === 1) this.resizeObserver.observe(node);
+      if (node.assignedSlot) node = node.assignedSlot;
+      else if (node.parentElement) node = node.parentElement;
+      else node = node.getRootNode?.().host || null;
+    }
     
     // Track with ResourceTracker for automatic cleanup
     this.trackResource('resizeObserver', () => this.resizeObserver?.disconnect());
@@ -132,22 +141,23 @@ export class ElementAttachment extends ResourceTracker {
    * Setup IntersectionObserver to monitor element visibility
    */
   setupIntersectionObserver() {
-    if (!textFieldIconConfig.attachment.intersectionObserver.enabled || !window.IntersectionObserver) {
+    const win = this.targetElement.ownerDocument.defaultView;
+    if (!textFieldIconConfig.attachment.intersectionObserver.enabled || !win.IntersectionObserver) {
       this.logger.warn('IntersectionObserver disabled or not supported');
       return;
     }
 
-    const observerConfig = textFieldIconConfig.attachment.intersectionObserver;
-    this.intersectionObserver = new IntersectionObserver((entries) => {
+    this.isIntersectionPending = true;
+    this.intersectionObserver = new win.IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (entry.target === this.targetElement) {
-          this.handleVisibilityChange(entry.isIntersecting);
+          this.handleVisibilityChange(entry.isIntersecting && entry.intersectionRatio > 0, entry.time);
           break;
         }
       }
     }, {
-      threshold: observerConfig.threshold,
-      rootMargin: observerConfig.rootMargin
+      threshold: [0, 0.01, 1],
+      rootMargin: '0px'
     });
 
     this.intersectionObserver.observe(this.targetElement);
@@ -156,42 +166,187 @@ export class ElementAttachment extends ResourceTracker {
     this.trackResource('intersectionObserver', () => this.intersectionObserver?.disconnect());
   }
 
+  setupMutationObserver() {
+    const win = this.targetElement.ownerDocument.defaultView;
+    if (!win.MutationObserver) return;
+    this.mutationObserver = new win.MutationObserver(() => {
+      if (!this.targetElement?.isConnected) {
+        this.notifyIconUpdate({ dismiss: true, reason: 'target-detached' });
+        return;
+      }
+      this.throttledUpdatePosition();
+    });
+    let node = this.targetElement;
+    const seen = new Set();
+    while (node && !seen.has(node)) {
+      seen.add(node);
+      if (node.nodeType === 1) {
+        this.mutationObserver.observe(node, {
+          attributes: true,
+          attributeFilter: ['class', 'style', 'hidden', 'dir', 'slot', 'name'],
+          childList: true
+        });
+      }
+      const root = node.getRootNode?.();
+      if (root?.host && root.mode === 'open') {
+        this.mutationObserver.observe(root, { childList: true });
+      }
+      if (node.assignedSlot) node = node.assignedSlot;
+      else if (node.parentElement) node = node.parentElement;
+      else node = root?.host || null;
+    }
+    this.trackResource('mutationObserver', () => this.mutationObserver?.disconnect());
+  }
+
+  setupLayoutShiftObserver(target = this.targetElement, level = 0) {
+    const win = target.ownerDocument.defaultView;
+    const Observer = win.PerformanceObserver;
+    if (Observer?.supportedEntryTypes?.includes('layout-shift')) {
+      let observer;
+      try {
+        observer = new Observer((entries) => {
+          if (this.isAttached && target.isConnected && entries.getEntries().length) this.throttledUpdatePosition();
+        });
+        observer.observe({ type: 'layout-shift', buffered: false });
+        this.trackResource(`layoutShiftObserver-${level}`, () => observer.disconnect());
+        return;
+      } catch {
+        observer?.disconnect();
+      }
+    }
+    const refreshDocument = this.setupPositionObserver(target, level);
+    if (level > 0) {
+      const parent = this.getPositionObserverClip(target, win);
+      if (parent) {
+        // The document intersection can stay unchanged when the iframe moves behind an overflow clip.
+        const refreshClip = this.setupPositionObserver(target, `${level}-clip`, parent);
+        return () => {
+          refreshDocument?.();
+          refreshClip?.();
+        };
+      }
+    }
+    return refreshDocument;
+  }
+
+  getPositionObserverClip(target, win) {
+    for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+      const { overflowX, overflowY } = win.getComputedStyle(parent);
+      if (/^(auto|scroll|hidden|clip)$/.test(overflowX) || /^(auto|scroll|hidden|clip)$/.test(overflowY)) return parent;
+    }
+    return null;
+  }
+
+  setupPositionObserver(target, level, root = target.ownerDocument) {
+    const win = target.ownerDocument.defaultView;
+    if (!win.IntersectionObserver) return;
+    const thresholds = Array.from({ length: 201 }, (_, index) => index / 200);
+    let lastMargin;
+    const observeAtCurrentRect = (force = false) => {
+      if (!target.isConnected) return;
+      const rect = target.getBoundingClientRect();
+      const { clientWidth, clientHeight } = win.document.documentElement;
+      const bounds = root.nodeType === 9
+        ? { left: 0, top: 0, right: clientWidth || win.innerWidth, bottom: clientHeight || win.innerHeight }
+        : root.getBoundingClientRect();
+      const margin = `${bounds.top - rect.top}px ${rect.right - bounds.right}px ${rect.bottom - bounds.bottom}px ${bounds.left - rect.left}px`;
+      if (!force && observer && margin === lastMargin) return;
+      lastMargin = margin;
+      observer?.disconnect();
+      let baseline;
+      const currentObserver = new win.IntersectionObserver((entries) => {
+        if (observer !== currentObserver || !this.isAttached) return;
+        const entry = entries.find((item) => item.target === target);
+        if (!entry) return;
+        const box = entry.boundingClientRect;
+        const moved = box && (box.left !== rect.left || box.top !== rect.top ||
+          box.width !== rect.width || box.height !== rect.height);
+        if (baseline === undefined && !moved) {
+          baseline = entry.intersectionRatio;
+        } else if (moved || entry.intersectionRatio !== baseline) {
+          this.throttledUpdatePosition();
+          observeAtCurrentRect(true);
+        }
+      }, { root, threshold: thresholds, rootMargin: margin });
+      observer = currentObserver;
+      observer.observe(target);
+    };
+    let observer;
+    observeAtCurrentRect();
+    this.trackResource(`positionObserver-${level}`, () => {
+      observer?.disconnect();
+      observer = null;
+    });
+    return observeAtCurrentRect;
+  }
+
   /**
    * Setup smooth scroll following listener with RequestAnimationFrame
    */
   setupSmoothScrollFollowing() {
-    let scrollDetected = false;
-
     const scrollHandler = () => {
-      // Dismiss icon immediately when scroll starts (only once)
-      if (!scrollDetected) {
-        scrollDetected = true;
-
-        // Notify manager to dismiss the icon completely
-        this.notifyIconUpdate({
-          dismiss: true,
-          reason: 'scroll-started'
-        });
-
-        // Remove scroll listeners after dismissal
-        this.removeScrollListeners();
-      }
+      this.throttledUpdatePosition();
     };
 
     // Store scroll handler reference for removal
     this._scrollHandler = scrollHandler;
 
     // Use passive listener for better performance
-    this.addEventListener(window, 'scroll', scrollHandler, { passive: true });
-
-    // Also listen to document scroll for better coverage
-    this.addEventListener(document, 'scroll', scrollHandler, { passive: true });
+    const doc = this.targetElement.ownerDocument;
+    let win = doc.defaultView;
+    this._scrollTargets = [
+      [win, 'scroll', { capture: true, passive: true }],
+      [win, 'resize', { passive: true }]
+    ];
+    if (win.visualViewport) {
+      this._scrollTargets.push(
+        [win.visualViewport, 'scroll', { passive: true }],
+        [win.visualViewport, 'resize', { passive: true }]
+      );
+    }
 
     // Scroll does not cross shadow boundaries; listen on only roots in the target's composed ancestry.
     this._shadowScrollRoots = this._getTargetShadowRoots();
     this._shadowScrollRoots.forEach((root) => {
-      root.addEventListener('scroll', scrollHandler, { capture: true, passive: true });
+      this._scrollTargets.push([root, 'scroll', { capture: true, passive: true }]);
     });
+    // A parent scroll or layout shift can change the visible slice without moving the field locally.
+    const seenWindows = new Set([win]);
+    while (win) {
+      let frame;
+      try { frame = win.frameElement; } catch { break; }
+      if (!frame) break;
+      const parentWin = frame.ownerDocument.defaultView;
+      if (!parentWin || seenWindows.has(parentWin)) break;
+      seenWindows.add(parentWin);
+      const refreshPosition = this.setupLayoutShiftObserver(frame, seenWindows.size - 1);
+      this._scrollTargets.push(
+        [parentWin, 'scroll', { capture: true, passive: true }],
+        [parentWin, 'resize', { passive: true }]
+      );
+      if (parentWin.visualViewport) {
+        this._scrollTargets.push(
+          [parentWin.visualViewport, 'scroll', { passive: true }],
+          [parentWin.visualViewport, 'resize', { passive: true }]
+        );
+      }
+      for (const root of this._getTargetShadowRoots(frame)) this._scrollTargets.push([root, 'scroll', { capture: true, passive: true }]);
+      if (parentWin.ResizeObserver) {
+        const observer = new parentWin.ResizeObserver(() => {
+          if (!this.isAttached) return;
+          refreshPosition?.();
+          scrollHandler();
+        });
+        let ancestor = frame;
+        while (ancestor) {
+          observer.observe(ancestor);
+          ancestor = ancestor.assignedSlot || ancestor.parentElement || ancestor.getRootNode?.().host;
+        }
+        this.trackResource(`parentFrameResizeObserver-${seenWindows.size}`, () => observer.disconnect());
+      }
+      win = parentWin;
+    }
+    this._scrollTargets.forEach(([target, event, options]) => target.addEventListener(event, scrollHandler, options));
   }
 
   /**
@@ -199,20 +354,17 @@ export class ElementAttachment extends ResourceTracker {
    */
   removeScrollListeners() {
     if (this._scrollHandler) {
-      window.removeEventListener('scroll', this._scrollHandler, { passive: true });
-      document.removeEventListener('scroll', this._scrollHandler, { passive: true });
-      this._shadowScrollRoots?.forEach((root) => {
-        root.removeEventListener('scroll', this._scrollHandler, { capture: true });
-      });
+      this._scrollTargets?.forEach(([target, event, options]) => target.removeEventListener(event, this._scrollHandler, options));
+      this._scrollTargets = [];
       this._shadowScrollRoots = [];
       this._scrollHandler = null;
     }
   }
 
-  _getTargetShadowRoots() {
+  _getTargetShadowRoots(target = this.targetElement) {
     const roots = new Set();
     const visited = new Set();
-    let node = this.targetElement;
+    let node = target;
     while (node && !visited.has(node)) {
       visited.add(node);
       if (node.assignedSlot) {
@@ -239,52 +391,48 @@ export class ElementAttachment extends ResourceTracker {
    * Handle element visibility changes
    * @param {boolean} isVisible - Whether element is visible
    */
-  handleVisibilityChange(isVisible) {
-    if (!isVisible) {
-      // Hide icon when element is not visible in viewport
-      this.notifyIconUpdate({
-        visible: false,
-        reason: 'viewport-exit'
-      });
-    } else {
-      // Show and update icon position when element becomes visible again
-      this.updatePosition();
-      this.notifyIconUpdate({
-        visible: true,
-        reason: 'viewport-enter'
-      });
+  handleVisibilityChange(isVisible, time = -Infinity) {
+    if (!this.targetElement?.isConnected) {
+      this.notifyIconUpdate({ dismiss: true, reason: 'target-detached' });
+      return;
     }
+    if (time < (this.lastIntersectionTime ?? -Infinity)) return;
+    this.lastIntersectionTime = time;
+    this.lastIntersectionVisible = isVisible;
+    this.isIntersectionPending = false;
+    this.throttledUpdatePosition();
   }
 
   /**
    * Update icon position with throttling (for resize events)
    */
   throttledUpdatePosition() {
-    if (this.scrollThrottleId) {
+    if (!this.isAttached || !this.targetElement || this.scrollThrottleId != null) {
       return;
     }
 
-    this.scrollThrottleId = requestAnimationFrame(() => {
-      this.updatePosition();
+    const win = this.targetElement?.ownerDocument?.defaultView || window;
+    const version = this._scheduleVersion || 0;
+    this.scrollThrottleId = win.requestAnimationFrame(() => {
       this.scrollThrottleId = null;
+      if (this.isAttached && this.targetElement && version === (this._scheduleVersion || 0)) this.updatePosition();
     });
   }
 
   
   /**
-   * Check if position has changed significantly
+   * Check if rendered coordinates or placement have changed.
    * @param {Object} newPosition - New position to compare
-   * @param {number} threshold - Change threshold in pixels (default: 2)
    * @returns {boolean} Whether position changed
    */
-  hasPositionChanged(newPosition, threshold = 2) {
+  hasPositionChanged(newPosition) {
     if (!this.lastIconPosition) {
       return true;
     }
 
     return (
-      Math.abs(newPosition.top - this.lastIconPosition.top) > threshold ||
-      Math.abs(newPosition.left - this.lastIconPosition.left) > threshold ||
+      newPosition.top !== this.lastIconPosition.top ||
+      newPosition.left !== this.lastIconPosition.left ||
       newPosition.placement !== this.lastIconPosition.placement
     );
   }
@@ -293,7 +441,18 @@ export class ElementAttachment extends ResourceTracker {
    * Update icon position
    */
   updatePosition() {
-    if (!this.isAttached || !this.targetElement || !this.targetElement.isConnected) {
+    if (!this.isAttached || !this.targetElement) {
+      return;
+    }
+    if (!this.targetElement.isConnected) {
+      this.notifyIconUpdate({ dismiss: true, reason: 'target-detached' });
+      return;
+    }
+    if (this.isIntersectionPending || this.lastIntersectionVisible === false) {
+      if (this.isVisible !== false) {
+        this.isVisible = false;
+        this.notifyIconUpdate({ visible: false, reason: 'viewport-exit' });
+      }
       return;
     }
 
@@ -307,23 +466,27 @@ export class ElementAttachment extends ResourceTracker {
           positioningMode: this.positioningMode
         }
       );
+      const position = newPosition;
 
-      // Check if position actually changed
-      if (this.hasPositionChanged(newPosition)) {
-        this.lastIconPosition = newPosition;
-        this.updateElementRect();
-        this.updateViewportInfo();
-
+      if (!position) {
+        if (this.isVisible !== false) {
+          this.isVisible = false;
+          this.notifyIconUpdate({ visible: false, reason: 'not-visible-or-no-fit' });
+        }
+      } else if (this.hasPositionChanged(position) || this.isVisible !== true) {
+        this.lastIconPosition = position;
+        this.isVisible = true;
         this.logger.debug('Updating icon position:', {
           iconId: this.iconId,
           positioningMode: this.positioningMode,
-          placement: newPosition.placement,
-          position: { top: newPosition.top, left: newPosition.left }
+          placement: position.placement,
+          position: { top: position.top, left: position.left }
         });
 
         // Notify the icon component to update
         this.notifyIconUpdate({
-          position: newPosition,
+          position,
+          visible: true,
           positioningMode: this.positioningMode,
           reason: 'position-update'
         });
@@ -333,22 +496,6 @@ export class ElementAttachment extends ResourceTracker {
     }
   }
 
-
-  /**
-   * Update cached element rect
-   */
-  updateElementRect() {
-    if (this.targetElement && this.targetElement.getBoundingClientRect) {
-      this.lastElementRect = this.targetElement.getBoundingClientRect();
-    }
-  }
-
-  /**
-   * Update cached viewport info
-   */
-  updateViewportInfo() {
-    this.lastViewport = PositionCalculator.getViewportInfo();
-  }
 
   /**
    * Notify icon component of updates
@@ -381,8 +528,6 @@ export class ElementAttachment extends ResourceTracker {
         intersectionObserver: !!this.intersectionObserver
       },
       lastPosition: this.lastIconPosition,
-      lastElementRect: this.lastElementRect,
-      lastViewport: this.lastViewport
     };
   }
 
@@ -392,7 +537,7 @@ export class ElementAttachment extends ResourceTracker {
   forceUpdate() {
     this.logger.debug('Force updating position for icon:', this.iconId);
     this.lastIconPosition = null; // Force position change detection
-    this.updatePosition();
+    this.throttledUpdatePosition();
   }
 
   }

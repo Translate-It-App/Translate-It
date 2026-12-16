@@ -204,18 +204,15 @@ export class TextFieldIconManager extends ResourceTracker {
       return;
     }
 
-    this._settingsListeners = [
-      // Note: EXTENSION_ENABLED listener is handled by FeatureManager
-      // We don't need to duplicate it here as FeatureManager will handle activation/deactivation
-
-      settingsManager.onChange('TRANSLATE_ON_TEXT_SELECTION', (newValue) => {
-        this.logger.debug('TRANSLATE_ON_TEXT_SELECTION changed:', newValue);
+    // FeatureManager owns activation; both settings can dismiss the current icon.
+    this._settingsListeners = ['TRANSLATE_ON_TEXT_SELECTION', 'TRANSLATE_ON_TEXT_FIELDS'].map((key) =>
+      settingsManager.onChange(key, (newValue) => {
+        this.logger.debug(`${key} changed:`, newValue);
         if (!newValue) {
-          // Clean up all icons when text selection feature is disabled
           this.cleanup();
         }
       }, 'text-field-icon-manager')
-    ];
+    );
 
     this._settingsListenersSetup = true;
     this.logger.debug('Settings listeners setup complete');
@@ -493,14 +490,8 @@ export class TextFieldIconManager extends ResourceTracker {
         }
       );
     } catch (error) {
-      this.logger.warn('Failed to calculate optimal position, using fallback:', error);
-      // Create a simple fallback position
-      optimalPosition = {
-        top: 0,
-        left: 0,
-        placement: 'top-right',
-        isFallback: true
-      };
+      this.logger.warn('Failed to calculate initial field icon position:', error);
+      optimalPosition = null;
     }
 
     // Position calculation details - logged at TRACE level for detailed debugging
@@ -521,7 +512,8 @@ export class TextFieldIconManager extends ResourceTracker {
       const positioningMode = textFieldIconConfig?.positioning?.defaultPositioningMode || 'smart';
       pageEventBus.emit('add-field-icon', {
         id: iconId,
-        position: optimalPosition,
+        position: optimalPosition || { top: 0, left: 0, placement: 'hidden' },
+        visible: false,
         targetElement: element,
         attachmentMode: 'smart',
         positioningMode: positioningMode
@@ -536,12 +528,13 @@ export class TextFieldIconManager extends ResourceTracker {
       id: iconId, 
       element, 
       position: optimalPosition,
+      visible: false,
       created: Date.now(),
       operation
     }, element);
 
     // Create attachment for position management
-    this.createIconAttachment(iconId, element);
+    this.createIconAttachment(iconId, element, optimalPosition);
 
     // Add info log for successful icon creation - this is useful to track actual usage
     this.logger.info(`[TextField] Icon created for ${element.tagName}${element.type ? `(${element.type})` : ''}`);
@@ -675,7 +668,7 @@ export class TextFieldIconManager extends ResourceTracker {
    * @param {string} iconId - Icon ID
    * @param {Element} targetElement - Target element
    */
-  createIconAttachment(iconId, targetElement) {
+  createIconAttachment(iconId, targetElement, initialPosition = undefined) {
     // Enhanced null reference checks
     if (!iconId || !targetElement || !targetElement.isConnected) {
       this.logger.warn('Cannot create attachment: invalid parameters', { iconId, targetElement });
@@ -689,7 +682,7 @@ export class TextFieldIconManager extends ResourceTracker {
       };
 
       const positioningMode = textFieldIconConfig?.positioning?.defaultPositioningMode || 'smart';
-      const attachment = new ElementAttachment(iconId, targetElement, iconUpdateCallback, positioningMode);
+      const attachment = new ElementAttachment(iconId, targetElement, iconUpdateCallback, positioningMode, initialPosition);
 
       // Attach the icon to the element
       attachment.attach();
@@ -710,32 +703,45 @@ export class TextFieldIconManager extends ResourceTracker {
    * @param {Object} updateData - Update data from attachment
    */
   handleIconUpdate(updateData) {
-    const { iconId, position, visible, reason } = updateData;
+    const { iconId, position, visible } = updateData;
 
-    // Handle scroll dismissal immediately
-    if (updateData.dismiss && reason === 'scroll-started') {
-      // Find and remove the icon
-      for (const [element, iconData] of this.activeIcons.entries()) {
-        if (iconData.id === iconId) {
-          this.cleanupElement(element);
-          break;
-        }
-      }
+    const iconEntry = [...this.activeIcons.entries()].find(([, item]) => item.id === iconId);
+    if (!iconEntry) return;
+    const [targetElement, icon] = iconEntry;
 
+    if (updateData.dismiss && updateData.reason === 'target-detached') {
+      this.cleanupElement(targetElement);
       return;
     }
 
     // Emit position update events
     if (position) {
+      const eligible = !!icon && this._isFieldCurrentlyEligible(icon.targetElement);
+      const activeElement = getDeepActiveElement();
+      const focusedField = eligible && findTextField(activeElement) === icon.targetElement;
+      const translationUIFocused = activeElement?.id === iconId ||
+        !!activeElement?.closest?.('.AIWritingCompanion-translation-icon-extension') ||
+        !!this.elementDetection?.isUIElement?.(activeElement) ||
+        !!state?.preventTextFieldIconCreation;
+      const shouldShow = visible === false ? false : (eligible && (focusedField || (icon.visible && translationUIFocused)));
+      if (icon) {
+        icon.position = position;
+        icon.visible = shouldShow;
+      }
       pageEventBus.emit('update-field-icon-position', {
         id: iconId,
         position,
-        visible: visible !== false
+        visible: shouldShow
       });
     }
 
     // Also emit visibility changes if explicitly provided
-    if (visible !== undefined) {
+    if (visible !== undefined && !position) {
+      const activeElement = getDeepActiveElement();
+      const focusedField = this._isFieldCurrentlyEligible(targetElement) &&
+        findTextField(activeElement) === targetElement;
+      if (visible && !focusedField) return;
+      if (icon) icon.visible = visible;
       pageEventBus.emit('update-field-icon-visibility', {
         id: iconId,
         visible: visible
@@ -753,6 +759,7 @@ export class TextFieldIconManager extends ResourceTracker {
       id: iconData.id,
       created: iconData.created || Date.now(),
       position: iconData.position,
+      visible: iconData.visible ?? true,
       operation: iconData.operation,
       targetElement
     });

@@ -144,32 +144,6 @@ const computedStyle = computed(() => {
     baseStyle.transform = 'translateZ(0)';
   }
 
-  if (props.size === 'small') {
-    baseStyle.width = '24px';
-    baseStyle.height = '24px';
-  } else if (props.size === 'medium') {
-    baseStyle.width = '28px';
-    baseStyle.height = '28px';
-  } else if (props.size === 'large') {
-    baseStyle.width = '32px';
-    baseStyle.height = '32px';
-  }
-
-  const placement = props.position.placement;
-  if (placement) {
-    const transforms = [];
-    switch (placement) {
-      case 'top-right': transforms.push('translate(-100%, 0)'); break;
-      case 'bottom-right': transforms.push('translate(-100%, -100%)'); break;
-      case 'top-left': transforms.push('translate(0, 0)'); break;
-      case 'bottom-left': transforms.push('translate(0, -100%)'); break;
-      case 'inside-right': transforms.push('translate(-50%, 0)'); break;
-      case 'inside-left': transforms.push('translate(-50%, 0)'); break;
-      default: transforms.push('translate(0, 0)');
-    }
-    if (transforms.length > 0) baseStyle.transform = transforms.join(' ');
-  }
-
   return baseStyle;
 });
 
