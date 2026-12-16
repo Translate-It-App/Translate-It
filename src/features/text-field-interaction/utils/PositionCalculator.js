@@ -56,8 +56,7 @@ export class PositionCalculator {
       visited.add(node);
       if (node.nodeType === 1 && node !== element) {
         const style = win.getComputedStyle(node);
-        if (style.display === 'none' || style.visibility === 'hidden' ||
-            style.contentVisibility === 'hidden' || style.opacity === '0') return null;
+        if (style.display === 'none' || style.contentVisibility === 'hidden' || style.opacity === '0') return null;
         const clipsX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX);
         const clipsY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
         if (clipsX || clipsY) {
@@ -209,7 +208,7 @@ export class PositionCalculator {
         seen.add(node);
         if (node.nodeType === 1) {
           const style = parentWin.getComputedStyle(node);
-          if (style.display === 'none' || style.visibility === 'hidden' || style.contentVisibility === 'hidden' || style.opacity === '0') clip.right = clip.left;
+          if (style.display === 'none' || style.contentVisibility === 'hidden' || style.opacity === '0') clip.right = clip.left;
           const clipsX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX);
           const clipsY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
           if (clipsX || clipsY) {
@@ -269,9 +268,11 @@ export class PositionCalculator {
     const y = position.top + iconSize.height / 2;
     const elementsAtPosition = new Set(doc.elementsFromPoint?.(x, y));
     const ancestors = new Set([targetElement]);
+    const queriedRoots = new Set();
     for (let node = targetElement; node;) {
       const root = node.getRootNode?.();
-      if (root?.host && root.mode === 'open') {
+      if (root?.host && root.mode === 'open' && !queriedRoots.has(root)) {
+        queriedRoots.add(root);
         for (const hit of root.elementsFromPoint?.(x, y) || []) elementsAtPosition.add(hit);
       }
       node = node.assignedSlot || node.parentElement || root?.host;

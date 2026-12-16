@@ -176,25 +176,69 @@ export class ElementAttachment extends ResourceTracker {
       }
       this.throttledUpdatePosition();
     });
-    let node = this.targetElement;
     const seen = new Set();
-    while (node && !seen.has(node)) {
-      seen.add(node);
-      if (node.nodeType === 1) {
-        this.mutationObserver.observe(node, {
-          attributes: true,
-          attributeFilter: ['class', 'style', 'hidden', 'dir', 'slot', 'name'],
-          childList: true
-        });
+    const documents = new Set();
+    const transitionTargets = new Set();
+    const transitionRoots = new Set();
+    let doc = this.targetElement.ownerDocument;
+    let frameElement = null;
+    while (doc && !documents.has(doc)) {
+      documents.add(doc);
+      transitionRoots.add(doc);
+      const observedRoots = new Set();
+      let node = frameElement || this.targetElement;
+      while (node && !seen.has(node)) {
+        seen.add(node);
+        if (node.nodeType === 1) {
+          transitionTargets.add(node);
+          this.mutationObserver.observe(node, {
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden', 'dir', 'slot', 'name'],
+            childList: true
+          });
+        }
+        const root = node.getRootNode?.();
+        if (root?.host && root.mode === 'open' && !observedRoots.has(root)) {
+          observedRoots.add(root);
+          transitionRoots.add(root);
+          this.mutationObserver.observe(root, { childList: true });
+        }
+        if (node.assignedSlot) node = node.assignedSlot;
+        else if (node.parentElement) node = node.parentElement;
+        else node = root?.host || null;
       }
-      const root = node.getRootNode?.();
-      if (root?.host && root.mode === 'open') {
-        this.mutationObserver.observe(root, { childList: true });
+      try {
+        frameElement = doc.defaultView.frameElement;
+        doc = frameElement?.ownerDocument || null;
+      } catch {
+        frameElement = null;
+        doc = null;
       }
-      if (node.assignedSlot) node = node.assignedSlot;
-      else if (node.parentElement) node = node.parentElement;
-      else node = root?.host || null;
     }
+    this._visibilityTransitionRoots = [...transitionRoots];
+    this._visibilityTransitionHandler = (event) => {
+      if (!['opacity', 'visibility', 'content-visibility'].includes(event.propertyName) ||
+        event.pseudoElement) return;
+      const originalTarget = event.composedPath?.()[0] || event.target;
+      if (!transitionTargets.has(originalTarget)) return;
+      this._handledVisibilityTransitions ||= new WeakSet();
+      if (this._handledVisibilityTransitions.has(event)) return;
+      this._handledVisibilityTransitions.add(event);
+      this.throttledUpdatePosition();
+    };
+    for (const root of transitionRoots) {
+      root.addEventListener('transitionend', this._visibilityTransitionHandler, true);
+      root.addEventListener('transitioncancel', this._visibilityTransitionHandler, true);
+    }
+    this.trackResource('visibilityTransitionListeners', () => {
+      for (const root of this._visibilityTransitionRoots || []) {
+        root.removeEventListener('transitionend', this._visibilityTransitionHandler, true);
+        root.removeEventListener('transitioncancel', this._visibilityTransitionHandler, true);
+      }
+      this._visibilityTransitionRoots = [];
+      this._visibilityTransitionHandler = null;
+      this._handledVisibilityTransitions = null;
+    });
     this.trackResource('mutationObserver', () => this.mutationObserver?.disconnect());
   }
 

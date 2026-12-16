@@ -137,6 +137,56 @@ describe('PositionCalculator', () => {
       wrapper.remove();
     });
 
+    it('allows explicitly visible fields and frames inside visibility-hidden ancestors', () => {
+      const ancestor = document.createElement('div');
+      const target = document.createElement('input');
+      ancestor.style.visibility = 'hidden';
+      target.style.visibility = 'visible';
+      document.body.append(ancestor);
+      ancestor.append(target);
+      target.getBoundingClientRect = () => ({ left: 100, top: 100, right: 300, bottom: 140, width: 200, height: 40 });
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize, { checkCollisions: false })).not.toBeNull();
+      target.style.visibility = 'hidden';
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize, { checkCollisions: false })).toBeNull();
+      ancestor.remove();
+
+      const frameAncestor = document.createElement('div');
+      const frame = document.createElement('iframe');
+      frameAncestor.style.visibility = 'hidden';
+      frame.style.visibility = 'visible';
+      document.body.append(frameAncestor);
+      frameAncestor.append(frame);
+      frame.getBoundingClientRect = () => ({ left: 0, top: 0, right: 600, bottom: 400, width: 600, height: 400 });
+      Object.defineProperties(frame, {
+        clientWidth: { value: 600 }, clientHeight: { value: 400 },
+        offsetWidth: { value: 600 }, offsetHeight: { value: 400 }
+      });
+      const field = frame.contentDocument.createElement('input');
+      frame.contentDocument.body.append(field);
+      Object.defineProperties(frame.contentWindow, {
+        innerWidth: { configurable: true, value: 600 }, innerHeight: { configurable: true, value: 400 }
+      });
+      field.getBoundingClientRect = () => ({ left: 100, top: 100, right: 300, bottom: 140, width: 200, height: 40 });
+      expect(PositionCalculator.calculateOptimalPosition(field, mockIconSize, { checkCollisions: false })).not.toBeNull();
+      frame.style.visibility = 'hidden';
+      expect(PositionCalculator.calculateOptimalPosition(field, mockIconSize, { checkCollisions: false })).toBeNull();
+      frameAncestor.remove();
+    });
+
+    it('continues rejecting opacity-zero and display-none ancestors', () => {
+      const ancestor = document.createElement('div');
+      const target = document.createElement('input');
+      document.body.append(ancestor);
+      ancestor.append(target);
+      target.getBoundingClientRect = () => ({ left: 100, top: 100, right: 300, bottom: 140, width: 200, height: 40 });
+      ancestor.style.opacity = '0';
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize, { checkCollisions: false })).toBeNull();
+      ancestor.style.opacity = '';
+      ancestor.style.display = 'none';
+      expect(PositionCalculator.calculateOptimalPosition(target, mockIconSize, { checkCollisions: false })).toBeNull();
+      ancestor.remove();
+    });
+
     it('follows open shadow roots when finding clipping ancestors', () => {
       const host = document.createElement('div');
       document.body.append(host);
@@ -216,6 +266,40 @@ describe('PositionCalculator', () => {
       expect(result.placement).toBe('inside-left');
       delete document.elementsFromPoint;
       document.body.replaceChildren();
+    });
+
+    it('queries each nested open shadow root once while retaining collision detection', () => {
+      const outerHost = document.createElement('div');
+      document.body.append(outerHost);
+      const outerRoot = outerHost.attachShadow({ mode: 'open' });
+      const innerHost = document.createElement('div');
+      const outerAncestor = document.createElement('section');
+      const outerWrapper = document.createElement('div');
+      outerWrapper.append(innerHost);
+      outerAncestor.append(outerWrapper);
+      outerRoot.append(outerAncestor);
+      const innerRoot = innerHost.attachShadow({ mode: 'open' });
+      const innerAncestor = document.createElement('section');
+      const innerWrapper = document.createElement('div');
+      const target = document.createElement('input');
+      const obstacle = document.createElement('button');
+      innerAncestor.append(innerWrapper);
+      innerWrapper.append(target);
+      innerRoot.append(innerAncestor, obstacle);
+      obstacle.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      const outerQuery = vi.fn(() => []);
+      const innerQuery = vi.fn(() => [obstacle]);
+      const documentQuery = vi.fn(() => []);
+      Object.defineProperty(outerRoot, 'elementsFromPoint', { configurable: true, value: outerQuery });
+      Object.defineProperty(innerRoot, 'elementsFromPoint', { configurable: true, value: innerQuery });
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: documentQuery });
+
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      expect(documentQuery).toHaveBeenCalledOnce();
+      expect(outerQuery).toHaveBeenCalledOnce();
+      expect(innerQuery).toHaveBeenCalledOnce();
+      delete document.elementsFromPoint;
+      outerHost.remove();
     });
 
     it('uses the target iframe document viewport and visible field rectangle', () => {

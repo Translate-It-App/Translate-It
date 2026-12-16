@@ -363,6 +363,90 @@ describe('ElementAttachment shadow-root scroll dismissal', () => {
     }
   });
 
+  it('refreshes only relevant visibility transitions across accessible documents', () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const ancestor = frame.contentDocument.createElement('div');
+    frame.contentDocument.body.append(ancestor);
+    const target = frame.contentDocument.createElement('input');
+    ancestor.append(target);
+    const pageUi = frame.contentDocument.createElement('div');
+    const extensionUi = frame.contentDocument.createElement('div');
+    frame.contentDocument.body.append(pageUi, extensionUi);
+    const updates = vi.fn();
+    const attachment = new ElementAttachment('frame-style', target, updates);
+    attachments.push(attachment);
+    const update = vi.spyOn(attachment, 'throttledUpdatePosition');
+    const removeParentListener = vi.spyOn(frame.ownerDocument, 'removeEventListener');
+    const removeFrameListener = vi.spyOn(frame.contentDocument, 'removeEventListener');
+    const transition = (element, type, propertyName, extra = {}) => {
+      const event = new Event(type, { bubbles: true, composed: true });
+      Object.defineProperty(event, 'propertyName', { value: propertyName });
+      if (extra.pseudoElement) Object.defineProperty(event, 'pseudoElement', { value: extra.pseudoElement });
+      element.dispatchEvent(event);
+    };
+
+    try {
+      attachment.attach();
+      for (const [element, property, type] of [
+        [target, 'opacity', 'transitionend'],
+        [ancestor, 'visibility', 'transitioncancel'],
+        [frame, 'opacity', 'transitionend'],
+      ]) {
+        const count = update.mock.calls.length;
+        transition(element, type, property);
+        expect(update).toHaveBeenCalledTimes(count + 1);
+      }
+      const count = update.mock.calls.length;
+      transition(pageUi, 'transitionend', 'opacity');
+      transition(extensionUi, 'transitionend', 'opacity');
+      transition(target, 'transitionend', 'transform');
+      transition(target, 'transitionend', 'opacity', { pseudoElement: '::before' });
+      expect(update).toHaveBeenCalledTimes(count);
+
+      const observer = attachment.mutationObserver;
+      const disconnect = vi.spyOn(observer, 'disconnect');
+      const transitionHandler = attachment._visibilityTransitionHandler;
+      attachment.detach();
+      expect(observer).toBeTruthy();
+      expect(disconnect).toHaveBeenCalledOnce();
+      for (const removeListener of [removeFrameListener, removeParentListener]) {
+        expect(removeListener).toHaveBeenCalledWith('transitionend', transitionHandler, true);
+        expect(removeListener).toHaveBeenCalledWith('transitioncancel', transitionHandler, true);
+      }
+      expect(attachment._visibilityTransitionRoots).toEqual([]);
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it('observes open shadow-root visibility transitions once and removes root listeners', () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const ancestor = document.createElement('section');
+    const target = document.createElement('input');
+    ancestor.append(target);
+    root.append(ancestor);
+    const removeRoot = vi.spyOn(root, 'removeEventListener');
+    const attachment = new ElementAttachment('shadow-transition', target, vi.fn());
+    attachments.push(attachment);
+    const update = vi.spyOn(attachment, 'throttledUpdatePosition');
+    const event = new Event('transitionend', { bubbles: true, composed: true });
+    Object.defineProperty(event, 'propertyName', { value: 'opacity' });
+
+    attachment.attach();
+    target.dispatchEvent(event);
+    expect(update).toHaveBeenCalledOnce();
+    const handler = attachment._visibilityTransitionHandler;
+    attachment.detach();
+    expect(removeRoot).toHaveBeenCalledWith('transitionend', handler, true);
+    expect(removeRoot).toHaveBeenCalledWith('transitioncancel', handler, true);
+    const calls = update.mock.calls.length;
+    root.dispatchEvent(new Event('transitionend', { bubbles: true, composed: true }));
+    expect(update).toHaveBeenCalledTimes(calls);
+  });
+
   it('removes listeners from every nested root when detached before any scroll', () => {
     const outerHost = document.createElement('div');
     document.body.append(outerHost);
