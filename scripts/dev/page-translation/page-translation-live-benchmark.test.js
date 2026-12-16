@@ -24,6 +24,16 @@ function createPage(
     beforeParse(window) {
       window.localStorage.setItem(storageKey, JSON.stringify(initialRecords));
       window.confirm = () => true;
+      const anchorClick = window.HTMLAnchorElement.prototype.click;
+      window.HTMLAnchorElement.prototype.click = function () {
+        if (this.hasAttribute("download")) {
+          const event = new window.MouseEvent("click", { bubbles: true, cancelable: true });
+          event.preventDefault();
+          this.dispatchEvent(event);
+          return;
+        }
+        anchorClick.call(this);
+      };
       window.HTMLElement.prototype.getBoundingClientRect = () => ({
         width: 100,
         height: 20,

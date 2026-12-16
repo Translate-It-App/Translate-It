@@ -437,16 +437,30 @@ describe('TranslationWindow.vue', () => {
     const wrapper = mount(TranslationWindow, {
       props: { ...baseProps, sourceLanguage: 'auto', detectedSourceLanguage: 'zh' },
     });
+    const originalWarn = console.warn;
+    const expectedWarning = 'Invalid prop: type check failed for prop "detectedSourceLanguage". Expected String with value "[object Object]", got Object';
+    const vueWarning = vi.spyOn(console, 'warn').mockImplementation((...args) => {
+      if (!String(args[0]).includes(expectedWarning)) {
+        originalWarn(...args);
+      }
+    });
 
-    expect(wrapper.find('.ti-window-language-pair').text()).toContain('ZH');
-    await wrapper.setProps({ detectedSourceLanguage: 'nb' });
-    expect(wrapper.find('.ti-window-language-pair').text()).toContain('NO');
-    await wrapper.setProps({ detectedSourceLanguage: 'not-a-language' });
-    expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
-    await wrapper.setProps({ detectedSourceLanguage: 'constructor' });
-    expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
-    await wrapper.setProps({ detectedSourceLanguage: {} });
-    expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
+    try {
+      expect(wrapper.find('.ti-window-language-pair').text()).toContain('ZH');
+      await wrapper.setProps({ detectedSourceLanguage: 'nb' });
+      expect(wrapper.find('.ti-window-language-pair').text()).toContain('NO');
+      await wrapper.setProps({ detectedSourceLanguage: 'not-a-language' });
+      expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
+      await wrapper.setProps({ detectedSourceLanguage: 'constructor' });
+      expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
+      await wrapper.setProps({ detectedSourceLanguage: {} });
+      expect(wrapper.find('.ti-window-language-pair').text()).toContain('AUTO');
+      expect(vueWarning).toHaveBeenCalledOnce();
+      expect(String(vueWarning.mock.calls[0][0])).toContain(expectedWarning);
+    } finally {
+      vueWarning.mockRestore();
+      wrapper.unmount();
+    }
   });
 
   it('keeps AUTO display priority when effective source is concrete', () => {

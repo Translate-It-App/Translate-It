@@ -10,7 +10,9 @@ export const createBaseConfig = (browser, options = {}) => {
   const isDevelopment = !isProduction
   const isWatchMode = process.env.VITE_WATCH_MODE === 'true'
 
-  console.log(`🔧 Creating base config for ${browser} (${isProduction ? 'production' : 'development'} mode)${isWatchMode ? ' [WATCH MODE]' : ''}`);
+  if (!process.env.VITEST) {
+    console.log(`🔧 Creating base config for ${browser} (${isProduction ? 'production' : 'development'} mode)${isWatchMode ? ' [WATCH MODE]' : ''}`);
+  }
 
   const customLogger = createLogger();
   const originalWarn = customLogger.warn;

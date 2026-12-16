@@ -144,17 +144,23 @@ describe('build output paths', () => {
     const { config } = await loadBrowserConfig('firefox', { NODE_ENV: 'development', VITE_WATCH_MODE: undefined })
     const calls = []
 
-    const status = await runAndroid({
-      args: ['--device=cli-device'],
-      env: {},
-      root: '/tmp/android-runner-test',
-      packageInfo: { version },
-      exists: () => true,
-      exec: command => {
-        calls.push(command)
-        return ''
-      },
-    })
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    let status
+    try {
+      status = await runAndroid({
+        args: ['--device=cli-device'],
+        env: {},
+        root: '/tmp/android-runner-test',
+        packageInfo: { version },
+        exists: () => true,
+        exec: command => {
+          calls.push(command)
+          return ''
+        },
+      })
+    } finally {
+      consoleLog.mockRestore()
+    }
 
     expect(status).toBe(0)
     expect(calls.some(command => command.includes(`--source-dir "${config.build.outDir}"`))).toBe(true)

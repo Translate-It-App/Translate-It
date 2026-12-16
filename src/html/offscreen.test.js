@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   previousMediaDevices: undefined,
   hadMediaDevices: false,
   bridgeInitialization: null,
+  stopBridgeWork: null,
   loggingResponse: null,
   browserDescriptor: undefined,
   browserStorage: null,
@@ -66,6 +67,11 @@ class FakeUtterance {
 async function loadOffscreen({ mediaDevices = null, loggingSettings = null, context = null } = {}) {
   vi.resetModules();
   delete globalThis.__TRANSLATE_IT__;
+  const pendingSettings = new Set();
+  const settingsResponse = state.loggingResponse;
+  let settingsClosed = false;
+  let initialization;
+  let stopping;
   if (loggingSettings) {
     vi.doMock('@/shared/storage/core/StorageCore.js', () => ({
       storageManager: {
@@ -90,9 +96,22 @@ async function loadOffscreen({ mediaDevices = null, loggingSettings = null, cont
       sendMessage: vi.fn((message) => {
         state.messages.push(message);
         if (message.action === 'OFFSCREEN_LOGGING_SETTINGS_GET') {
-          return Promise.resolve(typeof state.loggingResponse === 'function'
-            ? state.loggingResponse()
-            : state.loggingResponse);
+          const response = typeof settingsResponse === 'function'
+            ? settingsResponse()
+            : settingsResponse;
+          if (!response?.then) return Promise.resolve(response);
+          return new Promise((resolve, reject) => {
+            const settle = (callback, value) => {
+              pendingSettings.delete(cancel);
+              callback(value);
+            };
+            const cancel = () => settle(resolve, undefined);
+            pendingSettings.add(cancel);
+            Promise.resolve(response).then(
+              value => { if (!settingsClosed) settle(resolve, value); },
+              error => { if (!settingsClosed) settle(reject, error); },
+            );
+          });
         }
         return Promise.resolve();
       }),
@@ -122,10 +141,30 @@ async function loadOffscreen({ mediaDevices = null, loggingSettings = null, cont
   if (context) debugModeBridge.context = context;
   const initialize = debugModeBridge.initialize.bind(debugModeBridge);
   vi.spyOn(debugModeBridge, 'initialize').mockImplementation(() => {
-    state.bridgeInitialization = initialize();
-    return state.bridgeInitialization;
+    initialization = initialize();
+    state.bridgeInitialization = initialization;
+    return initialization;
   });
+  state.stopBridgeWork = () => stopping ??= (async () => {
+    settingsClosed = true;
+    window.dispatchEvent(new Event('beforeunload'));
+    // Let already-delivered request failures schedule their retry before cleanup cancels it.
+    await Promise.resolve();
+    const cleanupBeforeCancellation = debugModeBridge.context === 'offscreen';
+    if (cleanupBeforeCancellation) debugModeBridge.cleanup();
+    for (const cancel of [...pendingSettings]) cancel();
+    try {
+      await initialization;
+    } finally {
+      await vi.dynamicImportSettled();
+      if (!cleanupBeforeCancellation) debugModeBridge.cleanup();
+    }
+  })();
   await import('./offscreen.js');
+}
+
+async function stopBridgeWork() {
+  await state.stopBridgeWork?.();
 }
 
 function sendMessage(message, sender = {
@@ -166,49 +205,53 @@ beforeEach(() => {
   state.lastUtterance = null;
   state.mediaDevices = null;
   state.bridgeInitialization = null;
+  state.stopBridgeWork = null;
   state.loggingResponse = null;
 });
 
 afterEach(async () => {
-  vi.runOnlyPendingTimers();
-  vi.useRealTimers();
-  if (state.browserDescriptor) {
-    Object.defineProperty(globalThis, 'browser', state.browserDescriptor);
-  } else {
-    delete globalThis.browser;
-  }
-  if (state.browserStorage) {
-    if (state.hadStorageOnChanged) {
-      state.browserStorage.onChanged = state.previousStorageOnChanged;
+  try {
+    await stopBridgeWork();
+  } finally {
+    vi.useRealTimers();
+    if (state.browserDescriptor) {
+      Object.defineProperty(globalThis, 'browser', state.browserDescriptor);
     } else {
-      delete state.browserStorage.onChanged;
+      delete globalThis.browser;
     }
-  }
-  state.browserStorage = null;
-  delete globalThis.chrome;
-  delete globalThis.Audio;
-  delete globalThis.SpeechSynthesisUtterance;
-  delete globalThis.speechSynthesis;
-  if (state.mediaDevices) {
-    if (state.hadMediaDevices) {
-      Object.defineProperty(navigator, 'mediaDevices', {
-        configurable: true,
-        value: state.previousMediaDevices,
-      });
-    } else {
-      delete navigator.mediaDevices;
+    if (state.browserStorage) {
+      if (state.hadStorageOnChanged) {
+        state.browserStorage.onChanged = state.previousStorageOnChanged;
+      } else {
+        delete state.browserStorage.onChanged;
+      }
     }
+    state.browserStorage = null;
+    delete globalThis.chrome;
+    delete globalThis.Audio;
+    delete globalThis.SpeechSynthesisUtterance;
+    delete globalThis.speechSynthesis;
+    if (state.mediaDevices) {
+      if (state.hadMediaDevices) {
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true,
+          value: state.previousMediaDevices,
+        });
+      } else {
+        delete navigator.mediaDevices;
+      }
+    }
+    vi.restoreAllMocks();
+    vi.doUnmock('@/shared/storage/core/StorageCore.js');
+    const { setGlobalDebugOverride, setComponentLogLevel } = await import('../shared/logging/GlobalDebugState.js');
+    const { LOG_COMPONENTS } = await import('../shared/logging/logConstants.js');
+    const { safeConsole } = await import('../shared/logging/SafeConsole.js');
+    setGlobalDebugOverride(false);
+    setComponentLogLevel(LOG_COMPONENTS.LIVE_DUBBING, 1);
+    safeConsole.setEnabled(false);
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'browser')).toEqual(state.browserDescriptor);
+    state.browserDescriptor = undefined;
   }
-  vi.restoreAllMocks();
-  vi.doUnmock('@/shared/storage/core/StorageCore.js');
-  const { setGlobalDebugOverride, setComponentLogLevel } = await import('../shared/logging/GlobalDebugState.js');
-  const { LOG_COMPONENTS } = await import('../shared/logging/logConstants.js');
-  const { safeConsole } = await import('../shared/logging/SafeConsole.js');
-  setGlobalDebugOverride(false);
-  setComponentLogLevel(LOG_COMPONENTS.LIVE_DUBBING, 1);
-  safeConsole.setEnabled(false);
-  expect(Object.getOwnPropertyDescriptor(globalThis, 'browser')).toEqual(state.browserDescriptor);
-  state.browserDescriptor = undefined;
 });
 
 describe('offscreen TTS terminal playback lifecycle', () => {
@@ -945,6 +988,96 @@ describe('offscreen live-dubbing control sender authorization', () => {
 });
 
 describe('offscreen logging contract', () => {
+  it.each(['resolve', 'reject'])('isolates a late settings %s after teardown', async (settlement) => {
+    let resolveSettings;
+    let rejectSettings;
+    state.loggingResponse = new Promise((resolve, reject) => {
+      resolveSettings = resolve;
+      rejectSettings = reject;
+    });
+    await loadOffscreen({ context: 'offscreen' });
+    const initialization = state.bridgeInitialization;
+    const { getGlobalDebugState, getComponentLogLevel } = await import('../shared/logging/GlobalDebugState.js');
+    const { LOG_COMPONENTS } = await import('../shared/logging/logConstants.js');
+    const { safeConsole } = await import('../shared/logging/SafeConsole.js');
+
+    await stopBridgeWork();
+    expect(vi.getTimerCount()).toBe(0);
+
+    if (settlement === 'resolve') {
+      resolveSettings({ DEBUG_MODE: true, COMPONENT_LOG_LEVELS: { LiveDubbing: 3 } });
+    } else {
+      rejectSettings(new Error('late settings failure'));
+    }
+    await expect(initialization).resolves.toBe(false);
+    await Promise.resolve();
+    expect(chrome.runtime.sendMessage.mock.calls.filter(
+      ([message]) => message.action === 'OFFSCREEN_LOGGING_SETTINGS_GET',
+    )).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(getGlobalDebugState().debugOverride).toBe(false);
+    expect(getComponentLogLevel(LOG_COMPONENTS.LIVE_DUBBING)).toBe(1);
+    expect(safeConsole.isLoggingEnabled()).toBe(false);
+  });
+
+  it('isolates an old raw settings response from a replacement fixture', async () => {
+    let resolveOldSettings;
+    state.loggingResponse = new Promise(resolve => { resolveOldSettings = resolve; });
+    await loadOffscreen({ context: 'offscreen' });
+    await stopBridgeWork();
+
+    state.loggingResponse = {
+      DEBUG_MODE: true,
+      COMPONENT_LOG_LEVELS: { LiveDubbing: 3 },
+    };
+    await loadOffscreen({ context: 'offscreen' });
+    const { debugModeBridge } = await import('../shared/logging/DebugModeBridge.js');
+    await waitForBridgeInitialization(debugModeBridge);
+    const { getGlobalDebugState, getComponentLogLevel } = await import('../shared/logging/GlobalDebugState.js');
+    const { LOG_COMPONENTS } = await import('../shared/logging/logConstants.js');
+
+    resolveOldSettings({ DEBUG_MODE: false, COMPONENT_LOG_LEVELS: { LiveDubbing: 1 } });
+    await Promise.resolve();
+
+    expect(getGlobalDebugState().debugOverride).toBe(true);
+    expect(getComponentLogLevel(LOG_COMPONENTS.LIVE_DUBBING)).toBe(3);
+  });
+
+  it('cancels retry timers without waiting for fake time to advance during teardown', async () => {
+    state.loggingResponse = vi.fn(() => Promise.reject(new Error('temporary settings failure')));
+    await loadOffscreen({ context: 'offscreen' });
+    await Promise.resolve();
+    await Promise.resolve();
+    const initialization = state.bridgeInitialization;
+    const settingsRequests = chrome.runtime.sendMessage.mock.calls.filter(
+      ([message]) => message.action === 'OFFSCREEN_LOGGING_SETTINGS_GET',
+    ).length;
+
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await stopBridgeWork();
+
+    await expect(initialization).resolves.toBe(false);
+    expect(chrome.runtime.sendMessage.mock.calls.filter(
+      ([message]) => message.action === 'OFFSCREEN_LOGGING_SETTINGS_GET',
+    )).toHaveLength(settingsRequests);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels a retry from a rejection delivered immediately before teardown', async () => {
+    let rejectSettings;
+    state.loggingResponse = new Promise((_, reject) => { rejectSettings = reject; });
+    await loadOffscreen({ context: 'offscreen' });
+    rejectSettings(new Error('settings failed'));
+    await Promise.resolve();
+
+    await stopBridgeWork();
+
+    expect(chrome.runtime.sendMessage.mock.calls.filter(
+      ([message]) => message.action === 'OFFSCREEN_LOGGING_SETTINGS_GET',
+    )).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('detects real offscreen URL with a runtime subset and applies background settings', async () => {
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const debugSpy = vi.spyOn(console, 'log').mockImplementation(() => {});

@@ -17,6 +17,16 @@ const createPage = (records = [], beforeParse = () => {}, autoMetadata = true) =
   beforeParse(window) {
     window.localStorage.setItem(key, JSON.stringify(records));
     window.confirm = () => true;
+    const anchorClick = window.HTMLAnchorElement.prototype.click;
+    window.HTMLAnchorElement.prototype.click = function () {
+      if (this.hasAttribute("download")) {
+        const event = new window.MouseEvent("click", { bubbles: true, cancelable: true });
+        event.preventDefault();
+        this.dispatchEvent(event);
+        return;
+      }
+      anchorClick.call(this);
+    };
     if (autoMetadata) window.document.addEventListener("translate-it:select-element-benchmark:metadata-request", (event) => {
       const request = JSON.parse(event.detail);
       window.document.dispatchEvent(new window.CustomEvent("translate-it:select-element-benchmark:configured-metadata", {
