@@ -274,6 +274,12 @@ describe('Options save integration (store + tabs + Global Save)', () => {
     expect(reloadedTab.find('#prompt-type-select').element.value).toBe('PROMPT_TEMPLATE_AUTO');
   });
 
+  it('disables spellcheck for the excluded sites textarea', async () => {
+    await freshStore();
+    const tab = mountTab(AdvanceTab);
+    expect(tab.find('.excluded-sites-input textarea').attributes('spellcheck')).toBe('false');
+  });
+
   it('(2) valid prompt edit round trip persists across a fresh reload', async () => {
     await freshStore();
     const tab = mountTab(PromptTab);

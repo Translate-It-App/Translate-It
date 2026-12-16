@@ -2008,7 +2008,7 @@
     "message": "Specify site patterns that should be translated automatically upon navigation."
   },
   "whole_page_manage_rules_btn": {
-    "message": "Manage Rules ⚙️"
+    "message": "Manage Rules"
   },
   "whole_page_rules_drawer_title": {
     "message": "Auto Page Translation Rules"

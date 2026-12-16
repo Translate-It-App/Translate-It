@@ -42,6 +42,7 @@
       :rows="rows"
       :disabled="disabled || loading"
       :readonly="readonly"
+      :spellcheck="passwordMask ? false : spellcheck"
       :class="textareaClasses"
       :dir="dir"
       :aria-label="ariaLabel"
@@ -89,6 +90,10 @@ const props = defineProps({
   readonly: {
     type: Boolean,
     default: false,
+  },
+  spellcheck: {
+    type: Boolean,
+    default: undefined,
   },
   loading: {
     type: Boolean,

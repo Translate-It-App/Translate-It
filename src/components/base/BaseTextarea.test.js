@@ -4,6 +4,30 @@ import { nextTick } from 'vue'
 import BaseTextarea from './BaseTextarea.vue'
 
 describe('BaseTextarea password masking', () => {
+  it('preserves native spellcheck behavior when unspecified', () => {
+    const wrapper = mount(BaseTextarea)
+    expect(wrapper.find('textarea').attributes()).not.toHaveProperty('spellcheck')
+  })
+
+  it.each([
+    [false, 'false'],
+    [true, 'true']
+  ])('binds explicit spellcheck=%s to the native textarea', (spellcheck, attribute) => {
+    const wrapper = mount(BaseTextarea, { props: { spellcheck } })
+    expect(wrapper.find('textarea').attributes('spellcheck')).toBe(attribute)
+  })
+
+  it('disables spellcheck whenever password masking is enabled, including when revealed', async () => {
+    const wrapper = mount(BaseTextarea, {
+      props: { modelValue: 'secret', passwordMask: true, spellcheck: true }
+    })
+    const field = wrapper.find('textarea')
+    expect(field.attributes('spellcheck')).toBe('false')
+
+    await wrapper.find('.ti-textarea__toggle-visibility').trigger('click')
+    expect(field.attributes('spellcheck')).toBe('false')
+  })
+
   it('masks each line without changing line breaks and exposes visibility state accessibly', async () => {
     const wrapper = mount(BaseTextarea, {
       props: {
