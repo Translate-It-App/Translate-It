@@ -50,6 +50,10 @@ export function useContentAppTextFieldIcons(tracker) {
     }
   };
 
+  const onIconFocus = (detail) => {
+    if (detail?.type === 'blur') pageEventBus?.emit('text-field-icon-focus-changed', detail);
+  };
+
   /**
    * Handler for icon position update events from the component
    */
@@ -147,6 +151,7 @@ export function useContentAppTextFieldIcons(tracker) {
     setIconRef,
     getIconRef,
     onIconClick,
+    onIconFocus,
     onIconPositionUpdated
   };
 }

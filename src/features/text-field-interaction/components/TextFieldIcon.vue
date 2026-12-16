@@ -24,6 +24,10 @@
       @blur="onBlur"
       @keydown="onKeydown"
     >
+      <span
+        class="ti-field-icon__dot"
+        aria-hidden="true"
+      />
       <svg
         class="ti-field-icon__svg"
         viewBox="0 0 64 64"
@@ -102,6 +106,7 @@ const isHovering = ref(false);
 const isActive = ref(false);
 const isFocused = ref(false);
 const isFullscreen = computed(() => mobileStore.isFullscreen);
+const collapsed = computed(() => !isHovering.value && !isFocused.value && (props.position.width || 28) !== 32);
 
 // Internal position state for smooth updates
 const internalPosition = ref({ ...props.position });
@@ -120,14 +125,21 @@ watch(() => props.position, (newPosition) => {
 watch(() => props.visible, (newVisible) => {
   internalVisible.value = newVisible;
 });
+watch(() => internalVisible.value && !isFullscreen.value, (visible) => {
+  if (!visible) {
+    isHovering.value = false;
+    isFocused.value = false;
+  }
+});
 
 const computedClasses = computed(() => ({
   'is-hovering': isHovering.value,
   'is-active': isActive.value,
   'is-focused': isFocused.value,
+  'is-collapsed': collapsed.value,
   'is-disabled': props.disabled,
   [`placement-${props.position.placement}`]: props.position.placement,
-  [`size-${props.size}`]: true,
+  [`size-${internalPosition.value.width === 24 ? 'small' : internalPosition.value.width === 32 ? 'medium' : props.size}`]: true,
   'smart-attached': props.attachmentMode === 'smart'
 }));
 
@@ -135,39 +147,13 @@ const computedStyle = computed(() => {
   const baseStyle = {
     position: props.positioningMode,
     top: `${internalPosition.value.top}px`,
-    left: `${internalPosition.value.left}px`
+    left: `${internalPosition.value.left}px`,
   };
 
   if (isSmoothFollowing.value) {
     baseStyle.transition = 'none';
     baseStyle.willChange = 'transform';
     baseStyle.transform = 'translateZ(0)';
-  }
-
-  if (props.size === 'small') {
-    baseStyle.width = '24px';
-    baseStyle.height = '24px';
-  } else if (props.size === 'medium') {
-    baseStyle.width = '28px';
-    baseStyle.height = '28px';
-  } else if (props.size === 'large') {
-    baseStyle.width = '32px';
-    baseStyle.height = '32px';
-  }
-
-  const placement = props.position.placement;
-  if (placement) {
-    const transforms = [];
-    switch (placement) {
-      case 'top-right': transforms.push('translate(-100%, 0)'); break;
-      case 'bottom-right': transforms.push('translate(-100%, -100%)'); break;
-      case 'top-left': transforms.push('translate(0, 0)'); break;
-      case 'bottom-left': transforms.push('translate(0, -100%)'); break;
-      case 'inside-right': transforms.push('translate(-50%, 0)'); break;
-      case 'inside-left': transforms.push('translate(-50%, 0)'); break;
-      default: transforms.push('translate(0, 0)');
-    }
-    if (transforms.length > 0) baseStyle.transform = transforms.join(' ');
   }
 
   return baseStyle;

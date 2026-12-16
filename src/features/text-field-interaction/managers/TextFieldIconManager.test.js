@@ -8,6 +8,7 @@ const {
   mockErrorHandler,
   mockIsFieldTranslationRequestError,
   mockGetFieldTranslationErrorPresentation,
+  mockSettingsOnChange,
 } = vi.hoisted(() => ({
   mockEmit: vi.fn(),
   mockSettingsGet: vi.fn((key, def) => {
@@ -19,6 +20,7 @@ const {
   mockErrorHandler: { handle: vi.fn(() => Promise.resolve()) },
   mockIsFieldTranslationRequestError: vi.fn(() => false),
   mockGetFieldTranslationErrorPresentation: vi.fn(),
+  mockSettingsOnChange: vi.fn(() => vi.fn()),
 }));
 
 // Mock state
@@ -70,7 +72,7 @@ vi.mock('@/core/PageEventBus.js', () => ({
 vi.mock('@/shared/managers/SettingsManager.js', () => ({
   settingsManager: {
     get: mockSettingsGet,
-    onChange: vi.fn(() => vi.fn())
+    onChange: mockSettingsOnChange
   }
 }));
 
@@ -309,6 +311,35 @@ describe('TextFieldIconManager', () => {
   });
 
   describe('processEditableElement operation ownership', () => {
+    it('retains and refreshes the existing icon attachment on repeated processing of the focused field', async () => {
+      const field = document.createElement('textarea');
+      document.body.append(field);
+      field.focus();
+      const attachment = {
+        isAttached: true,
+        targetElement: field,
+        forceUpdate: vi.fn(),
+        detach: vi.fn(),
+      };
+      const icon = { id: 'existing-field-icon', targetElement: field, position: { top: 5, left: 8 } };
+      manager.activeIcons.set(field, icon);
+      manager.iconAttachments.set(icon.id, attachment);
+      const cleanup = vi.spyOn(manager, 'cleanup');
+      const cleanupElement = vi.spyOn(manager, 'cleanupElement');
+
+      const result = await manager.processEditableElement(field);
+
+      expect(result).toEqual({ id: icon.id, element: field, position: icon.position });
+      expect(manager.activeIcons.get(field)).toBe(icon);
+      expect(manager.iconAttachments.get(icon.id)).toBe(attachment);
+      expect(attachment.forceUpdate).toHaveBeenCalledOnce();
+      expect(attachment.detach).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(cleanupElement).not.toHaveBeenCalled();
+      expect(mockEmit.mock.calls.some(([event]) => event === 'add-field-icon')).toBe(false);
+      document.body.removeChild(field);
+    });
+
     it('awaits platform filtering once and denies icon creation when filtering rejects the field', async () => {
       const element = document.createElement('textarea');
       document.body.append(element);
@@ -382,6 +413,29 @@ describe('TextFieldIconManager', () => {
   });
 
   describe('handleEditableBlur', () => {
+    it('keeps the icon and attachment when focus returns from the icon to its eligible field', async () => {
+      const field = document.createElement('textarea');
+      const icon = document.createElement('button');
+      icon.id = 'return-focus-icon';
+      icon.dataset.translateUi = 'true';
+      document.body.append(field, icon);
+      const attachment = { detach: vi.fn() };
+      manager.activeIcons.set(field, { id: icon.id, targetElement: field });
+      manager.iconAttachments.set(icon.id, attachment);
+      const cleanup = vi.spyOn(manager, 'cleanupElement');
+
+      icon.focus();
+      field.focus();
+      manager.handleIconFocusChange({ id: icon.id, type: 'blur' });
+      await flushPromises();
+
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(manager.activeIcons.has(field)).toBe(true);
+      expect(manager.iconAttachments.get(icon.id)).toBe(attachment);
+      expect(attachment.detach).not.toHaveBeenCalled();
+      document.body.replaceChildren();
+    });
+
     it('should clean up only the blurred field after focus leaves it', async () => {
       const spy = vi.spyOn(manager, 'cleanupElement');
       
@@ -392,6 +446,85 @@ describe('TextFieldIconManager', () => {
       
       await flushPromises();
       expect(spy).toHaveBeenCalledWith(el);
+    });
+  });
+
+  describe('icon focus lifecycle', () => {
+    it('routes icon blur to field cleanup while preserving field-to-icon and translation-UI focus', async () => {
+      const field = document.createElement('textarea');
+      const icon = document.createElement('button');
+      icon.id = 'focus-icon';
+      icon.dataset.translateUi = 'true';
+      const otherUi = document.createElement('button');
+      otherUi.dataset.translateUi = 'true';
+      const outside = document.createElement('button');
+      document.body.append(field, icon, otherUi, outside);
+      manager.activeIcons.set(field, { id: icon.id, targetElement: field });
+      const cleanup = vi.spyOn(manager, 'cleanupElement');
+
+      icon.focus();
+      manager.handleIconFocusChange({ id: icon.id, type: 'blur' });
+      await flushPromises();
+      expect(cleanup).not.toHaveBeenCalled();
+
+      otherUi.focus();
+      manager.handleIconFocusChange({ id: icon.id, type: 'blur' });
+      await flushPromises();
+      expect(cleanup).not.toHaveBeenCalled();
+
+      outside.focus();
+      manager.handleIconFocusChange({ id: icon.id, type: 'blur' });
+      await flushPromises();
+      expect(cleanup).toHaveBeenCalledWith(field);
+      document.body.replaceChildren();
+    });
+  });
+
+  describe('attachment visibility ownership', () => {
+    it('only restores a hidden icon for its focused eligible field and ignores stale IDs', () => {
+      const field = document.createElement('textarea');
+      const other = document.createElement('textarea');
+      document.body.append(field, other);
+      field.focus();
+      manager.activeIcons.set(field, {
+        id: 'visibility-icon',
+        targetElement: field,
+        position: { placement: 'hidden' },
+        visible: false
+      });
+
+      manager.handleIconUpdate({ iconId: 'stale-icon', position: { top: 1, left: 1 }, visible: true });
+      expect(mockEmit).not.toHaveBeenCalled();
+
+      manager.handleIconUpdate({ iconId: 'visibility-icon', position: { top: 1, left: 1 }, visible: true });
+      expect(mockEmit).toHaveBeenLastCalledWith('update-field-icon-position', expect.objectContaining({ visible: true }));
+      expect(manager.activeIcons.get(field).visible).toBe(true);
+
+      other.focus();
+      manager.handleIconUpdate({ iconId: 'visibility-icon', position: { top: 2, left: 2 }, visible: true });
+      expect(mockEmit).toHaveBeenLastCalledWith('update-field-icon-position', expect.objectContaining({ visible: false }));
+      expect(manager.activeIcons.get(field).visible).toBe(false);
+      document.body.replaceChildren();
+    });
+
+    it('keeps the existing visible icon while focus is on translation UI', () => {
+      const field = document.createElement('textarea');
+      const icon = document.createElement('button');
+      icon.id = 'visibility-icon';
+      icon.dataset.translateUi = 'true';
+      document.body.append(field, icon);
+      manager.activeIcons.set(field, {
+        id: icon.id,
+        targetElement: field,
+        position: { placement: 'inside-right' },
+        visible: true
+      });
+      icon.focus();
+
+      manager.handleIconUpdate({ iconId: icon.id, position: { top: 2, left: 2 }, visible: true });
+
+      expect(mockEmit).toHaveBeenLastCalledWith('update-field-icon-position', expect.objectContaining({ visible: true }));
+      document.body.replaceChildren();
     });
   });
 
@@ -626,6 +759,17 @@ describe('TextFieldIconManager', () => {
       
       document.body.removeChild(el);
     });
+  });
+
+  it.each(['TRANSLATE_ON_TEXT_SELECTION', 'TRANSLATE_ON_TEXT_FIELDS'])('cleans active icons when %s is disabled', (setting) => {
+    manager.activeIcons.set(document.createElement('textarea'), { id: 'setting-icon' });
+    manager.setupSettingsListeners();
+    const changeHandler = mockSettingsOnChange.mock.calls.find(([key]) => key === setting)[1];
+
+    changeHandler(false);
+
+    expect(manager.activeIcons.size).toBe(0);
+    expect(mockEmit).toHaveBeenCalledWith('remove-all-field-icons');
   });
 
   describe('destroy', () => {

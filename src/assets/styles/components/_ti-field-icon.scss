@@ -44,11 +44,7 @@
   z-index: 2147483647 !important;
 
   // Enhanced animations - smooth position transitions
-  transition:
-    all 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-    top 0.2s ease-out,
-    left 0.2s ease-out,
-    transform 0.15s ease-out !important;
+  transition: background-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.15s ease-out, transform 0.15s ease-out !important;
   opacity: 1 !important;
 
   &:disabled {
@@ -63,13 +59,11 @@
     box-shadow:
       0 4px 12px rgb(0 0 0 / 15%),
       0 2px 6px rgb(0 0 0 / 10%) !important;
-    transform: scale(1.1) translateY(-1px) !important;
   }
 
   &.is-active {
     background-color: #e8f0fe !important;
     border-color: #4285f4 !important;
-    transform: scale(0.95) !important;
   }
 
   &:focus-visible {
@@ -183,20 +177,40 @@
   }
 }
 
+.ti-field-icon.is-collapsed {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+.ti-field-icon__dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+  background: #0fa438;
+  opacity: 0;
+  transform: scale(0.75);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.ti-field-icon.is-collapsed .ti-field-icon__dot {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.ti-field-icon.is-collapsed .ti-field-icon__svg {
+  opacity: 0;
+}
+
 .ti-field-icon__svg {
   width: 16px !important;
   height: 16px !important;
   display: block !important;
   pointer-events: none;
-  transition: transform 0.2s ease !important;
+  transition: opacity 150ms ease, transform 0.2s ease !important;
 
-  .ti-field-icon.is-hovering & {
-    transform: scale(1.05) !important;
-  }
-
-  .ti-field-icon.is-active & {
-    transform: scale(0.95) !important;
-  }
 }
 
 // Vue transitions for enter/leave
@@ -272,12 +286,26 @@
 @media (prefers-reduced-motion: reduce) {
   .ti-field-icon {
     animation: none;
-    transition: none;
+    transition: none !important;
   }
 
   .icon-enter-active,
   .icon-leave-active {
-    transition: none;
+    transition: none !important;
+  }
+
+  .ti-field-icon__dot {
+    transition: none !important;
+  }
+
+  .ti-field-icon__svg {
+    transition: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ti-field-icon {
+    transition: background-color 150ms ease, box-shadow 150ms ease !important;
   }
 }
 

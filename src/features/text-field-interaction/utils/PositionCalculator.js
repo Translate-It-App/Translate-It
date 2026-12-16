@@ -1,13 +1,13 @@
 /**
  * PositionCalculator - Smart positioning utility for text field icons
  * 
- * Inspired by LanguageTool's positioning system, provides intelligent
- * icon placement that avoids viewport edges and element collisions.
+ * Keeps icons inside the visible field and avoids viewport and control collisions.
  */
 
 import { getScopedLogger } from "@/shared/logging/logger.js";
 import { LOG_COMPONENTS } from "@/shared/logging/logConstants.js";
 import { textFieldIconConfig } from '../config/positioning.js';
+import { UI_HOST_IDS } from '@/shared/constants/ui.js';
 
 export class PositionCalculator {
   static logger = getScopedLogger(LOG_COMPONENTS.TEXT_FIELD_INTERACTION, 'PositionCalculator');
@@ -17,26 +17,11 @@ export class PositionCalculator {
     return textFieldIconConfig.appearance.sizes[textFieldIconConfig.appearance.defaultSize];
   }
   
-  // Minimum distance from viewport edges - from config
-  static get VIEWPORT_MARGIN() {
-    return textFieldIconConfig.positioning.viewportMargin;
-  }
-  
   // Distance from target element - from config
   static get ELEMENT_MARGIN() {
     return textFieldIconConfig.positioning.elementMargin;
   }
   
-  // Placement priorities (ordered by preference)
-  static PLACEMENT_PRIORITIES = [
-    'top-right',
-    'bottom-right', 
-    'top-left',
-    'bottom-left',
-    'inside-right',
-    'inside-left'
-  ];
-
   /**
    * Calculate optimal position for text field icon
    * @param {Element} element - Target input element
@@ -45,69 +30,120 @@ export class PositionCalculator {
    * @returns {Object} Optimal position with placement info
    */
   static calculateOptimalPosition(element, iconSize = null, options = {}) {
-    if (!element || !element.getBoundingClientRect) {
-      this.logger.warn('Invalid element provided to calculateOptimalPosition');
-      return this.getFallbackPosition();
-    }
-
-    iconSize = iconSize || this.DEFAULT_ICON_SIZE;
+    if (!element?.getBoundingClientRect || !element.isConnected) return null;
+    const doc = element.ownerDocument;
+    const win = doc?.defaultView;
+    if (!doc || !win) return null;
     const rect = element.getBoundingClientRect();
-    const viewport = this.getViewportInfo();
-    const isMultiline = this.isMultilineElement(element);
-    const positioningMode = options.positioningMode || textFieldIconConfig.positioning.defaultPositioningMode;
-
-    this.logger.debug('Calculating position for element:', {
-      tag: element.tagName,
-      isMultiline,
-      positioningMode,
-      preferredPlacement: options.preferredPlacement,
-      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-      viewport: { width: viewport.width, height: viewport.height }
-    });
-
-    // Generate all possible positions (now with element context)
-    const candidates = this.generatePositionCandidates(rect, iconSize, viewport, element);
-
-    // Filter valid positions (within viewport, no collisions)
-    const validPositions = candidates.filter(pos =>
-      this.isWithinViewport(pos, iconSize, viewport) &&
-      (!options.checkCollisions || !this.hasCollision(pos, iconSize, element))
-    );
-
-    if (validPositions.length === 0) {
-      this.logger.debug('No valid positions found, using fallback');
-      return this.getFallbackPosition(rect, iconSize, positioningMode);
+    if (!rect.width || !rect.height) return null;
+    const fieldStyle = win.getComputedStyle(element);
+    if (fieldStyle.display === 'none' || fieldStyle.visibility === 'hidden' ||
+        fieldStyle.contentVisibility === 'hidden' || fieldStyle.opacity === '0') return null;
+    const visualViewport = win.visualViewport;
+    const documentElement = doc.documentElement;
+    const viewport = {
+      left: visualViewport?.offsetLeft || 0,
+      top: visualViewport?.offsetTop || 0,
+      width: Math.min(visualViewport?.width || win.innerWidth, documentElement.clientWidth || win.innerWidth),
+      height: Math.min(visualViewport?.height || win.innerHeight, documentElement.clientHeight || win.innerHeight),
+      scrollX: win.scrollX,
+      scrollY: win.scrollY
+    };
+    const visible = { left: viewport.left, top: viewport.top, right: viewport.left + viewport.width, bottom: viewport.top + viewport.height };
+    let node = element;
+    const visited = new Set();
+    while (node && !visited.has(node)) {
+      visited.add(node);
+      if (node.nodeType === 1 && node !== element) {
+        const style = win.getComputedStyle(node);
+        if (style.display === 'none' || style.contentVisibility === 'hidden' || style.opacity === '0') return null;
+        const clipsX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX);
+        const clipsY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
+        if (clipsX || clipsY) {
+          const box = node.getBoundingClientRect();
+          const scaleX = box.width / (node.offsetWidth || box.width || 1);
+          const scaleY = box.height / (node.offsetHeight || box.height || 1);
+          const left = box.left + (node.clientLeft || 0) * scaleX;
+          const top = box.top + (node.clientTop || 0) * scaleY;
+          if (clipsX) {
+            visible.left = Math.max(visible.left, left);
+            visible.right = Math.min(visible.right, left + node.clientWidth * scaleX);
+          }
+          if (clipsY) {
+            visible.top = Math.max(visible.top, top);
+            visible.bottom = Math.min(visible.bottom, top + node.clientHeight * scaleY);
+          }
+        }
+      }
+      if (node.assignedSlot) node = node.assignedSlot;
+      else if (node.parentElement) node = node.parentElement;
+      else {
+        const root = node.getRootNode?.();
+        node = root?.host || null;
+      }
     }
-
-    // Select best position based on priority and preferred placement
-    const bestPosition = this.selectBestPosition(validPositions, options.preferredPlacement);
-
-    // Convert to absolute positioning if needed
-    if (positioningMode === 'absolute') {
-      this.logger.debug('Converting to absolute position before:', {
-        top: bestPosition.top,
-        left: bestPosition.left,
-        scrollY: viewport.scrollY,
-        scrollX: viewport.scrollX
-      });
-      this.convertToAbsolutePosition(bestPosition, viewport);
-      this.logger.debug('Converting to absolute position after:', {
-        top: bestPosition.top,
-        left: bestPosition.left
-      });
+    visible.left = Math.max(visible.left, rect.left);
+    visible.top = Math.max(visible.top, rect.top);
+    visible.right = Math.min(visible.right, rect.right);
+    visible.bottom = Math.min(visible.bottom, rect.bottom);
+    const fieldScaleX = rect.width / (element.offsetWidth || rect.width || 1);
+    const fieldScaleY = rect.height / (element.offsetHeight || rect.height || 1);
+    const clientWidth = element.clientWidth * fieldScaleX;
+    const clientHeight = element.clientHeight * fieldScaleY;
+    if (clientWidth > 0 && clientHeight > 0) {
+      visible.left = Math.max(visible.left, rect.left + element.clientLeft * fieldScaleX);
+      visible.top = Math.max(visible.top, rect.top + element.clientTop * fieldScaleY);
+      visible.right = Math.min(visible.right, rect.left + element.clientLeft * fieldScaleX + clientWidth);
+      visible.bottom = Math.min(visible.bottom, rect.top + element.clientTop * fieldScaleY + clientHeight);
     }
-
-    this.logger.debug('Selected optimal position:', {
-      positioningMode,
-      top: bestPosition.top,
-      left: bestPosition.left,
-      placement: bestPosition.placement
-    });
-    return bestPosition;
+    if (element.matches?.('input[type="search"]')) {
+      const reserve = Math.min(20, (visible.right - visible.left) / 2);
+      if (win.getComputedStyle(element).direction === 'rtl') visible.left += reserve;
+      else visible.right -= reserve;
+    }
+    this.clipToAccessibleParentFrame(element, visible);
+    if (visible.right <= visible.left || visible.bottom <= visible.top) return null;
+    const baseSize = iconSize || (win.innerWidth <= textFieldIconConfig.responsive.mobileBreakpoint
+      ? { width: 32, height: 32 }
+      : this.DEFAULT_ICON_SIZE);
+    const fallback = () => !iconSize && win.innerWidth > textFieldIconConfig.responsive.mobileBreakpoint && options.allowCompactFallback !== false
+      ? this.calculateOptimalPosition(element, { width: 24, height: 24 }, { ...options, allowCompactFallback: false })
+      : null;
+    if (visible.right - visible.left < baseSize.width || visible.bottom - visible.top < baseSize.height) return fallback();
+    const actualSize = baseSize;
+    const marginX = Math.min(this.ELEMENT_MARGIN, (visible.right - visible.left - actualSize.width) / 2);
+    const marginY = Math.min(this.ELEMENT_MARGIN, (visible.bottom - visible.top - actualSize.height) / 2);
+    const rtl = fieldStyle.direction === 'rtl';
+    const multiline = this.isMultilineElement(element);
+    const bottomAlign = multiline && visible.bottom - visible.top >= actualSize.height + this.ELEMENT_MARGIN * 2;
+    const inlineEnd = rtl ? visible.left + marginX : visible.right - actualSize.width - marginX;
+    const inlineStart = rtl ? visible.right - actualSize.width - marginX : visible.left + marginX;
+    const centerTop = visible.top + (visible.bottom - visible.top - actualSize.height) / 2;
+    const positions = bottomAlign
+      ? [
+          { top: visible.bottom - actualSize.height - marginY, left: inlineEnd, placement: rtl ? 'inside-bottom-left' : 'inside-bottom-right' },
+          { top: visible.bottom - actualSize.height - marginY, left: inlineStart, placement: rtl ? 'inside-bottom-right' : 'inside-bottom-left' },
+          { top: visible.top + marginY, left: inlineEnd, placement: rtl ? 'inside-top-left' : 'inside-top-right' },
+          { top: visible.top + marginY, left: inlineStart, placement: rtl ? 'inside-top-right' : 'inside-top-left' }
+        ]
+      : [
+          { top: centerTop, left: inlineEnd, placement: rtl ? 'inside-left' : 'inside-right' },
+          { top: centerTop, left: inlineStart, placement: rtl ? 'inside-right' : 'inside-left' }
+        ];
+    const fit = positions.find(pos => pos.left >= viewport.left && pos.top >= viewport.top &&
+      pos.left + actualSize.width <= viewport.left + viewport.width && pos.top + actualSize.height <= viewport.top + viewport.height &&
+      (!options.checkCollisions || !textFieldIconConfig.positioning.collision.enabled || !this.hasCollision(pos, actualSize, element)));
+    if (!fit) return fallback();
+    const position = { ...fit, width: actualSize.width, height: actualSize.height };
+    if ((options.positioningMode || textFieldIconConfig.positioning.defaultPositioningMode) === 'absolute') {
+      position.top += viewport.scrollY;
+      position.left += viewport.scrollX;
+    }
+    return position;
   }
 
   /**
-   * Check if element is multiline (textarea, contenteditable, or tall input)
+   * Check if element is multiline (textarea, contenteditable, or WYSIWYG editor)
    * @param {Element} element - Element to check
    * @returns {boolean} Whether element is multiline
    */
@@ -130,180 +166,84 @@ export class PositionCalculator {
       return true;
     }
     
-    // Check if input is tall enough to be considered multiline (from config)
-    if (element.tagName === 'INPUT') {
-      const rect = element.getBoundingClientRect();
-      return rect.height > textFieldIconConfig.detection.multilineHeightThreshold;
-    }
-    
     return false;
   }
 
-  /**
-   * Generate position candidates for all placement strategies
-   * @param {DOMRect} rect - Element bounding rectangle
-   * @param {Object} iconSize - Icon dimensions
-   * @param {Object} viewport - Viewport information
-   * @param {Element} element - Target element for context-aware positioning
-   * @returns {Array} Array of position candidates
-   */
-  static generatePositionCandidates(rect, iconSize, viewport, element = null) {
-    const candidates = [];
-    const margin = this.ELEMENT_MARGIN;
-    const isMultiline = element ? this.isMultilineElement(element) : false;
-
-    if (isMultiline) {
-      // For multiline elements: prioritize inside-bottom-right to avoid toolbar conflicts
-      
-      // Inside-bottom-right (preferred for multiline)
-      candidates.push({
-        top: rect.bottom - iconSize.height - margin,
-        left: rect.right - iconSize.width - margin,
-        placement: 'inside-bottom-right',
-        priority: 1
-      });
-
-      // Inside-bottom-left (alternative for multiline)
-      candidates.push({
-        top: rect.bottom - iconSize.height - margin,
-        left: rect.left + margin,
-        placement: 'inside-bottom-left',
-        priority: 2
-      });
-
-      // Inside-top-right (if bottom conflicts with scrollbar)
-      candidates.push({
-        top: rect.top + margin,
-        left: rect.right - iconSize.width - margin,
-        placement: 'inside-top-right',
-        priority: 3
-      });
-
-      // Bottom-right (outside, fallback)
-      candidates.push({
-        top: rect.bottom + margin,
-        left: rect.right - iconSize.width,
-        placement: 'bottom-right',
-        priority: 4
-      });
-
-      // Top-right (outside, fallback)
-      candidates.push({
-        top: rect.top - iconSize.height - margin,
-        left: rect.right - iconSize.width,
-        placement: 'top-right',
-        priority: 5
-      });
-
-      // Bottom-left (outside, fallback)
-      candidates.push({
-        top: rect.bottom + margin,
-        left: rect.left,
-        placement: 'bottom-left',
-        priority: 6
-      });
-
-    } else {
-      // For single-line elements: use original positioning strategy
-      
-      // Top-right (preferred for single-line)
-      candidates.push({
-        top: rect.top - iconSize.height - margin,
-        left: rect.right - iconSize.width,
-        placement: 'top-right',
-        priority: 1
-      });
-
-      // Bottom-right
-      candidates.push({
-        top: rect.bottom + margin,
-        left: rect.right - iconSize.width,
-        placement: 'bottom-right',
-        priority: 2
-      });
-
-      // Top-left
-      candidates.push({
-        top: rect.top - iconSize.height - margin,
-        left: rect.left,
-        placement: 'top-left',
-        priority: 3
-      });
-
-      // Bottom-left
-      candidates.push({
-        top: rect.bottom + margin,
-        left: rect.left,
-        placement: 'bottom-left',
-        priority: 4
-      });
-
-      // Inside-right (for wide single-line elements)
-      if (rect.width > iconSize.width + margin * 2) {
-        candidates.push({
-          top: rect.top + margin,
-          left: rect.right - iconSize.width - margin,
-          placement: 'inside-right',
-          priority: 5
-        });
+  static clipToAccessibleParentFrame(element, visible) {
+    let win = element.ownerDocument.defaultView;
+    let scaleX = 1, scaleY = 1, offsetX = 0, offsetY = 0;
+    while (win) {
+      let frame;
+      try { frame = win.frameElement; } catch { return; }
+      if (!frame) break;
+      const parentWin = frame.ownerDocument.defaultView;
+      if (!parentWin) break;
+      const frameRect = frame.getBoundingClientRect();
+      const frameStyle = parentWin.getComputedStyle(frame);
+      const sx = frameRect.width / (frame.offsetWidth || frameRect.width || 1);
+      const sy = frameRect.height / (frame.offsetHeight || frameRect.height || 1);
+      const paddingLeft = parseFloat(frameStyle.paddingLeft) || 0;
+      const paddingTop = parseFloat(frameStyle.paddingTop) || 0;
+      const contentLeft = frameRect.left + (frame.clientLeft + paddingLeft) * sx;
+      const contentTop = frameRect.top + (frame.clientTop + paddingTop) * sy;
+      const contentWidth = (frame.clientWidth - paddingLeft - (parseFloat(frameStyle.paddingRight) || 0)) * sx;
+      const contentHeight = (frame.clientHeight - paddingTop - (parseFloat(frameStyle.paddingBottom) || 0)) * sy;
+      // iframe content dimensions map to the child layout viewport (including
+      // its scrollbar), not the root element's scrollport client dimensions.
+      const childWidth = win.innerWidth;
+      const childHeight = win.innerHeight;
+      const visual = parentWin.visualViewport;
+      const viewportLeft = visual?.offsetLeft || 0;
+      const viewportTop = visual?.offsetTop || 0;
+      const clip = {
+        left: Math.max(viewportLeft, contentLeft),
+        top: Math.max(viewportTop, contentTop),
+        right: Math.min(contentLeft + contentWidth, viewportLeft + (visual?.width || parentWin.document.documentElement.clientWidth || parentWin.innerWidth)),
+        bottom: Math.min(contentTop + contentHeight, viewportTop + (visual?.height || parentWin.document.documentElement.clientHeight || parentWin.innerHeight))
+      };
+      if (frameStyle.display === 'none' || frameStyle.visibility === 'hidden' || frameStyle.contentVisibility === 'hidden' || frameStyle.opacity === '0') clip.right = clip.left;
+      let node = frame.assignedSlot || frame.parentElement || frame.getRootNode?.().host;
+      const seen = new Set();
+      while (node && !seen.has(node)) {
+        seen.add(node);
+        if (node.nodeType === 1) {
+          const style = parentWin.getComputedStyle(node);
+          if (style.display === 'none' || style.contentVisibility === 'hidden' || style.opacity === '0') clip.right = clip.left;
+          const clipsX = /^(auto|scroll|hidden|clip)$/.test(style.overflowX);
+          const clipsY = /^(auto|scroll|hidden|clip)$/.test(style.overflowY);
+          if (clipsX || clipsY) {
+            const rect = node.getBoundingClientRect();
+            const nx = rect.width / (node.offsetWidth || rect.width || 1);
+            const ny = rect.height / (node.offsetHeight || rect.height || 1);
+            if (clipsX) {
+              clip.left = Math.max(clip.left, rect.left + node.clientLeft * nx);
+              clip.right = Math.min(clip.right, rect.left + (node.clientLeft + node.clientWidth) * nx);
+            }
+            if (clipsY) {
+              clip.top = Math.max(clip.top, rect.top + node.clientTop * ny);
+              clip.bottom = Math.min(clip.bottom, rect.top + (node.clientTop + node.clientHeight) * ny);
+            }
+          }
+        }
+        node = node.assignedSlot || node.parentElement || node.getRootNode?.().host || null;
       }
-
-      // Inside-left (for wide single-line elements)
-      if (rect.width > iconSize.width + margin * 2) {
-        candidates.push({
-          top: rect.top + margin,
-          left: rect.left + margin,
-          placement: 'inside-left', 
-          priority: 6
-        });
+      if (!(contentWidth > 0 && contentHeight > 0 && childWidth > 0 && childHeight > 0)) {
+        visible.right = visible.left;
+        return;
       }
+      // Compose into the parent's layout-viewport coordinates before mapping its clip back.
+      const tx = contentWidth / childWidth;
+      const ty = contentHeight / childHeight;
+      offsetX = contentLeft + offsetX * tx;
+      offsetY = contentTop + offsetY * ty;
+      scaleX *= tx;
+      scaleY *= ty;
+      visible.left = Math.max(visible.left, (clip.left - offsetX) / scaleX);
+      visible.right = Math.min(visible.right, (clip.right - offsetX) / scaleX);
+      visible.top = Math.max(visible.top, (clip.top - offsetY) / scaleY);
+      visible.bottom = Math.min(visible.bottom, (clip.bottom - offsetY) / scaleY);
+      win = parentWin;
     }
-
-    return candidates;
-  }
-
-  /**
-   * Select the best position from valid candidates
-   * @param {Array} validPositions - Array of valid positions
-   * @param {string} preferredPlacement - Preferred placement strategy
-   * @returns {Object} Best position
-   */
-  static selectBestPosition(validPositions, preferredPlacement = null) {
-    if (validPositions.length === 1) {
-      return validPositions[0];
-    }
-
-    // If preferred placement is specified and valid, use it
-    if (preferredPlacement) {
-      const preferredPosition = validPositions.find(pos => pos.placement === preferredPlacement);
-      if (preferredPosition) {
-        this.logger.debug('Using preferred placement:', preferredPlacement);
-        return preferredPosition;
-      }
-    }
-
-    // Sort by priority (lower number = higher priority)
-    validPositions.sort((a, b) => a.priority - b.priority);
-
-    return validPositions[0];
-  }
-
-  /**
-   * Check if position is within viewport boundaries
-   * @param {Object} position - Position to check
-   * @param {Object} iconSize - Icon dimensions
-   * @param {Object} viewport - Viewport info
-   * @returns {boolean} Whether position is valid
-   */
-  static isWithinViewport(position, iconSize, viewport) {
-    const margin = this.VIEWPORT_MARGIN;
-    
-    return (
-      position.left >= margin &&
-      position.top >= margin &&
-      position.left + iconSize.width <= viewport.width - margin &&
-      position.top + iconSize.height <= viewport.height - margin
-    );
   }
 
   /**
@@ -323,17 +263,38 @@ export class PositionCalculator {
     };
 
     // Get elements at the potential icon position
-    const elementsAtPosition = document.elementsFromPoint(
-      position.left + iconSize.width / 2,
-      position.top + iconSize.height / 2
-    );
+    const doc = targetElement.ownerDocument;
+    const x = position.left + iconSize.width / 2;
+    const y = position.top + iconSize.height / 2;
+    const elementsAtPosition = new Set(doc.elementsFromPoint?.(x, y));
+    const ancestors = new Set([targetElement]);
+    const queriedRoots = new Set();
+    for (let node = targetElement; node;) {
+      const root = node.getRootNode?.();
+      if (root?.host && root.mode === 'open' && !queriedRoots.has(root)) {
+        queriedRoots.add(root);
+        for (const hit of root.elementsFromPoint?.(x, y) || []) elementsAtPosition.add(hit);
+      }
+      node = node.assignedSlot || node.parentElement || root?.host;
+      if (!node || ancestors.has(node)) break;
+      ancestors.add(node);
+    }
 
     // Filter out the target element and document/body
-    const collidingElements = elementsAtPosition.filter(el => 
-      el !== targetElement && 
-      el !== document.documentElement && 
-      el !== document.body &&
-      !el.closest('#translate-it-host') // Ignore our own extension elements
+    const inExtensionHost = (element) => {
+      let node = element;
+      const visited = new Set();
+      while (node && !visited.has(node)) {
+        visited.add(node);
+        if (node.id === UI_HOST_IDS.MAIN || node.id === UI_HOST_IDS.IFRAME) return true;
+        node = node.parentElement || node.getRootNode?.().host || null;
+      }
+      return false;
+    };
+    const collidingElements = [...elementsAtPosition].filter(el =>
+      !ancestors.has(el) && el !== doc.documentElement && el !== doc.body && !inExtensionHost(el) &&
+      !(targetElement.contains(el) && !el.matches?.('button,input,select,textarea,[role="button"],[contenteditable]')) &&
+      !el.contains?.(targetElement)
     );
 
     // Check if any colliding element has significant overlap
@@ -347,7 +308,7 @@ export class PositionCalculator {
       
       // If overlap is more than 30% of icon area, consider it a collision
       const iconArea = iconSize.width * iconSize.height;
-      if (overlapArea > iconArea * 0.3) {
+      if (overlapArea > iconArea * textFieldIconConfig.positioning.collision.overlapThreshold) {
         this.logger.debug('Collision detected with element:', element.tagName);
         return true;
       }
@@ -360,64 +321,14 @@ export class PositionCalculator {
    * Get viewport information
    * @returns {Object} Viewport dimensions and scroll position
    */
-  static getViewportInfo() {
+  static getViewportInfo(win = window) {
+    const doc = win.document;
     return {
-      width: window.innerWidth,
-      height: window.innerHeight,
-      scrollX: window.pageXOffset || document.documentElement.scrollLeft,
-      scrollY: window.pageYOffset || document.documentElement.scrollTop
+      width: win.visualViewport?.width || doc.documentElement.clientWidth || win.innerWidth,
+      height: win.visualViewport?.height || doc.documentElement.clientHeight || win.innerHeight,
+      scrollX: win.pageXOffset || doc.documentElement.scrollLeft,
+      scrollY: win.pageYOffset || doc.documentElement.scrollTop
     };
-  }
-
-  /**
-   * Get fallback position when no optimal position is found
-   * @param {DOMRect} rect - Element rectangle
-   * @param {Object} iconSize - Icon dimensions
-   * @param {string} positioningMode - Positioning mode ('fixed' or 'absolute')
-   * @returns {Object} Fallback position
-   */
-  static getFallbackPosition(rect = null, iconSize = null, positioningMode = null) {
-    iconSize = iconSize || this.DEFAULT_ICON_SIZE;
-    positioningMode = positioningMode || textFieldIconConfig.positioning.defaultPositioningMode;
-
-    if (!rect) {
-      // Absolute fallback - center of viewport
-      const viewport = this.getViewportInfo();
-      const fallbackPosition = {
-        top: viewport.height / 2 - iconSize.height / 2,
-        left: viewport.width / 2 - iconSize.width / 2,
-        placement: 'center',
-        priority: 999,
-        isFallback: true
-      };
-
-      // Convert to absolute if needed
-      if (positioningMode === 'absolute') {
-        this.convertToAbsolutePosition(fallbackPosition, viewport);
-      }
-
-      return fallbackPosition;
-    }
-
-    // Element-relative fallback - simple top-right with viewport constraint
-    const viewport = this.getViewportInfo();
-    const top = Math.min(rect.top - iconSize.height - this.ELEMENT_MARGIN, viewport.height - iconSize.height - this.VIEWPORT_MARGIN);
-    const left = Math.min(rect.right - iconSize.width, viewport.width - iconSize.width - this.VIEWPORT_MARGIN);
-
-    const fallbackPosition = {
-      top: Math.max(this.VIEWPORT_MARGIN, top),
-      left: Math.max(this.VIEWPORT_MARGIN, left),
-      placement: 'fallback',
-      priority: 999,
-      isFallback: true
-    };
-
-    // Convert to absolute if needed
-    if (positioningMode === 'absolute') {
-      this.convertToAbsolutePosition(fallbackPosition, viewport);
-    }
-
-    return fallbackPosition;
   }
 
   /**
@@ -434,47 +345,6 @@ export class PositionCalculator {
   }
 
   /**
-   * Recalculate position for element (used on scroll/resize)
-   * @param {Element} element - Target element
-   * @param {Object} currentPosition - Current position data
-   * @param {Object} options - Calculation options
-   * @returns {Object} New position
-   */
-  static recalculatePosition(element, currentPosition, options = {}) {
-    if (!element || !element.getBoundingClientRect) {
-      return currentPosition;
-    }
-
-    // Preserve original placement preference if possible
-    const newOptions = {
-      ...options,
-      preferredPlacement: currentPosition?.placement
-    };
-
-    return this.calculateOptimalPosition(element, null, newOptions);
-  }
-
-  /**
-   * Check if element position has changed significantly
-   * @param {Element} element - Target element
-   * @param {Object} lastKnownPosition - Last known position of the element
-   * @returns {boolean} Whether position changed
-   */
-  static hasElementMoved(element, lastKnownPosition) {
-    if (!element || !lastKnownPosition) return true;
-
-    const currentRect = element.getBoundingClientRect();
-    const threshold = 5; // pixels
-
-    return (
-      Math.abs(currentRect.top - lastKnownPosition.top) > threshold ||
-      Math.abs(currentRect.left - lastKnownPosition.left) > threshold ||
-      Math.abs(currentRect.width - lastKnownPosition.width) > threshold ||
-      Math.abs(currentRect.height - lastKnownPosition.height) > threshold
-    );
-  }
-
-  /**
    * Get position data for debugging
    * @param {Element} element - Target element
    * @returns {Object} Debug information
@@ -483,8 +353,8 @@ export class PositionCalculator {
     if (!element) return { error: 'No element provided' };
 
     const rect = element.getBoundingClientRect();
-    const viewport = this.getViewportInfo();
-    const candidates = this.generatePositionCandidates(rect, this.DEFAULT_ICON_SIZE, viewport);
+    const viewport = this.getViewportInfo(element.ownerDocument.defaultView);
+    const position = this.calculateOptimalPosition(element, null, { checkCollisions: true });
     
     return {
       element: {
@@ -494,10 +364,7 @@ export class PositionCalculator {
       },
       rect,
       viewport,
-      candidates: candidates.length,
-      validCandidates: candidates.filter(pos => 
-        this.isWithinViewport(pos, this.DEFAULT_ICON_SIZE, viewport)
-      ).length
+      position
     };
   }
 }
