@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { nextTick } from 'vue';
 import TextFieldIcon from './TextFieldIcon.vue';
 
 // Mock composables
@@ -65,6 +66,21 @@ describe('TextFieldIcon.vue', () => {
     expect(wrapper.emitted('click')[0][0]).toBe('test-icon');
   });
 
+  it('preserves editor focus on pointer activation', async () => {
+    const field = document.createElement('textarea');
+    document.body.append(field);
+    field.focus();
+    const wrapper = mount(TextFieldIcon, { props: defaultProps, attachTo: document.body });
+    const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+
+    wrapper.find('button').element.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(field);
+    wrapper.unmount();
+    field.remove();
+  });
+
   it('should NOT render when visible is false', () => {
     const wrapper = mount(TextFieldIcon, {
       props: {
@@ -74,6 +90,27 @@ describe('TextFieldIcon.vue', () => {
     });
 
     expect(wrapper.find('button').exists()).toBe(false);
+  });
+
+  it('resets transient hover and focus presentation while hidden', async () => {
+    const wrapper = mount(TextFieldIcon, { props: defaultProps });
+    await wrapper.find('button').trigger('mouseenter');
+    expect(wrapper.find('button').classes()).not.toContain('is-collapsed');
+    await wrapper.find('button').trigger('focus');
+
+    await wrapper.setProps({ visible: false });
+    await nextTick();
+    expect(wrapper.find('button').exists()).toBe(false);
+
+    await wrapper.setProps({ visible: true });
+    await nextTick();
+    expect(wrapper.find('button').classes()).toContain('is-collapsed');
+    await wrapper.find('button').trigger('mouseenter');
+    expect(wrapper.find('button').classes()).not.toContain('is-collapsed');
+    await wrapper.find('button').trigger('mouseleave');
+    expect(wrapper.find('button').classes()).toContain('is-collapsed');
+    await wrapper.find('button').trigger('focus');
+    expect(wrapper.find('button').classes()).not.toContain('is-collapsed');
   });
 
   it('should handle keyboard interaction (Enter)', async () => {
@@ -98,5 +135,33 @@ describe('TextFieldIcon.vue', () => {
     expect(style).toContain('top: 300px');
     expect(style).toContain('left: 400px');
     expect(wrapper.emitted('position-updated')).toBeTruthy();
+  });
+
+  it('renders a fixed 24px button with a collapsed dot, expanding on keyboard focus', async () => {
+    const wrapper = mount(TextFieldIcon, {
+      props: { ...defaultProps, position: { top: 1, left: 2, width: 24, height: 24, placement: 'inside-right' } }
+    });
+    const button = wrapper.find('button');
+    expect(button.classes()).toContain('is-collapsed');
+    expect(button.find('.ti-field-icon__dot').exists()).toBe(true);
+    expect(button.find('.ti-field-icon__svg').exists()).toBe(true);
+    await button.trigger('click');
+    await button.trigger('focus');
+    expect(button.classes()).not.toContain('is-collapsed');
+    expect(button.classes()).toContain('size-small');
+    await button.trigger('click');
+    await button.trigger('keydown', { key: ' ' });
+    expect(wrapper.emitted('click')).toHaveLength(3);
+  });
+
+  it('keeps mobile 32px dimensions expanded and routes icon blur events', async () => {
+    const wrapper = mount(TextFieldIcon, {
+      props: { ...defaultProps, position: { top: 1, left: 2, width: 32, height: 32, placement: 'inside-right' } }
+    });
+    const button = wrapper.find('button');
+    expect(button.classes()).not.toContain('is-collapsed');
+    expect(button.classes()).toContain('size-medium');
+    await button.trigger('blur');
+    expect(wrapper.emitted('focus').at(-1)[0]).toMatchObject({ id: 'test-icon', type: 'blur' });
   });
 });

@@ -433,7 +433,9 @@ export class ElementAttachment extends ResourceTracker {
     return (
       newPosition.top !== this.lastIconPosition.top ||
       newPosition.left !== this.lastIconPosition.left ||
-      newPosition.placement !== this.lastIconPosition.placement
+      newPosition.placement !== this.lastIconPosition.placement ||
+      newPosition.width !== this.lastIconPosition.width ||
+      newPosition.height !== this.lastIconPosition.height
     );
   }
 

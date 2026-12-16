@@ -78,6 +78,9 @@ export class TextFieldIconManager extends ResourceTracker {
       this.logger.info('Received text-field-icon-clicked event via pageEventBus:', detail);
       this.executeTranslationFromEvent(detail);
     });
+    this.addEventListener(pageEventBus, 'text-field-icon-focus-changed', (detail) => {
+      this.handleIconFocusChange(detail);
+    });
   }
 
   /**
@@ -474,6 +477,14 @@ export class TextFieldIconManager extends ResourceTracker {
 
     this.logger.debug('Processing editable element:', element.tagName);
 
+    const existingIcon = this.activeIcons.get(element);
+    const existingAttachment = existingIcon && this.iconAttachments.get(existingIcon.id);
+    if (existingAttachment?.isAttached && existingAttachment.targetElement === element) {
+      this._pendingOperations.delete(element);
+      existingAttachment.forceUpdate();
+      return { id: existingIcon.id, element, position: existingIcon.position };
+    }
+
     // Generate a unique ID for the icon
     const iconId = `text-field-icon-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
@@ -622,9 +633,23 @@ export class TextFieldIconManager extends ResourceTracker {
 
     // Use microtask for immediate response while maintaining execution order
     Promise.resolve().then(() => {
-      const activeElement = document.activeElement;
       const deepActiveElement = getDeepActiveElement();
+      const activeElement = deepActiveElement || document.activeElement;
       const activeField = findTextField(deepActiveElement);
+      let focusNode = activeElement;
+      const visited = new Set();
+      let focusIsTranslationUI = false;
+      while (focusNode && !visited.has(focusNode)) {
+        visited.add(focusNode);
+        if (focusNode.matches?.('[data-translate-ui], [data-translate-icon], .AIWritingCompanion-translation-icon-extension')) {
+          focusIsTranslationUI = true;
+          break;
+        }
+        focusNode = focusNode.assignedSlot || focusNode.parentElement || focusNode.getRootNode?.().host || null;
+      }
+
+      // Icon blur can restore focus to its original field; keep that attachment alive.
+      if (activeField === element && this._isFieldCurrentlyEligible(element)) return;
 
       // A focus transition to another field must not remove that field's pending or active icon.
       if (activeField && activeField !== element) {
@@ -636,8 +661,7 @@ export class TextFieldIconManager extends ResourceTracker {
       if (activeElement?.isConnected) {
         // Check if focus moved to translate icon or its children (with null safety)
         const activeIcon = state?.activeTranslateIcon;
-        if (activeElement === activeIcon ||
-            activeElement.closest(".AIWritingCompanion-translation-icon-extension")) {
+        if (activeElement === activeIcon || focusIsTranslationUI) {
           this.logger.debug('Focus moved to translate icon, keeping active');
           return;
         }
@@ -649,18 +673,24 @@ export class TextFieldIconManager extends ResourceTracker {
         }
 
         // Check if focus moved to any translation-related element
-        if (this.elementDetection?.isUIElement?.(activeElement)) {
+        if (focusIsTranslationUI || this.elementDetection?.isUIElement?.(activeElement)) {
           this.logger.debug('Focus moved to translation element, keeping active');
           return;
         }
       }
 
       // Cleanup if focus moved away from translation elements
-      if (!activeElement?.isConnected || !this.elementDetection?.isUIElement?.(activeElement)) {
+      if (!activeElement?.isConnected || (!focusIsTranslationUI && !this.elementDetection?.isUIElement?.(activeElement))) {
         this.logger.debug('Cleaning up after blur');
         this.cleanupElement(element);
       }
     });
+  }
+
+  handleIconFocusChange(detail) {
+    if (detail?.type !== 'blur' || !detail.id) return;
+    const icon = [...this.activeIcons.values()].find(item => item.id === detail.id);
+    if (icon?.targetElement) this.handleEditableBlur(icon.targetElement);
   }
 
   /**

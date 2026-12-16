@@ -168,6 +168,31 @@ describe('PositionCalculator', () => {
       expect(PositionCalculator.calculateOptimalPosition(el, mockIconSize)).toBeNull();
     });
 
+    it('falls back to 24px on desktop only when the 28px icon cannot fit', () => {
+      const el = document.createElement('input');
+      document.body.append(el);
+      el.getBoundingClientRect = () => ({ left: 10, top: 10, right: 35, bottom: 40, width: 25, height: 30 });
+      expect(PositionCalculator.calculateOptimalPosition(el, null, { checkCollisions: false })).toMatchObject({
+        width: 24, height: 24
+      });
+      vi.stubGlobal('innerWidth', 500);
+      expect(PositionCalculator.calculateOptimalPosition(el, null, { checkCollisions: false })).toBeNull();
+      el.remove();
+    });
+
+    it('rechecks collisions using the compact dimensions after a 28px collision', () => {
+      const el = document.createElement('input');
+      document.body.append(el);
+      el.getBoundingClientRect = () => ({ left: 10, top: 10, right: 40, bottom: 40, width: 30, height: 30 });
+      const collision = vi.spyOn(PositionCalculator, 'hasCollision')
+        .mockImplementation((_position, size) => size.width === 28);
+      expect(PositionCalculator.calculateOptimalPosition(el, null, { checkCollisions: true }))
+        .toMatchObject({ width: 24, height: 24 });
+      expect(collision.mock.calls.map(([, size]) => size.width)).toContain(24);
+      collision.mockRestore();
+      el.remove();
+    });
+
     it('keeps existing icon size and treats a tall input as single-line', () => {
       const el = document.createElement('input');
       document.body.append(el);

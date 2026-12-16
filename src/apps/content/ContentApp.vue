@@ -21,6 +21,7 @@
         :attachment-mode="icon.attachmentMode || 'smart'"
         :positioning-mode="icon.positioningMode || 'absolute'"
         @click="onIconClick"
+        @focus="onIconFocus"
         @position-updated="onIconPositionUpdated"
       />
 
@@ -287,6 +288,7 @@ const {
   activeIcons,
   setIconRef,
   onIconClick,
+  onIconFocus,
   onIconPositionUpdated
 } = useContentAppTextFieldIcons(tracker);
 

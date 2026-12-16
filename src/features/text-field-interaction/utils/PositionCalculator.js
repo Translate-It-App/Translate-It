@@ -107,7 +107,10 @@ export class PositionCalculator {
     const baseSize = iconSize || (win.innerWidth <= textFieldIconConfig.responsive.mobileBreakpoint
       ? { width: 32, height: 32 }
       : this.DEFAULT_ICON_SIZE);
-    if (visible.right - visible.left < baseSize.width || visible.bottom - visible.top < baseSize.height) return null;
+    const fallback = () => !iconSize && win.innerWidth > textFieldIconConfig.responsive.mobileBreakpoint && options.allowCompactFallback !== false
+      ? this.calculateOptimalPosition(element, { width: 24, height: 24 }, { ...options, allowCompactFallback: false })
+      : null;
+    if (visible.right - visible.left < baseSize.width || visible.bottom - visible.top < baseSize.height) return fallback();
     const actualSize = baseSize;
     const marginX = Math.min(this.ELEMENT_MARGIN, (visible.right - visible.left - actualSize.width) / 2);
     const marginY = Math.min(this.ELEMENT_MARGIN, (visible.bottom - visible.top - actualSize.height) / 2);
@@ -131,7 +134,7 @@ export class PositionCalculator {
     const fit = positions.find(pos => pos.left >= viewport.left && pos.top >= viewport.top &&
       pos.left + actualSize.width <= viewport.left + viewport.width && pos.top + actualSize.height <= viewport.top + viewport.height &&
       (!options.checkCollisions || !textFieldIconConfig.positioning.collision.enabled || !this.hasCollision(pos, actualSize, element)));
-    if (!fit) return null;
+    if (!fit) return fallback();
     const position = { ...fit, width: actualSize.width, height: actualSize.height };
     if ((options.positioningMode || textFieldIconConfig.positioning.defaultPositioningMode) === 'absolute') {
       position.top += viewport.scrollY;

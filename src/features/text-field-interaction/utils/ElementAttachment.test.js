@@ -209,6 +209,26 @@ describe('ElementAttachment shadow-root scroll dismissal', () => {
     expect(PositionCalculator.calculateOptimalPosition).toHaveBeenCalledTimes(initialCalls + 1);
   });
 
+  it('notifies when the selected icon size changes without a coordinate change', () => {
+    const target = document.createElement('input');
+    document.body.append(target);
+    const updates = vi.fn();
+    PositionCalculator.calculateOptimalPosition
+      .mockReturnValueOnce({ top: 0, left: 0, placement: 'inside-right', width: 28, height: 28 })
+      .mockReturnValueOnce({ top: 0, left: 0, placement: 'inside-right', width: 24, height: 24 });
+    const attachment = new ElementAttachment('size-change', target, updates);
+    attachments.push(attachment);
+    attachment.attach();
+    updates.mockClear();
+
+    attachment.updatePosition();
+
+    expect(updates).toHaveBeenCalledWith(expect.objectContaining({
+      position: expect.objectContaining({ width: 24, height: 24 }),
+      visible: true
+    }));
+  });
+
   it('reads layout-shift entries through PerformanceObserverEntryList', () => {
     let callback;
     class Observer {
