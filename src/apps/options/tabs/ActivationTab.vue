@@ -473,7 +473,7 @@
                   :disabled="!extensionEnabled"
                   @click="openRulesDrawer"
                 >
-                  {{ t('whole_page_manage_rules_btn') || 'Manage Rules ⚙️' }}
+                  {{ t('whole_page_manage_rules_btn') || 'Manage Rules' }}
                 </BaseButton>
               </div>
             </div>
