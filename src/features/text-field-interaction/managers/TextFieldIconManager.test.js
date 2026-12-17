@@ -311,6 +311,20 @@ describe('TextFieldIconManager', () => {
   });
 
   describe('processEditableElement operation ownership', () => {
+    it('records the mount obtained immediately before a new icon is emitted', async () => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      const mount = {};
+      field.focus();
+
+      const result = await manager.processEditableElement(field, async () => mount);
+
+      expect(result).not.toBeNull();
+      expect(manager._iconUIMounts.get(result.id)).toBe(mount);
+      expect(manager.reregisterIconForUI(field, mount)).toBe(false);
+      expect(mockEmit.mock.calls.filter(([event]) => event === 'add-field-icon')).toHaveLength(1);
+      manager.cleanupElement(field);
+    });
+
     it('retains and refreshes the existing icon attachment on repeated processing of the focused field', async () => {
       const field = document.createElement('textarea');
       document.body.append(field);
@@ -413,6 +427,30 @@ describe('TextFieldIconManager', () => {
   });
 
   describe('handleEditableBlur', () => {
+    it('re-registers a null-position icon once per UI mount using the hidden fallback', () => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      const mount = {};
+      const icon = { id: 'recoverable-icon', element: field, position: null, visible: false };
+      const attachment = { isAttached: true, targetElement: field, detach: vi.fn() };
+      manager.activeIcons.set(field, icon);
+      manager.iconAttachments.set(icon.id, attachment);
+
+      expect(manager.reregisterIconForUI(field, mount)).toBe(true);
+      expect(mockEmit).toHaveBeenLastCalledWith('add-field-icon', expect.objectContaining({
+        id: icon.id,
+        position: { top: 0, left: 0, placement: 'hidden' }
+      }));
+      expect(manager.reregisterIconForUI(field, mount)).toBe(false);
+      expect(mockEmit).toHaveBeenCalledTimes(1);
+      expect(manager._iconUIMounts.get(icon.id)).toBe(mount);
+      manager.cleanupElement(field);
+      expect(manager._iconUIMounts.has(icon.id)).toBe(false);
+      manager._iconUIMounts.set('retired-icon', {});
+      manager.cleanup();
+      expect(manager._iconUIMounts.size).toBe(0);
+      document.body.removeChild(field);
+    });
+
     it('keeps the icon and attachment when focus returns from the icon to its eligible field', async () => {
       const field = document.createElement('textarea');
       const icon = document.createElement('button');

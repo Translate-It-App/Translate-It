@@ -364,6 +364,139 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
     expect(handler.acceptedSelectElementGeneration).toBe(7);
   });
 
+  it('clears only the expected SelectElementManager pointer', () => {
+    const retiring = {};
+    const replacement = {};
+    handler.setSelectElementManager(retiring);
+
+    handler.setSelectElementManager(replacement);
+
+    expect(handler.clearSelectElementManager(retiring)).toBe(false);
+    expect(handler.selectElementManager).toBe(replacement);
+    expect(handler.clearSelectElementManager(replacement)).toBe(true);
+    expect(handler.selectElementManager).toBeNull();
+  });
+
+  it('loads a fresh manager after confirmed retirement clears the previous pointer', async () => {
+    const retiringManager = {
+      isInitialized: true,
+      isPermanentlyRetiring: () => true,
+      activateSelectElementMode: vi.fn(),
+    };
+    const freshManager = {
+      isInitialized: true,
+      activateSelectElementMode: vi.fn().mockResolvedValue({ isActive: true, instanceId: 'fresh' }),
+    };
+    handler.setSelectElementManager(retiringManager);
+    expect(handler.clearSelectElementManager(retiringManager)).toBe(true);
+    loadFeature.mockResolvedValue(freshManager);
+
+    const response = await handler.handleActivateSelectElementMode({ data: {} });
+
+    expect(response).toMatchObject({ success: true, managerId: 'fresh' });
+    expect(loadFeature).toHaveBeenCalledWith('selectElement');
+    expect(handler.selectElementManager).toBe(freshManager);
+    expect(retiringManager.activateSelectElementMode).not.toHaveBeenCalled();
+  });
+
+  it('refuses queued activation while the retained manager is permanently retiring', async () => {
+    const retiringManager = {
+      isInitialized: true,
+      isActive: false,
+      isPermanentlyRetiring: () => true,
+      activateSelectElementMode: vi.fn(),
+    };
+    handler.setSelectElementManager(retiringManager);
+
+    await expect(handler.handleActivateSelectElementMode({ data: {} })).resolves.toMatchObject({
+      success: false,
+      activated: true,
+      retiringManager: true,
+    });
+    expect(retiringManager.activateSelectElementMode).not.toHaveBeenCalled();
+    expect(handler.selectElementManager).toBe(retiringManager);
+  });
+
+  it('rechecks manager identity and retirement after queued initialization', async () => {
+    let resolveInitialize;
+    let isRetiring = false;
+    const retiringManager = {
+      isInitialized: false,
+      initialize: vi.fn(() => new Promise(resolve => { resolveInitialize = resolve; })),
+      isPermanentlyRetiring: () => isRetiring,
+      activateSelectElementMode: vi.fn(),
+    };
+    const replacement = {
+      isInitialized: true,
+      activateSelectElementMode: vi.fn(),
+    };
+    handler.setSelectElementManager(retiringManager);
+
+    const activation = handler.handleActivateSelectElementMode({ data: {} });
+    await vi.waitFor(() => expect(retiringManager.initialize).toHaveBeenCalledOnce());
+    isRetiring = true;
+    handler.setSelectElementManager(replacement);
+    resolveInitialize();
+
+    await expect(activation).resolves.toMatchObject({ success: false, retiringManager: true });
+    expect(retiringManager.activateSelectElementMode).not.toHaveBeenCalled();
+    expect(replacement.activateSelectElementMode).not.toHaveBeenCalled();
+    expect(handler.selectElementManager).toBe(replacement);
+  });
+
+  it('does not publish a manager loaded after managerless deactivation invalidated its generation', async () => {
+    let resolveLoad;
+    const freshManager = {
+      isInitialized: true,
+      activateSelectElementMode: vi.fn().mockResolvedValue({ isActive: true, instanceId: 'fresh-after-cancel' }),
+    };
+    loadFeature
+      .mockReturnValueOnce(new Promise(resolve => { resolveLoad = resolve; }))
+      .mockResolvedValueOnce(freshManager);
+    const activation = handler.handleActivateSelectElementMode({
+      data: { activationEpoch: 'epoch-pending', activationGeneration: 4 },
+    });
+    await vi.waitFor(() => expect(loadFeature).toHaveBeenCalledOnce());
+
+    const deactivation = await handler.handleDeactivateSelectElementMode({
+      data: { activationEpoch: 'epoch-pending', activationGeneration: 4 },
+    });
+    expect(deactivation).toMatchObject({ success: false, cleanupCompleted: false });
+
+    const lateManager = {
+      isInitialized: true,
+      activateSelectElementMode: vi.fn().mockResolvedValue({ isActive: true }),
+    };
+    resolveLoad(lateManager);
+
+    const stale = await activation;
+    expect(stale).toMatchObject({ success: false, staleGeneration: true });
+    expect(handler.selectElementManager).toBeNull();
+    expect(lateManager.activateSelectElementMode).not.toHaveBeenCalled();
+    expect(handler.invalidatedSelectElementEpoch).toBe('epoch-pending');
+    expect(handler.invalidatedSelectElementGeneration).toBe(4);
+
+    await expect(handler.handleActivateSelectElementMode({
+      data: { activationEpoch: 'epoch-pending', activationGeneration: 5 },
+    })).resolves.toMatchObject({ success: true, managerId: 'fresh-after-cancel' });
+    expect(handler.selectElementManager).toBe(freshManager);
+  });
+
+  it('does not let a stale epoch managerless deactivation supersede the current epoch fence', async () => {
+    handler.acceptedSelectElementEpoch = 'current-epoch';
+    handler.invalidatedSelectElementEpoch = 'current-epoch';
+    handler.invalidatedSelectElementGeneration = 3;
+
+    const response = await handler.handleDeactivateSelectElementMode({
+      data: { activationEpoch: 'stale-epoch', activationGeneration: 99 },
+    });
+
+    expect(response).toMatchObject({ success: false, cleanupCompleted: false });
+    expect(handler.acceptedSelectElementEpoch).toBe('current-epoch');
+    expect(handler.invalidatedSelectElementEpoch).toBe('current-epoch');
+    expect(handler.invalidatedSelectElementGeneration).toBe(3);
+  });
+
   it('rejects lower generations within the same background epoch', async () => {
     const activateSelectElementMode = vi.fn().mockResolvedValue({ isActive: true });
     handler.setSelectElementManager({ isInitialized: true, activateSelectElementMode });

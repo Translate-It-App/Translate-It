@@ -59,6 +59,7 @@ export class TextFieldIconManager extends ResourceTracker {
     this.cleanupTimeouts = new Map();
     this._operationSequence = 0;
     this._pendingOperations = new Map();
+    this._iconUIMounts = new Map();
 
     // Element detection service
     this.elementDetection = ElementDetectionService;
@@ -457,7 +458,7 @@ export class TextFieldIconManager extends ResourceTracker {
    * @param {Element} element - Target element
    * @returns {Element|null} Created icon element or null
    */
-  async processEditableElement(element) {
+  async processEditableElement(element, getCurrentUIMount) {
     // Enhanced null reference checks
     if (!element || !element.isConnected) {
       return null;
@@ -516,6 +517,11 @@ export class TextFieldIconManager extends ResourceTracker {
       if (this._pendingOperations.get(element) === operation) this._pendingOperations.delete(element);
       return null;
     }
+    const registeredMount = getCurrentUIMount ? await getCurrentUIMount() : null;
+    if (!this._isCurrentOperation(element, operation) || !this._isFieldCurrentlyEligible(element)) {
+      if (this._pendingOperations.get(element) === operation) this._pendingOperations.delete(element);
+      return null;
+    }
     this.cleanup();
 
     // Emit event to UI Host to add the icon with enhanced data (with error handling)
@@ -543,6 +549,7 @@ export class TextFieldIconManager extends ResourceTracker {
       created: Date.now(),
       operation
     }, element);
+    if (registeredMount) this._iconUIMounts.set(iconId, registeredMount);
 
     // Create attachment for position management
     this.createIconAttachment(iconId, element, optimalPosition);
@@ -550,6 +557,29 @@ export class TextFieldIconManager extends ResourceTracker {
     // Add info log for successful icon creation - this is useful to track actual usage
     this.logger.info(`[TextField] Icon created for ${element.tagName}${element.type ? `(${element.type})` : ''}`);
     return { id: iconId, element, position: optimalPosition };
+  }
+
+  reregisterIconForUI(element, mount) {
+    if (!element?.isConnected || !this._isFieldCurrentlyEligible(element)) return false;
+    const icon = this.activeIcons.get(element);
+    const attachment = icon && this.iconAttachments.get(icon.id);
+    if (!attachment?.isAttached || attachment.targetElement !== element) return false;
+    if (mount && this._iconUIMounts.get(icon.id) === mount) return false;
+    try {
+      pageEventBus.emit('add-field-icon', {
+        id: icon.id,
+        position: icon.position || { top: 0, left: 0, placement: 'hidden' },
+        visible: icon.visible !== false,
+        targetElement: element,
+        attachmentMode: 'smart',
+        positioningMode: textFieldIconConfig?.positioning?.defaultPositioningMode || 'smart'
+      });
+      if (mount) this._iconUIMounts.set(icon.id, mount);
+      return true;
+    } catch (error) {
+      this.logger.error('Failed to re-register existing field icon:', error);
+      return false;
+    }
   }
 
   _isCurrentOperation(element, operation) {
@@ -824,6 +854,7 @@ export class TextFieldIconManager extends ResourceTracker {
 
     // Clear tracked icons
     this.activeIcons.clear();
+    this._iconUIMounts.clear();
 
     this.logger.debug('Enhanced cleanup completed');
   }
@@ -892,6 +923,7 @@ export class TextFieldIconManager extends ResourceTracker {
       }
 
       this.activeIcons.delete(element);
+      this._iconUIMounts.delete(iconData.id);
       this.logger.debug('Cleaned up element:', element.tagName);
     }
   }

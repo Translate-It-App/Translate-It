@@ -7,12 +7,13 @@ vi.mock('../managers/TextFieldIconManager.js', () => ({
   TextFieldIconManager: {
     getInstance: vi.fn(() => ({
       initialize: vi.fn(),
-      processEditableElement: vi.fn(),
+      processEditableElement: vi.fn(() => Promise.resolve({ id: 'test-icon' })),
       cleanupElement: vi.fn(),
       cancelPendingOperations: vi.fn(),
       cleanup: vi.fn(),
+      reregisterIconForUI: vi.fn(),
       forceUpdateAllPositions: vi.fn(),
-      activeIcons: new Set()
+      activeIcons: new Map()
     }))
   }
 }));
@@ -130,7 +131,9 @@ describe('TextFieldHandler', () => {
   it('reconciles only the current field if focus changes while iframe readiness is pending', async () => {
     const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
     let resolveReady;
-    const ensureTextFieldIconUI = vi.fn(() => new Promise(resolve => { resolveReady = () => resolve(true); }));
+    const ensureTextFieldIconUI = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { resolveReady = () => resolve(true); }))
+      .mockResolvedValue(true);
     window.translateItContentCore = { ensureTextFieldIconUI };
     Object.defineProperty(window, 'top', { configurable: true, value: {} });
     const first = document.body.appendChild(document.createElement('textarea'));
@@ -172,6 +175,61 @@ describe('TextFieldHandler', () => {
       expect(await activation).toBe(true);
       await vi.advanceTimersByTimeAsync(100);
       expect(handler.textFieldIconManager.processEditableElement).not.toHaveBeenCalled();
+    } finally {
+      field.remove();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+      delete window.translateItContentCore;
+    }
+  });
+
+  it('reconciles the icon against the mount current after processing', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const mount = {};
+    const core = {
+      ensureTextFieldIconUI: vi.fn().mockResolvedValue(true),
+      getTextFieldIconUIMount: vi.fn().mockResolvedValue(mount)
+    };
+    window.translateItContentCore = core;
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const field = document.body.appendChild(document.createElement('textarea'));
+    try {
+      field.focus();
+      await handler.activate();
+      handler.textFieldIconManager.processEditableElement.mockImplementation(async () => {
+        handler.textFieldIconManager.activeIcons.set(field, { id: 'new-icon' });
+        return { id: 'new-icon' };
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(handler.textFieldIconManager.processEditableElement.mock.calls[0][1]).toEqual(expect.any(Function));
+      expect(handler.textFieldIconManager.reregisterIconForUI).toHaveBeenCalledOnce();
+      expect(handler.textFieldIconManager.reregisterIconForUI).toHaveBeenCalledWith(field, mount);
+    } finally {
+      field.remove();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+      delete window.translateItContentCore;
+    }
+  });
+
+  it.each([null, new Error('processing failed')])('does not restore an icon after failed processing (%s)', async result => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const mount = {};
+    window.translateItContentCore = {
+      ensureTextFieldIconUI: vi.fn().mockResolvedValue(true),
+      getTextFieldIconUIMount: vi.fn().mockResolvedValue(mount)
+    };
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const field = document.body.appendChild(document.createElement('textarea'));
+    try {
+      field.focus();
+      await handler.activate();
+      const manager = handler.textFieldIconManager;
+      manager.activeIcons.set(field, { id: 'existing-icon' });
+      manager.processEditableElement.mockImplementationOnce(() => result instanceof Error
+        ? Promise.reject(result) : Promise.resolve(result));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(manager.reregisterIconForUI).not.toHaveBeenCalled();
     } finally {
       field.remove();
       if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);

@@ -130,7 +130,12 @@ describe('FeatureManager lifecycle regressions', () => {
 
   it('requests authoritative Select Element shutdown before releasing its handler', async () => {
     const handler = {
-      deactivate: vi.fn().mockResolvedValue({ success: true, cleanupCompleted: true }),
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
     };
     manager.featureHandlers.set('selectElement', handler);
     manager.activeFeatures.add('selectElement');
@@ -144,6 +149,284 @@ describe('FeatureManager lifecycle regressions', () => {
     });
     expect(manager.isFeatureActive('selectElement')).toBe(false);
     expect(manager.getFeatureHandler('selectElement')).toBeUndefined();
+  });
+
+  it('marks the exact manager permanently retiring before awaiting deactivation', async () => {
+    const deactivation = deferred();
+    const handler = {
+      beginPermanentRetirement: vi.fn(),
+      deactivate: vi.fn(() => deactivation.promise),
+      cleanup: vi.fn().mockResolvedValue(undefined),
+    };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.activeFeatures.add('selectElement');
+
+    const retirement = manager.deactivateFeature('selectElement');
+
+    expect(handler.beginPermanentRetirement).toHaveBeenCalledOnce();
+    expect(handler.deactivate).toHaveBeenCalledOnce();
+    deactivation.resolve({
+      success: true,
+      cleanupCompleted: true,
+      globalDeactivationRequested: true,
+      globalDeactivationSucceeded: true,
+    });
+    await retirement;
+    expect(manager.getFeatureHandler('selectElement')).toBeUndefined();
+  });
+
+  it('releases each retired Select Element manager and allows a fresh owner on reactivation', async () => {
+    const handlers = Array.from({ length: 2 }, () => ({
+      activate: vi.fn().mockResolvedValue(true),
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockResolvedValue(undefined),
+    }));
+    vi.spyOn(manager, 'loadFeatureHandler')
+      .mockResolvedValueOnce(handlers[0])
+      .mockResolvedValueOnce(handlers[1]);
+    vi.spyOn(manager, 'shouldActivateFeature').mockResolvedValue(true);
+
+    for (const handler of handlers) {
+      await manager.activateFeature('selectElement');
+      expect(manager.getFeatureHandler('selectElement')).toBe(handler);
+      await manager.deactivateFeature('selectElement');
+      expect(handler.cleanup).toHaveBeenCalledOnce();
+      expect(manager.getFeatureHandler('selectElement')).toBeUndefined();
+    }
+  });
+
+  it('contains retired-manager cleanup failure without retaining active bookkeeping or changing authority confirmation', async () => {
+    const handler = {
+      deactivate: vi.fn()
+        .mockResolvedValueOnce({
+          success: true,
+          cleanupCompleted: true,
+          globalDeactivationRequested: true,
+          globalDeactivationSucceeded: true,
+        })
+        .mockResolvedValue({
+          success: true,
+          cleanupCompleted: true,
+          globalDeactivationRequested: true,
+          globalDeactivationSucceeded: true,
+        }),
+      cleanup: vi.fn()
+        .mockRejectedValueOnce(new Error('notification cleanup failed'))
+        .mockResolvedValue(undefined),
+    };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.activeFeatures.add('selectElement');
+
+    await manager.deactivateFeature('selectElement');
+
+    expect(manager.featureHandlers.get('selectElement')).toBe(handler);
+    expect(manager.activeFeatures.has('selectElement')).toBe(true);
+    expect(manager._selectElementAuthorityCleanupPending).toBe(false);
+
+    await manager.deactivateFeature('selectElement');
+    expect(handler.cleanup).toHaveBeenCalledTimes(2);
+    expect(manager.featureHandlers.has('selectElement')).toBe(false);
+  });
+
+  it('keeps the exact manager registered after local cleanup failure and retries it', async () => {
+    const handler = {
+      isActive: false,
+      deactivate: vi.fn()
+        .mockResolvedValueOnce({ success: false, cleanupCompleted: false })
+        .mockResolvedValueOnce({
+          success: true,
+          cleanupCompleted: true,
+          globalDeactivationRequested: true,
+          globalDeactivationSucceeded: true,
+        }),
+      cleanup: vi.fn().mockResolvedValue(undefined),
+    };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.activeFeatures.add('selectElement');
+
+    await manager.deactivateFeature('selectElement');
+
+    expect(manager.featureHandlers.get('selectElement')).toBe(handler);
+    expect(manager.activeFeatures.has('selectElement')).toBe(true);
+    expect(handler.cleanup).not.toHaveBeenCalled();
+
+    await manager.deactivateFeature('selectElement');
+
+    expect(manager.featureHandlers.has('selectElement')).toBe(false);
+    expect(handler.deactivate).toHaveBeenCalledTimes(2);
+    expect(handler.cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('retains the ContentMessageHandler manager until local and background cleanup are confirmed', async () => {
+    const handler = {
+      isActive: false,
+      deactivate: vi.fn()
+        .mockResolvedValueOnce({
+          success: true,
+          cleanupCompleted: true,
+          globalDeactivationRequested: true,
+          globalDeactivationSucceeded: false,
+        })
+        .mockResolvedValue({
+          success: true,
+          cleanupCompleted: true,
+          globalDeactivationRequested: true,
+          globalDeactivationSucceeded: true,
+        }),
+      cleanup: vi.fn().mockResolvedValue(undefined),
+    };
+    const contentHandler = {
+      selectElementManager: handler,
+      clearSelectElementManager: vi.fn(function clear(expected) {
+        if (this.selectElementManager !== expected) return false;
+        this.selectElementManager = null;
+        return true;
+      }),
+    };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.featureHandlers.set('contentMessageHandler', contentHandler);
+    manager.activeFeatures.add('selectElement');
+
+    await manager.deactivateFeature('selectElement');
+
+    expect(handler.cleanup).not.toHaveBeenCalled();
+    expect(contentHandler.selectElementManager).toBe(handler);
+    expect(manager._selectElementAuthorityCleanupPending).toBe(true);
+
+    await manager.deactivateFeature('selectElement');
+
+    expect(handler.cleanup).toHaveBeenCalledOnce();
+    expect(contentHandler.clearSelectElementManager).toHaveBeenCalledWith(handler);
+    expect(contentHandler.selectElementManager).toBeNull();
+    expect(manager._selectElementAuthorityCleanupPending).toBe(false);
+  });
+
+  it('does not clear a newer ContentMessageHandler manager installed during stale retirement', async () => {
+    const cleanup = deferred();
+    const retiring = {
+      isActive: false,
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn(() => cleanup.promise),
+    };
+    const replacement = { isActive: false };
+    const contentHandler = {
+      selectElementManager: retiring,
+      clearSelectElementManager(expected) {
+        if (this.selectElementManager !== expected) return false;
+        this.selectElementManager = null;
+        return true;
+      },
+    };
+    manager.featureHandlers.set('selectElement', retiring);
+    manager.featureHandlers.set('contentMessageHandler', contentHandler);
+    manager.activeFeatures.add('selectElement');
+
+    const retirement = manager.deactivateFeature('selectElement');
+    await vi.waitFor(() => expect(retiring.cleanup).toHaveBeenCalledOnce());
+    contentHandler.selectElementManager = replacement;
+    cleanup.resolve();
+    await retirement;
+
+    expect(contentHandler.selectElementManager).toBe(replacement);
+  });
+
+  it('captures the no-handler manager before authority await and CAS-clears only that instance', async () => {
+    const cleanup = deferred();
+    const retiring = {
+      isActive: false,
+      cleanup: vi.fn(() => cleanup.promise),
+    };
+    const replacement = { isActive: false, cleanup: vi.fn() };
+    const contentHandler = {
+      selectElementManager: retiring,
+      clearSelectElementManager(expected) {
+        if (this.selectElementManager !== expected) return false;
+        this.selectElementManager = null;
+        return true;
+      },
+    };
+    manager.featureHandlers.set('contentMessageHandler', contentHandler);
+
+    const retirement = manager.deactivateFeature('selectElement');
+    await vi.waitFor(() => expect(retiring.cleanup).toHaveBeenCalledOnce());
+    contentHandler.selectElementManager = replacement;
+    cleanup.resolve();
+    await retirement;
+
+    expect(contentHandler.selectElementManager).toBe(replacement);
+    expect(replacement.cleanup).not.toHaveBeenCalled();
+  });
+
+  it('keeps ContentMessageHandler alive for Select Element retry during shutdown', async () => {
+    const order = [];
+    const selectHandler = {
+      deactivate: vi.fn()
+        .mockImplementationOnce(async () => {
+          order.push('select-unconfirmed');
+          return {
+            success: true,
+            cleanupCompleted: true,
+            globalDeactivationRequested: true,
+            globalDeactivationSucceeded: false,
+          };
+        })
+        .mockImplementation(async () => {
+          order.push('select-confirmed');
+          return {
+            success: true,
+            cleanupCompleted: true,
+            globalDeactivationRequested: true,
+            globalDeactivationSucceeded: true,
+          };
+        }),
+      cleanup: vi.fn().mockResolvedValue(undefined),
+    };
+    const contentHandler = {
+      deactivate: vi.fn(async () => { order.push('content-cleanup'); }),
+    };
+    manager.featureHandlers.set('selectElement', selectHandler);
+    manager.featureHandlers.set('contentMessageHandler', contentHandler);
+    manager.activeFeatures.add('selectElement');
+    manager.activeFeatures.add('contentMessageHandler');
+    manager.requestedFeatures.add('selectElement');
+    manager.requestedFeatures.add('contentMessageHandler');
+
+    await manager.cleanupAsync();
+
+    expect(order.indexOf('select-confirmed')).toBeLessThan(order.indexOf('content-cleanup'));
+    expect(selectHandler.deactivate).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps ContentMessageHandler registered when retained-manager disposal fails during shutdown', async () => {
+    const retainedManager = {
+      isActive: false,
+      cleanup: vi.fn().mockRejectedValue(new Error('owner release failed')),
+    };
+    const contentHandler = {
+      selectElementManager: retainedManager,
+      deactivate: vi.fn(),
+    };
+    manager.featureHandlers.set('contentMessageHandler', contentHandler);
+    manager.requestedFeatures.add('selectElement');
+    manager.requestedFeatures.add('contentMessageHandler');
+    manager._selectElementAuthorityCleanupPending = true;
+
+    await manager.cleanupAsync();
+
+    expect(retainedManager.cleanup).toHaveBeenCalled();
+    expect(contentHandler.deactivate).not.toHaveBeenCalled();
+    expect(manager.featureHandlers.get('contentMessageHandler')).toBe(contentHandler);
+    expect(manager._selectElementRetirement?.handler).toBe(retainedManager);
   });
 
   it('concurrent activation dedupes to one effective activation', async () => {

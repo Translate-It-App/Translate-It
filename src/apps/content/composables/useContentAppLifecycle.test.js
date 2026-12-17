@@ -3,8 +3,9 @@ import { defineComponent, nextTick, reactive, ref } from 'vue';
 import { mount, flushPromises } from '@vue/test-utils';
 import { useContentAppLifecycle } from './useContentAppLifecycle.js';
 
-const { applyThemeMock } = vi.hoisted(() => ({
+const { applyThemeMock, selectManagerState } = vi.hoisted(() => ({
   applyThemeMock: vi.fn(),
+  selectManagerState: { instance: null },
 }));
 
 vi.mock('webextension-polyfill', () => ({
@@ -34,11 +35,27 @@ vi.mock('@/core/managers/core/NotificationManager.js', () => ({
 }));
 
 vi.mock('@/features/element-selection/SelectElementNotificationManager.js', () => ({
-  getSelectElementNotificationManager: vi.fn().mockResolvedValue({
-    cleanup: vi.fn(),
+  getSelectElementNotificationManager: vi.fn((notificationManager, owner) => {
+    const manager = selectManagerState.instance || (selectManagerState.instance = {
+      cleanup: vi.fn(),
+      owners: new Set(),
+    });
+    if (owner) manager.owners.add(owner);
+    return Promise.resolve(manager);
   }),
   SelectElementNotificationManager: {
-    clearInstance: vi.fn(),
+    get instance() { return selectManagerState.instance; },
+    set instance(value) { selectManagerState.instance = value; },
+    clearInstance: vi.fn(expected => {
+      if (selectManagerState.instance === expected) selectManagerState.instance = null;
+    }),
+    releaseInstance: vi.fn(async (expected, owner) => {
+      expected?.owners?.delete(owner);
+      if (expected?.owners?.size) return false;
+      await expected?.cleanup?.();
+      if (selectManagerState.instance === expected) selectManagerState.instance = null;
+      return true;
+    }),
   },
 }));
 
@@ -63,6 +80,7 @@ describe('useContentAppLifecycle', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    selectManagerState.instance = null;
     window.pageEventBus = {
       on: vi.fn(),
       off: vi.fn(),
@@ -158,6 +176,7 @@ describe('useContentAppLifecycle', () => {
   it('does not install general listeners after unmount during async initialization', async () => {
     const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
     let resolveManager;
+    const lateManager = { cleanup: vi.fn() };
     getSelectElementNotificationManager.mockImplementationOnce(
       () => new Promise(resolve => { resolveManager = resolve; })
     );
@@ -182,10 +201,123 @@ describe('useContentAppLifecycle', () => {
     const wrapper = mount(Harness);
     await vi.waitFor(() => expect(resolveManager).toBeDefined());
     wrapper.unmount();
-    resolveManager({ cleanup: vi.fn() });
+    resolveManager(lateManager);
     await flushPromises();
 
     expect(tracker.addEventListener).not.toHaveBeenCalled();
+    expect(lateManager.cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('does not initialize integrations when settings resolve after unmount', async () => {
+    const { ToastIntegration } = await import('@/shared/toast/ToastIntegration.js');
+    let resolveSettings;
+    const settingsStore = {
+      isInitialized: false,
+      settings: {},
+      isDarkTheme: false,
+      loadSettings: vi.fn(() => new Promise(resolve => { resolveSettings = resolve; })),
+    };
+    const tracker = { addEventListener: vi.fn() };
+    const Harness = defineComponent({
+      setup() {
+        useContentAppLifecycle({ settingsStore, tracker });
+        return () => null;
+      },
+    });
+
+    const wrapper = mount(Harness);
+    await Promise.resolve();
+    wrapper.unmount();
+    settingsStore.isInitialized = true;
+    resolveSettings();
+    await flushPromises();
+
+    expect(ToastIntegration.createSingleton).not.toHaveBeenCalled();
+    expect(tracker.addEventListener).not.toHaveBeenCalled();
+  });
+
+  it('does not clean a singleton manager transferred to a newer mount', async () => {
+    const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
+    let resolveOldManager;
+    const manager = { cleanup: vi.fn() };
+    getSelectElementNotificationManager
+      .mockImplementationOnce((_notificationManager, owner) => new Promise(resolve => {
+        resolveOldManager = instance => {
+          instance.owners.add(owner);
+          resolve(instance);
+        };
+      }))
+      .mockImplementationOnce((_notificationManager, owner) => {
+        manager.owners.add(owner);
+        return Promise.resolve(manager);
+      });
+    manager.owners = new Set();
+    const settingsStore = { isInitialized: true, settings: {}, isDarkTheme: false };
+    const firstTracker = { addEventListener: vi.fn() };
+    const Harness = tracker => defineComponent({
+      setup() {
+        useContentAppLifecycle({ settingsStore, tracker });
+        return () => null;
+      },
+    });
+
+    const first = mount(Harness(firstTracker));
+    await vi.waitFor(() => expect(resolveOldManager).toBeDefined());
+    first.unmount();
+    const secondTracker = { addEventListener: vi.fn() };
+    const second = mount(Harness(secondTracker));
+    await flushPromises();
+    resolveOldManager(manager);
+    await flushPromises();
+
+    expect(manager.cleanup).not.toHaveBeenCalled();
+    expect(secondTracker.addEventListener).toHaveBeenCalled();
+    second.unmount();
+  });
+
+  it('retires a late manager when the newer mount unmounts before acquiring it', async () => {
+    const { getSelectElementNotificationManager, SelectElementNotificationManager } =
+      await import('@/features/element-selection/SelectElementNotificationManager.js');
+    let resolveOldManager;
+    const manager = { cleanup: vi.fn(), owners: new Set() };
+    getSelectElementNotificationManager.mockImplementationOnce((_notificationManager, owner) =>
+      new Promise(resolve => {
+        resolveOldManager = instance => {
+          instance.owners.add(owner);
+          resolve(instance);
+        };
+      })
+    );
+    const store = { isInitialized: true, settings: {}, isDarkTheme: false };
+    const Harness = (settingsStore, tracker) => defineComponent({
+      setup() {
+        useContentAppLifecycle({ settingsStore, tracker });
+        return () => null;
+      },
+    });
+    const trackerA = { addEventListener: vi.fn() };
+    const mountA = mount(Harness(store, trackerA));
+    await vi.waitFor(() => expect(resolveOldManager).toBeDefined());
+    mountA.unmount();
+
+    let resolveSettingsB;
+    const settingsB = {
+      isInitialized: false,
+      settings: {},
+      isDarkTheme: false,
+      loadSettings: vi.fn(() => new Promise(resolve => { resolveSettingsB = resolve; })),
+    };
+    const mountB = mount(Harness(settingsB, { addEventListener: vi.fn() }));
+    await Promise.resolve();
+    mountB.unmount();
+
+    resolveOldManager(manager);
+    await flushPromises();
+    resolveSettingsB?.();
+    await flushPromises();
+
+    expect(manager.cleanup).toHaveBeenCalledOnce();
+    expect(SelectElementNotificationManager.instance).toBeNull();
   });
 });
 

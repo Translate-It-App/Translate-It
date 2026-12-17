@@ -301,7 +301,10 @@ vi.mock('./SelectElementNotificationManager.js', () => ({
     showError: vi.fn(),
     hide: vi.fn(),
     cleanup: vi.fn()
-  }))
+  })),
+  SelectElementNotificationManager: {
+    releaseInstance: vi.fn(() => Promise.resolve(true))
+  }
 }));
 
 vi.mock('@/core/managers/core/NotificationManager.js', () => ({
@@ -463,6 +466,38 @@ describe('SelectElementManager', () => {
     expect(manager.elementSelector.initialize).toHaveBeenCalled();
   });
 
+  it('releases only its notification-manager ownership when setup fails after acquisition', async () => {
+    const { getSelectElementNotificationManager, SelectElementNotificationManager } =
+      await import('./SelectElementNotificationManager.js');
+    const notificationManager = {
+      showActivationNotification: vi.fn(),
+      showProgress: vi.fn(),
+      showSuccess: vi.fn(),
+      showError: vi.fn(),
+      hide: vi.fn(),
+      cleanup: vi.fn()
+    };
+    getSelectElementNotificationManager.mockResolvedValueOnce(notificationManager);
+    const setupError = new Error('keyboard setup failed');
+    vi.spyOn(manager, 'setupKeyboardListeners').mockImplementation(() => { throw setupError; });
+
+    await expect(manager.initialize()).rejects.toBe(setupError);
+
+    expect(SelectElementNotificationManager.releaseInstance).toHaveBeenCalledWith(notificationManager, manager);
+    expect(manager.notificationManager).toBeNull();
+    expect(manager.baseNotificationManager).toBeNull();
+    expect(manager.isInitialized).toBe(false);
+  });
+
+  it('serializes overlapping permanent cleanup so a shared resource group is cleaned once', async () => {
+    const { SelectElementNotificationManager } = await import('./SelectElementNotificationManager.js');
+    await manager.initialize();
+
+    await Promise.all([manager.cleanup(), manager.cleanup()]);
+
+    expect(SelectElementNotificationManager.releaseInstance).toHaveBeenCalledOnce();
+  });
+
   it('should activate select element mode', async () => {
     await manager.initialize();
     await manager.activateSelectElementMode();
@@ -472,6 +507,18 @@ describe('SelectElementManager', () => {
     expect(manager.isActive).toBe(true);
     expect(manager.elementSelector.activate).toHaveBeenCalled();
     expect(pageEventBus.emit).toHaveBeenCalledWith('show-select-element-notification', expect.any(Object));
+  });
+
+  it('retains notification ownership across ordinary Select Element session deactivation', async () => {
+    const { SelectElementNotificationManager } = await import('./SelectElementNotificationManager.js');
+    await manager.initialize();
+    await manager.activateSelectElementMode();
+
+    await manager.deactivate({ reason: 'manual' });
+
+    expect(manager.isInitialized).toBe(true);
+    expect(manager.notificationManager).not.toBeNull();
+    expect(SelectElementNotificationManager.releaseInstance).not.toHaveBeenCalled();
   });
 
   it.each([['top frame', true], ['iframe', false]])('injects mode-scoped host CSS from the local core in a %s', async (_frame, isTopFrame) => {
@@ -2847,6 +2894,106 @@ describe('explicit tab-wide deactivation ownership', () => {
 
     resolveGlobalRequest();
     await expect(localDeactivation).resolves.toMatchObject({ success: true });
+  });
+
+  it('refuses activation while the authoritative retirement request is pending, then permits it after confirmation', async () => {
+    await activateManager(true);
+    let resolveGlobalRequest;
+    sendMessage.mockImplementationOnce(() => new Promise(resolve => {
+      resolveGlobalRequest = resolve;
+    }));
+
+    const retirement = manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(GLOBAL_DEACTIVATE));
+
+    await expect(manager.activateSelectElementMode()).resolves.toMatchObject({
+      isActive: false,
+      cleanupUnconfirmed: true,
+    });
+    resolveGlobalRequest({ success: true });
+    await expect(retirement).resolves.toMatchObject({ globalDeactivationSucceeded: true });
+
+    await expect(manager.activateSelectElementMode()).resolves.toMatchObject({ isActive: true });
+  });
+
+  it('does not let a stale authority failure overwrite a newer confirmed lifecycle', async () => {
+    await activateManager(true);
+    let resolveOldRequest;
+    let resolveNewRequest;
+    sendMessage
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOldRequest = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveNewRequest = resolve; }));
+
+    const oldRetirement = manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith(GLOBAL_DEACTIVATE));
+    const newerRetirement = manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+    resolveNewRequest({ success: true });
+    await newerRetirement;
+
+    await expect(manager.activateSelectElementMode()).resolves.toMatchObject({ isActive: true });
+    resolveOldRequest({ success: false });
+    await oldRetirement;
+
+    expect(manager.isActive).toBe(true);
+    expect(manager._globalDeactivationPending).toBe(false);
+    expect(manager._globalDeactivationUnconfirmed).toBe(false);
+  });
+
+  it('permanently retiring manager refuses a new activation', async () => {
+    await activateManager(true);
+    await manager.deactivate({ reason: 'manual' });
+    manager.beginPermanentRetirement();
+
+    await expect(manager.activateSelectElementMode()).resolves.toMatchObject({
+      isActive: false,
+      cleanupUnconfirmed: true,
+    });
+    expect(manager.isPermanentlyRetiring()).toBe(true);
+    await manager.deactivate({ reason: 'manual' });
+    expect(manager.isActive).toBe(false);
+  });
+
+  it('removes activation UI state when retirement interrupts feature conflict resolution', async () => {
+    let resolveConflict;
+    manager.featureManager = {
+      resolveFeatureConflict: vi.fn(() => new Promise(resolve => { resolveConflict = resolve; })),
+    };
+    await manager.initialize();
+    const startWatchdog = vi.spyOn(manager, '_startContextWatchdog');
+    const stopWatchdog = vi.spyOn(manager, '_stopContextWatchdog');
+
+    const activation = manager.activateSelectElementMode();
+    await vi.waitFor(() => expect(resolveConflict).toBeTypeOf('function'));
+    expect(document.documentElement.hasAttribute('data-translate-it-select-mode')).toBe(true);
+    expect(startWatchdog).toHaveBeenCalledOnce();
+
+    manager.beginPermanentRetirement();
+    resolveConflict();
+
+    await expect(activation).resolves.toMatchObject({ isActive: false, cleanupUnconfirmed: true });
+    expect(document.documentElement.hasAttribute('data-translate-it-select-mode')).toBe(false);
+    expect(stopWatchdog).toHaveBeenCalled();
+    expect(manager.isActive).toBe(false);
+  });
+
+  it('cleans up and suppresses the activated event when retirement interrupts background activation notification', async () => {
+    let resolveNotification;
+    manager.notifyBackgroundActivation = vi.fn(() => new Promise(resolve => { resolveNotification = resolve; }));
+    await manager.initialize();
+    const { pageEventBus } = await import('@/core/PageEventBus.js');
+
+    const activation = manager.activateSelectElementMode();
+    await vi.waitFor(() => expect(manager.notifyBackgroundActivation).toHaveBeenCalledOnce());
+    expect(manager.isActive).toBe(true);
+
+    manager.beginPermanentRetirement();
+    resolveNotification();
+
+    await expect(activation).resolves.toMatchObject({ isActive: false, cleanupUnconfirmed: false });
+    expect(manager.isActive).toBe(false);
+    expect(manager.elementSelector.deactivate).toHaveBeenCalled();
+    expect(pageEventBus.emit).not.toHaveBeenCalledWith('select-mode-activated');
   });
 
   it('never derives propagation from the reason string alone', async () => {

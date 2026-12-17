@@ -45,6 +45,7 @@ export class FeatureManager extends ResourceTracker {
     this._cleanupPromise = null;
     this._activeEvaluationPromise = null;
     this._selectElementAuthorityCleanupPending = false;
+    this._selectElementRetirement = null;
     this._policyChangeCallbacks = new Set();
 
     // Store singleton instance
@@ -79,6 +80,38 @@ export class FeatureManager extends ResourceTracker {
     } catch {
       return false;
     }
+  }
+
+  async _cleanupRetiredFeatureHandler(featureName, handler) {
+    if (featureName !== 'selectElement' || typeof handler?.cleanup !== 'function') return true;
+    try {
+      await handler.cleanup();
+      return true;
+    } catch (error) {
+      logger.warn('Failed to clean up retired Select Element manager:', error);
+      return false;
+    }
+  }
+
+  _clearRetiredSelectElementManager(handler) {
+    const contentMessageHandler = this.featureHandlers.get('contentMessageHandler');
+    if (typeof contentMessageHandler?.clearSelectElementManager === 'function') {
+      contentMessageHandler.clearSelectElementManager(handler);
+    } else if (contentMessageHandler?.selectElementManager === handler) {
+      contentMessageHandler.setSelectElementManager(null);
+    }
+  }
+
+  async _retireConfirmedSelectElementManager(handler, isCurrent = () => true) {
+    if (!handler || handler.isActive === true || handler.isSelectElementCleanupUnconfirmed?.() === true) return false;
+    if (!isCurrent()) return false;
+    const cleanupSucceeded = await this._cleanupRetiredFeatureHandler('selectElement', handler);
+    if (cleanupSucceeded && isCurrent()) this._clearRetiredSelectElementManager(handler);
+    return cleanupSucceeded;
+  }
+
+  _beginSelectElementManagerRetirement(handler) {
+    handler?.beginPermanentRetirement?.();
   }
 
   onPolicyChanged(callback) {
@@ -250,6 +283,11 @@ export class FeatureManager extends ResourceTracker {
     if (this.activeFeatures.has(featureName)) {
       return;
     }
+    if (featureName === 'selectElement'
+        && (this._selectElementRetirement || this._selectElementAuthorityCleanupPending)) {
+      logger.debug('Select Element activation deferred while prior retirement remains unconfirmed');
+      return;
+    }
 
     if (this._isCleaningUp) {
       logger.debug(`Feature ${featureName} activation skipped: cleanup in progress`);
@@ -279,13 +317,14 @@ export class FeatureManager extends ResourceTracker {
     activationPromise = (async () => {
 
     // Check if handler already exists (protection against double creation)
-    if (this.featureHandlers.has(featureName)) {
-      logger.warn(`Feature ${featureName} handler already exists but not marked as active - cleaning up`);
-      const existingHandler = this.featureHandlers.get(featureName);
-      if (existingHandler && typeof existingHandler.deactivate === 'function') {
-        await existingHandler.deactivate().catch(() => {});
-      }
-      this.featureHandlers.delete(featureName);
+      if (this.featureHandlers.has(featureName)) {
+        logger.warn(`Feature ${featureName} handler already exists but not marked as active - cleaning up`);
+        const existingHandler = this.featureHandlers.get(featureName);
+        if (existingHandler && typeof existingHandler.deactivate === 'function') {
+          await existingHandler.deactivate().catch(() => {});
+        }
+        await this._cleanupRetiredFeatureHandler(featureName, existingHandler).catch(() => {});
+        this.featureHandlers.delete(featureName);
       try {
         const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
         notifyFeatureDeactivated(featureName);
@@ -316,6 +355,7 @@ export class FeatureManager extends ResourceTracker {
           if (handler && typeof handler.deactivate === 'function') {
             await handler.deactivate().catch(() => {});
           }
+          await this._cleanupRetiredFeatureHandler(featureName, handler).catch(() => {});
           return;
         }
       }
@@ -328,6 +368,7 @@ export class FeatureManager extends ResourceTracker {
         const stillAllowed = await this.shouldActivateFeature(featureName);
         if (this._isActivationStale(featureName, capturedRevision) || !stillAllowed) {
           logger.debug(`Feature ${featureName} activation aborted: stale or no longer allowed`);
+          await this._cleanupRetiredFeatureHandler(featureName, handler).catch(() => {});
           return;
         }
       }
@@ -338,6 +379,7 @@ export class FeatureManager extends ResourceTracker {
         if (success !== false) {
           await handler.deactivate().catch(() => {});
         }
+        await this._cleanupRetiredFeatureHandler(featureName, handler).catch(() => {});
         logger.debug(`Feature ${featureName} stale after activate, cleaned up`);
         return;
       }
@@ -346,6 +388,7 @@ export class FeatureManager extends ResourceTracker {
         const allowedFinal = await this.shouldActivateFeature(featureName);
         if (this._isActivationStale(featureName, capturedRevision) || !allowedFinal) {
           await handler.deactivate().catch(() => {});
+          await this._cleanupRetiredFeatureHandler(featureName, handler).catch(() => {});
           logger.debug(`Feature ${featureName} no longer allowed after activate, deactivated`);
           return;
         }
@@ -395,6 +438,7 @@ export class FeatureManager extends ResourceTracker {
         logger.debug(`Feature ${featureName} activated successfully`);
       } else {
         logger.warn(`Feature ${featureName} activation returned false - not registering`);
+        await this._cleanupRetiredFeatureHandler(featureName, handler).catch(() => {});
       }
       
     } catch (error) {
@@ -407,6 +451,7 @@ export class FeatureManager extends ResourceTracker {
       if (handler && typeof handler.deactivate === 'function') {
         try { await handler.deactivate(); } catch { /* ignore */ }
       }
+      await this._cleanupRetiredFeatureHandler(featureName, handler).catch(() => {});
     }
     })();
 
@@ -421,22 +466,43 @@ export class FeatureManager extends ResourceTracker {
   }
 
   async deactivateFeature(featureName) {
-    this._incrementFeatureRevision(featureName);
+    const retirementRevision = this._incrementFeatureRevision(featureName);
+    const isCurrentRetirement = () => this._getFeatureRevision(featureName) === retirementRevision;
 
     const wasActive = this.activeFeatures.has(featureName);
     const hadHandler = this.featureHandlers.has(featureName);
+    const capturedHandler = this.featureHandlers.get(featureName);
 
     if (featureName === 'selectElement' && !wasActive && !hadHandler) {
+      const contentMessageHandler = this.featureHandlers.get('contentMessageHandler');
+      const retainedManager = contentMessageHandler?.selectElementManager;
+      const retirement = retainedManager
+        ? { handler: retainedManager, revision: retirementRevision, localCleanupConfirmed: false, authorityConfirmed: false }
+        : null;
+      this._selectElementRetirement = retirement;
+      this._beginSelectElementManagerRetirement(retainedManager);
       const ok = await this._requestSelectElementGlobalDeactivation();
+      if (!isCurrentRetirement() || this.featureHandlers.has(featureName) || this.activeFeatures.has(featureName)) return;
+      if (retirement && this._selectElementRetirement !== retirement) return;
       this._selectElementAuthorityCleanupPending = !ok;
       if (!ok) {
         logger.warn('Select Element local cleanup completed, but Background authority remains unconfirmed');
+      } else {
+        const retirementCompleted = !retainedManager || await this._retireConfirmedSelectElementManager(
+          retainedManager,
+          () => isCurrentRetirement()
+            && !this.featureHandlers.has(featureName)
+            && !this.activeFeatures.has(featureName)
+            && contentMessageHandler?.selectElementManager === retainedManager,
+        );
+        if (!retirementCompleted) return;
+        if (retirement) this._selectElementRetirement = null;
       }
-      this.activeFeatures.delete(featureName);
-      this.featureHandlers.delete(featureName);
       try {
         const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
-        notifyFeatureDeactivated(featureName);
+        if (isCurrentRetirement() && !this.featureHandlers.has(featureName)) {
+          notifyFeatureDeactivated(featureName);
+        }
       } catch {
         // Maybe in iframe or other context where lazy-features isn't used
       }
@@ -451,6 +517,17 @@ export class FeatureManager extends ResourceTracker {
 
     try {
       logger.debug(`Deactivating feature: ${featureName}`);
+      const handler = capturedHandler;
+      const retirement = featureName === 'selectElement'
+        ? {
+          handler,
+          revision: retirementRevision,
+          localCleanupConfirmed: false,
+          authorityConfirmed: false,
+        }
+        : null;
+      if (retirement) this._selectElementRetirement = retirement;
+      if (retirement) this._beginSelectElementManagerRetirement(handler);
 
       // Special handling for textFieldIcon feature to destroy singleton
       if (featureName === 'textFieldIcon') {
@@ -476,7 +553,8 @@ export class FeatureManager extends ResourceTracker {
         }
       }
 
-      const handler = this.featureHandlers.get(featureName);
+      let localCleanupConfirmed = false;
+      let authorityConfirmed = false;
       if (handler && typeof handler.deactivate === 'function') {
         const success = featureName === 'selectElement'
           ? await handler.deactivate({
@@ -485,6 +563,10 @@ export class FeatureManager extends ResourceTracker {
           })
           : await handler.deactivate();
         if (featureName === 'selectElement') {
+          if (!isCurrentRetirement() || this.featureHandlers.get(featureName) !== handler
+              || this._selectElementRetirement !== retirement) return;
+          localCleanupConfirmed = success?.success === true && success?.cleanupCompleted === true;
+          retirement.localCleanupConfirmed = localCleanupConfirmed;
           let ok = null;
           if (success && typeof success === 'object') {
             if (success.globalDeactivationRequested === true) {
@@ -498,6 +580,8 @@ export class FeatureManager extends ResourceTracker {
             }
           }
           if (ok !== null) {
+            authorityConfirmed = ok;
+            retirement.authorityConfirmed = authorityConfirmed;
             this._selectElementAuthorityCleanupPending = !ok;
             if (!ok) {
               logger.warn('Select Element local cleanup completed, but Background authority remains unconfirmed');
@@ -512,19 +596,37 @@ export class FeatureManager extends ResourceTracker {
         }
       } else if (featureName === 'selectElement') {
         const ok = await this._requestSelectElementGlobalDeactivation();
+        authorityConfirmed = ok;
         this._selectElementAuthorityCleanupPending = !ok;
         if (!ok) {
           logger.warn('Select Element local cleanup completed, but Background authority remains unconfirmed');
         }
       }
 
+      const retiredHandler = handler;
+      if (featureName === 'selectElement') {
+        if (!localCleanupConfirmed || !authorityConfirmed || !isCurrentRetirement()
+            || this.featureHandlers.get(featureName) !== handler) return;
+        const cleanupSucceeded = await this._retireConfirmedSelectElementManager(
+          retiredHandler,
+          () => isCurrentRetirement() && this.featureHandlers.get(featureName) === handler,
+        );
+        if (!cleanupSucceeded || !isCurrentRetirement()
+            || this.featureHandlers.get(featureName) !== handler) return;
+        if (this._selectElementRetirement === retirement) this._selectElementRetirement = null;
+      } else {
+        await this._cleanupRetiredFeatureHandler(featureName, retiredHandler);
+      }
+      if (!isCurrentRetirement() || this.featureHandlers.get(featureName) !== handler) return;
       this.featureHandlers.delete(featureName);
       this.activeFeatures.delete(featureName);
 
       // CRITICAL: Notify lazy-features cache to clear
       try {
         const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
-        notifyFeatureDeactivated(featureName);
+        if (isCurrentRetirement() && !this.featureHandlers.has(featureName)) {
+          notifyFeatureDeactivated(featureName);
+        }
       } catch {
         // Maybe in iframe or other context where lazy-features isn't used
       }
@@ -741,10 +843,10 @@ export class FeatureManager extends ResourceTracker {
             await this.deactivateFeature(feature);
             if (isEvaluationStale()) break;
           } else if (!shouldBeActive && !isCurrentlyActive) {
-            if (feature === 'selectElement' && this._selectElementAuthorityCleanupPending) {
-              const ok = await this._requestSelectElementGlobalDeactivation();
-              if (ok) this._selectElementAuthorityCleanupPending = false;
+            if (feature === 'selectElement') {
+              await this.deactivateFeature(feature);
               if (isEvaluationStale()) break;
+              continue;
             }
             this._incrementFeatureRevision(feature);
             if (this.featureHandlers.has(feature)) {
@@ -753,6 +855,8 @@ export class FeatureManager extends ResourceTracker {
                 await staleHandler.deactivate().catch(() => {});
                 if (isEvaluationStale()) break;
               }
+              await this._cleanupRetiredFeatureHandler(feature, staleHandler).catch(() => {});
+              if (isEvaluationStale()) break;
               this.featureHandlers.delete(feature);
               try {
                 const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
@@ -1209,8 +1313,11 @@ export class FeatureManager extends ResourceTracker {
         try { await this._activeEvaluationPromise; } catch { /* ignore */ }
       }
 
-      const toDeactivate = Array.from(this.activeFeatures);
+      const toDeactivate = Array.from(this.activeFeatures).sort((a, b) =>
+        a === 'selectElement' ? -1 : b === 'selectElement' ? 1 : 0);
       for (const feature of toDeactivate) {
+        if (feature === 'contentMessageHandler'
+            && (this.featureHandlers.has('selectElement') || this._selectElementAuthorityCleanupPending)) continue;
         try {
           await this.deactivateFeature(feature);
         } catch (error) {
@@ -1218,13 +1325,63 @@ export class FeatureManager extends ResourceTracker {
         }
       }
 
-      for (const feature of Array.from(this.requestedFeatures)) {
+      // Retry Select Element once before tearing down ContentMessageHandler: its
+      // listener is the local participant that confirms background cleanup.
+      if (this.featureHandlers.has('selectElement') || this._selectElementAuthorityCleanupPending) {
+        try { await this.deactivateFeature('selectElement'); } catch (error) {
+          logger.error('Error retrying Select Element cleanup during shutdown:', error);
+        }
+      }
+
+      if (this._selectElementAuthorityCleanupPending && !this.featureHandlers.has('selectElement')) {
+        const contentMessageHandler = this.featureHandlers.get('contentMessageHandler');
+        const retainedManager = contentMessageHandler?.selectElementManager;
+        const retirement = retainedManager
+          ? (this._selectElementRetirement?.handler === retainedManager
+            ? this._selectElementRetirement
+            : {
+              handler: retainedManager,
+              revision: this._getFeatureRevision('selectElement'),
+              localCleanupConfirmed: false,
+              authorityConfirmed: false,
+            })
+          : null;
+        if (retirement) this._selectElementRetirement = retirement;
+        this._beginSelectElementManagerRetirement(retainedManager);
+        const ok = await this._requestSelectElementGlobalDeactivation();
+        if (ok) {
+          this._selectElementAuthorityCleanupPending = false;
+          if (retirement) retirement.authorityConfirmed = true;
+          const retired = await this._retireConfirmedSelectElementManager(
+            retainedManager,
+            () => this.featureHandlers.get('contentMessageHandler') === contentMessageHandler
+              && contentMessageHandler?.selectElementManager === retainedManager,
+          );
+          if (retired && this._selectElementRetirement === retirement) {
+            this._selectElementRetirement = null;
+          }
+        }
+      }
+
+      const keepContentMessageHandler = this.featureHandlers.has('selectElement')
+        || this._selectElementAuthorityCleanupPending
+        || this._selectElementRetirement !== null;
+      const requestedForCleanup = Array.from(this.requestedFeatures).sort((a, b) => {
+        if (a === 'selectElement') return -1;
+        if (b === 'selectElement') return 1;
+        if (a === 'contentMessageHandler') return 1;
+        if (b === 'contentMessageHandler') return -1;
+        return 0;
+      });
+      for (const feature of requestedForCleanup) {
+        if (feature === 'selectElement' || (feature === 'contentMessageHandler' && keepContentMessageHandler)) continue;
         if (this.featureHandlers.has(feature)) {
           const handler = this.featureHandlers.get(feature);
           if (handler && typeof handler.deactivate === 'function') {
             try { await handler.deactivate(); } catch { /* ignore */ }
           }
-          this.featureHandlers.delete(feature);
+          await this._cleanupRetiredFeatureHandler(feature, handler).catch(() => {});
+          if (this.featureHandlers.get(feature) === handler) this.featureHandlers.delete(feature);
           try {
             const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
             notifyFeatureDeactivated(feature);

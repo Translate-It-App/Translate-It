@@ -46,9 +46,10 @@ function getSelectElementActiveState(manager) {
  */
 function getSelectElementCleanupUnconfirmed(manager) {
   if (typeof manager?.isSelectElementCleanupUnconfirmed === 'function') {
-    return manager.isSelectElementCleanupUnconfirmed() === true;
+    return manager.isSelectElementCleanupUnconfirmed() === true
+      || manager.isPermanentlyRetiring?.() === true;
   }
-  return false;
+  return manager?.isPermanentlyRetiring?.() === true;
 }
 
 /**
@@ -113,8 +114,13 @@ export class ContentMessageHandler extends ResourceTracker {
     this.selectElementManager = manager;
   }
 
-  _enqueueSelectElementLifecycle(operation) {
-    const manager = this.selectElementManager;
+  clearSelectElementManager(expectedManager) {
+    if (this.selectElementManager !== expectedManager) return false;
+    this.selectElementManager = null;
+    return true;
+  }
+
+  _enqueueSelectElementLifecycle(operation, manager = this.selectElementManager) {
     // SelectElementManager owns frame-local serialization; this method only bridges handler admission.
     if (typeof manager?.enqueueSelectElementLifecycle === 'function') {
       return manager.enqueueSelectElementLifecycle(operation);
@@ -478,6 +484,7 @@ export class ContentMessageHandler extends ResourceTracker {
       }
 
       // 2. If SelectElementManager is not available, try to load the feature on-demand
+      let loadedSelectElementManager = null;
       if (!this.selectElementManager) {
         try {
           // Import and load the selectElement feature directly
@@ -485,7 +492,7 @@ export class ContentMessageHandler extends ResourceTracker {
           const selectElementHandler = await loadFeature('selectElement');
 
           if (selectElementHandler) {
-            this.setSelectElementManager(selectElementHandler);
+            loadedSelectElementManager = selectElementHandler;
           } else {
             // This happens if the feature is blocked by exclusion (returns null)
             this.logger.debug('Select Element mode activation blocked by page exclusion or settings');
@@ -497,7 +504,20 @@ export class ContentMessageHandler extends ResourceTracker {
         }
       }
 
+      const activationManager = this.selectElementManager || loadedSelectElementManager;
+      const isCurrentActivationManager = () => this.selectElementManager === activationManager
+        || (!this.selectElementManager && loadedSelectElementManager === activationManager);
       return await this._enqueueSelectElementLifecycle(async ({ activate }) => {
+        if (
+          !isCurrentActivationManager()
+          || activationManager?.isPermanentlyRetiring?.() === true
+        ) {
+          return {
+            success: false,
+            activated: getSelectElementRefusalState(this.selectElementManager),
+            retiringManager: true,
+          };
+        }
         const requestedEpoch = message?.data?.activationEpoch;
         // P9: epoch-less activation cannot supersede strict epoch-owned session
         if (!isSelectElementEpoch(requestedEpoch) && this.acceptedSelectElementEpoch !== null) {
@@ -541,9 +561,30 @@ export class ContentMessageHandler extends ResourceTracker {
           };
         }
 
+        if (this.selectElementManager && this.selectElementManager !== activationManager) {
+          return {
+            success: false,
+            activated: getSelectElementRefusalState(this.selectElementManager),
+            staleManager: true,
+          };
+        }
+        if (!this.selectElementManager && activationManager) {
+          this.setSelectElementManager(activationManager);
+        }
+
         // Initialize if not already initialized
         if (!this.selectElementManager.isInitialized) {
           await this.selectElementManager.initialize();
+        }
+        if (
+          !isCurrentActivationManager()
+          || activationManager?.isPermanentlyRetiring?.() === true
+        ) {
+          return {
+            success: false,
+            activated: getSelectElementRefusalState(this.selectElementManager),
+            retiringManager: true,
+          };
         }
 
         // Activate Select Element mode
@@ -583,7 +624,7 @@ export class ContentMessageHandler extends ResourceTracker {
           }
         }
         return response;
-      });
+      }, activationManager);
       
     } catch (error) {
       this.logger.warn("ContentMessageHandler: SelectElement activation failed:", error);
@@ -712,6 +753,21 @@ export class ContentMessageHandler extends ResourceTracker {
         };
       }
     } else {
+      const requestedEpoch = message?.data?.activationEpoch;
+      const requestedGeneration = message?.data?.activationGeneration;
+      const epochIsAdmissible = !isSelectElementEpoch(requestedEpoch)
+        || (this.acceptedSelectElementEpoch === null
+          ? !this.retiredSelectElementEpochs.has(requestedEpoch)
+          : requestedEpoch === this.acceptedSelectElementEpoch);
+      if (isSelectElementGeneration(requestedGeneration) && epochIsAdmissible) {
+        const invalidationEpoch = isSelectElementEpoch(requestedEpoch)
+          ? requestedEpoch
+          : this.acceptedSelectElementEpoch;
+        this.invalidatedSelectElementGeneration = invalidationEpoch === this.invalidatedSelectElementEpoch
+          ? Math.max(this.invalidatedSelectElementGeneration || 0, requestedGeneration)
+          : requestedGeneration;
+        this.invalidatedSelectElementEpoch = invalidationEpoch;
+      }
       return {
         success: false,
         cleanupCompleted: false,

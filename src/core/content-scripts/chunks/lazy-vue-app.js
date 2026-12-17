@@ -32,7 +32,9 @@ let vueApp = null;
 let vueAppLoadPromise = null;
 let activeVueAppLoad = null;
 let vueAppHost = null;
+let vueAppMountPoint = null;
 let textFieldIconUIReady = false;
+const textFieldUIOwners = new Set();
 let mountGeneration = 0;
 let rootHostPromotionWatch = null;
 let promotedRootHost = null;
@@ -185,19 +187,65 @@ export async function loadVueApp(contentCore) {
   return startVueAppLoad(contentCore);
 }
 
-export async function loadTextFieldIconUI(contentCore) {
+export async function loadTextFieldIconUI(contentCore, isActivationValid = () => true) {
   const generation = mountGeneration;
-  if (vueApp) return generation === mountGeneration && textFieldIconUIReady;
-  if (vueAppLoadPromise) {
-    return (await vueAppLoadPromise) && generation === mountGeneration && textFieldIconUIReady;
+  if (!isActivationValid()) return false;
+  if (vueApp && textFieldIconUIReady && isUsableOwnedMount()) {
+    textFieldUIOwners.add(isActivationValid);
+    return generation === mountGeneration;
   }
-  return startVueAppLoad(contentCore, true);
+  if (vueApp) cleanupInvalidMount();
+  let ready;
+  if (vueAppLoadPromise) {
+    const record = activeVueAppLoad;
+    record?.validations.add(isActivationValid);
+    ready = await vueAppLoadPromise;
+  } else {
+    ready = await startVueAppLoad(contentCore, true, isActivationValid);
+  }
+  if (!ready || generation !== mountGeneration || !isActivationValid() ||
+      !textFieldIconUIReady || !isUsableOwnedMount()) {
+    releaseTextFieldIconUI(isActivationValid);
+    return false;
+  }
+  textFieldUIOwners.add(isActivationValid);
+  return true;
 }
 
-async function startVueAppLoad(contentCore, waitForTextFieldIcons = false) {
+function isUsableOwnedMount() {
+  return !!vueApp && !!vueAppHost?.isConnected && !!vueAppMountPoint?.isConnected
+    && vueAppMountPoint.getRootNode() === vueAppHost.shadowRoot;
+}
+
+function cleanupInvalidMount() {
+  const app = vueApp;
+  const host = vueAppHost;
+  if (!app) return;
+  vueApp = null;
+  vueAppHost = null;
+  vueAppMountPoint = null;
+  textFieldIconUIReady = false;
+  textFieldUIOwners.clear();
+  try { app.unmount(); } catch { /* ignore stale mount cleanup errors */ }
+  removeMountHost(host);
+}
+
+export function releaseTextFieldIconUI(isActivationValid) {
+  textFieldUIOwners.delete(isActivationValid);
+  if (vueApp && textFieldIconUIReady &&
+      ![...textFieldUIOwners].some(validate => {
+        try { return validate(); } catch { return false; }
+      })) cleanupInvalidMount();
+}
+
+export function getTextFieldIconUIMount() {
+  return isUsableOwnedMount() ? vueAppMountPoint : null;
+}
+
+async function startVueAppLoad(contentCore, waitForTextFieldIcons = false, isActivationValid = () => true) {
   let cancelLoad;
   const cancelled = new Promise(resolve => { cancelLoad = () => resolve(false); });
-  const record = { promise: null, cancel: cancelLoad, host: null };
+  const record = { promise: null, cancel: cancelLoad, host: null, validations: new Set([isActivationValid]) };
   activeVueAppLoad = record;
   const loading = Promise.race([mountVueApp(contentCore, waitForTextFieldIcons, record), cancelled]);
   record.promise = loading;
@@ -236,27 +284,36 @@ async function mountVueApp(contentCore, waitForTextFieldIcons, loadRecord) {
       logger.warn('Failed to load i18n plugin:', error);
     }
 
-    if (generation !== mountGeneration) return false;
+    if (generation !== mountGeneration || (waitForTextFieldIcons && !hasValidActivation(loadRecord))) return false;
     const mountPoint = createMountPoint(host => { loadRecord.host = host; });
     mountHost = mountPoint.getRootNode().host;
-    if (generation !== mountGeneration) {
+    if (generation !== mountGeneration || (waitForTextFieldIcons && !hasValidActivation(loadRecord))) {
+      if (vueAppHost === mountHost) vueAppHost = null;
       removeMountHost(mountHost);
       return false;
     }
     app.mount(mountPoint);
-    if (generation !== mountGeneration) {
+    if (generation !== mountGeneration || (waitForTextFieldIcons && !hasValidActivation(loadRecord))) {
       try { app.unmount(); } catch { /* ignore stale mount cleanup errors */ }
+      if (vueAppHost === mountHost) vueAppHost = null;
       removeMountHost(mountHost);
       return false;
     }
     if (waitForTextFieldIcons && !textFieldIconsAcknowledged) {
       try { app.unmount(); } catch { /* ignore failed scoped mount cleanup errors */ }
+      if (vueAppHost === mountHost) vueAppHost = null;
       removeMountHost(mountHost);
       return false;
     }
     vueApp = app;
     vueAppHost = mountHost;
-    if (waitForTextFieldIcons) textFieldIconUIReady = true;
+    if (waitForTextFieldIcons) {
+      vueAppMountPoint = mountPoint;
+      textFieldIconUIReady = true;
+      for (const validate of loadRecord.validations) {
+        try { if (validate()) textFieldUIOwners.add(validate); } catch { /* ignore invalid activation owners */ }
+      }
+    }
 
     if (contentCore && !waitForTextFieldIcons) {
       contentCore.vueLoaded = true;
@@ -281,6 +338,12 @@ function removeMountHost(host) {
   stopRootHostPromotionWatch(host);
   if (promotedRootHost === host) promotedRootHost = null;
   host.remove();
+}
+
+function hasValidActivation(loadRecord) {
+  return [...loadRecord.validations].some(validate => {
+    try { return validate(); } catch { return false; }
+  });
 }
 
 function createMountPoint(onHostCreated) {
@@ -411,6 +474,7 @@ export function cleanupVueApp() {
   const hostElement = loadHost || vueAppHost;
   stopRootHostPromotionWatch(hostElement);
   textFieldIconUIReady = false;
+  textFieldUIOwners.clear();
   try {
     vueApp?.unmount();
   } catch (error) {
@@ -418,6 +482,7 @@ export function cleanupVueApp() {
   } finally {
     vueApp = null;
     vueAppHost = null;
+    vueAppMountPoint = null;
     promotedRootHost = null;
     removeMountHost(hostElement);
   }

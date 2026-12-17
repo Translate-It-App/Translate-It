@@ -19,21 +19,42 @@ class SelectElementNotificationManager extends ResourceTracker {
     this.notificationGeneration = 0;
     this.isStatusToast = false;
     this.isInitialized = false;
+    this.owners = new Set();
     
     this.logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'SelectElementNotificationManager');
   }
   
   // Singleton pattern
   static instance = null;
+
+  static clearInstance(expectedInstance) {
+    if (SelectElementNotificationManager.instance !== expectedInstance) return false;
+    SelectElementNotificationManager.instance = null;
+    return true;
+  }
   
-  static async getInstance(notificationManager) {
+  static async getInstance(notificationManager, owner = null) {
     if (!SelectElementNotificationManager.instance) {
       SelectElementNotificationManager.instance = new SelectElementNotificationManager(notificationManager);
-      await SelectElementNotificationManager.instance.initialize();
-    } else if (notificationManager) {
-      SelectElementNotificationManager.instance.notificationManager = notificationManager;
     }
-    return SelectElementNotificationManager.instance;
+    const instance = SelectElementNotificationManager.instance;
+    if (notificationManager) instance.notificationManager = notificationManager;
+    if (owner) instance.owners.add(owner);
+    try {
+      await instance.initialize();
+    } catch (error) {
+      if (owner) await SelectElementNotificationManager.releaseInstance(instance, owner);
+      throw error;
+    }
+    return instance;
+  }
+
+  static releaseInstance(expectedInstance, owner) {
+    if (!expectedInstance?.owners.delete(owner) || expectedInstance.owners.size ||
+        SelectElementNotificationManager.instance !== expectedInstance) return Promise.resolve(false);
+    const cleanup = expectedInstance.cleanup();
+    SelectElementNotificationManager.clearInstance(expectedInstance);
+    return cleanup.then(() => true);
   }
   
   async initialize() {
@@ -213,5 +234,5 @@ class SelectElementNotificationManager extends ResourceTracker {
 }
 
 export { SelectElementNotificationManager };
-export const getSelectElementNotificationManager = (notificationManager) => 
-  SelectElementNotificationManager.getInstance(notificationManager);
+export const getSelectElementNotificationManager = (notificationManager, owner) =>
+  SelectElementNotificationManager.getInstance(notificationManager, owner);

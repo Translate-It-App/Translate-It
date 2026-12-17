@@ -347,15 +347,52 @@ describe('TextFieldIconManager event dispatch characterization', () => {
       expect(host.shadowRoot.querySelectorAll('.ti-field-icon')).toHaveLength(1);
       expect(document.querySelectorAll(`#${UI_HOST_IDS.IFRAME}`)).toHaveLength(1);
       const iconListenerCount = pageEventBus.wrappedCallbacks.get('add-field-icon').size;
+      const iconId = emittedFieldIcons[0].id;
+      const originalAttachment = handler.textFieldIconManager.iconAttachments.get(iconId);
       field.blur();
       field.focus();
       await vi.waitFor(() => expect(document.activeElement).toBe(field));
-      expect(ensureTextFieldIconUI).toHaveBeenCalledOnce();
+      expect(ensureTextFieldIconUI).toHaveBeenCalled();
       expect(pageEventBus.wrappedCallbacks.get('add-field-icon').size).toBe(iconListenerCount);
       expect(host.shadowRoot.querySelectorAll('.ti-field-icon')).toHaveLength(1);
       expect(handler.isActive).toBe(true);
       expect(emittedFieldIcons).toHaveLength(1);
       expect(core.vueLoaded).toBe(false);
+
+      let removedHost = host;
+      let addIconCallbacks = new Set(pageEventBus.wrappedCallbacks.get('add-field-icon').keys());
+      for (let recovery = 0; recovery < 2; recovery++) {
+        removedHost.remove();
+        field.blur();
+        expect(handler.textFieldIconManager.activeIcons.get(field).id).toBe(iconId);
+        expect(handler.textFieldIconManager.iconAttachments.get(iconId)).toBe(originalAttachment);
+        field.focus();
+        await vi.waitFor(() => {
+          const currentHost = document.getElementById(UI_HOST_IDS.IFRAME);
+          expect(currentHost).not.toBeNull();
+          expect(currentHost).not.toBe(removedHost);
+          expect(currentHost.shadowRoot.querySelector(`.ti-field-icon[data-id="${iconId}"]`)).not.toBeNull();
+        });
+        const recoveredHost = document.getElementById(UI_HOST_IDS.IFRAME);
+        const recoveredAddIconCallbacks = new Set(pageEventBus.wrappedCallbacks.get('add-field-icon').keys());
+        const renderedIcon = recoveredHost.shadowRoot.querySelector(`.ti-field-icon[data-id="${iconId}"]`);
+        expect(renderedIcon.localName).toBe('button');
+        expect(renderedIcon.isConnected).toBe(true);
+        expect(renderedIcon.getAttribute('aria-hidden')).toBe('false');
+        expect(handler.textFieldIconManager.activeIcons.get(field).visible).toBe(true);
+        expect(handler.textFieldIconManager.iconAttachments.get(iconId)).toBe(originalAttachment);
+        expect(originalAttachment.isAttached).toBe(true);
+        expect(handler.textFieldIconManager.activeIcons.size).toBe(1);
+        expect(handler.textFieldIconManager.iconAttachments.size).toBe(1);
+        expect(recoveredHost.shadowRoot.querySelectorAll('.ti-field-icon')).toHaveLength(1);
+        expect(pageEventBus.wrappedCallbacks.get('add-field-icon').size).toBe(iconListenerCount);
+        expect([...recoveredAddIconCallbacks].filter(callback => !addIconCallbacks.has(callback))).toHaveLength(1);
+        expect([...addIconCallbacks].filter(callback => !recoveredAddIconCallbacks.has(callback))).toHaveLength(1);
+        addIconCallbacks = recoveredAddIconCallbacks;
+        expect(handler.isActive).toBe(true);
+        removedHost = recoveredHost;
+      }
+      expect(document.querySelectorAll(`#${UI_HOST_IDS.IFRAME}`)).toHaveLength(1);
     } finally {
       await featureManager.deactivateFeature('textFieldIcon');
       interactionCoordinator.cleanup();
@@ -376,11 +413,13 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     const { interactionCoordinator } = await import('@/core/content-scripts/InteractionCoordinator.js');
     const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
     const { utilsFactory } = await import('@/utils/UtilsFactory.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
     const { isFeatureLoaded } = await import('@/core/content-scripts/chunks/lazy-features.js');
     const core = IFrameContentScriptCore();
     window.translateItContentCore = core;
     const emittedFieldIcons = [];
     const stopListening = pageEventBus.on('add-field-icon', detail => emittedFieldIcons.push(detail));
+    const baselineIconListeners = pageEventBus.wrappedCallbacks.get('add-field-icon')?.size || 0;
     const featureManager = FeatureManager.getInstance();
     await featureManager.initialize();
     const requestActivation = featureManager.requestFeatureActivation.bind(featureManager);
@@ -409,6 +448,8 @@ describe('TextFieldIconManager event dispatch characterization', () => {
       expect(isFeatureLoaded('textFieldIcon')).toBe(false);
       expect(emittedFieldIcons).toHaveLength(0);
       expect(core.vueLoaded).toBe(false);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).toBeNull();
+      expect(pageEventBus.wrappedCallbacks.get('add-field-icon')?.size || 0).toBe(baselineIconListeners);
     } finally {
       await featureManager.deactivateFeature('textFieldIcon');
       interactionCoordinator.cleanup();

@@ -11,6 +11,7 @@
       :data-translate-ui="true"
       :class="computedClasses"
       :style="computedStyle"
+      :aria-hidden="!internalVisible"
       :title="t('translateWithTranslateIt')"
       :aria-label="t('translateWithTranslateIt')"
       role="button"

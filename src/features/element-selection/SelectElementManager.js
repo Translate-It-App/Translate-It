@@ -42,7 +42,7 @@ import {
 } from './utils/shadowDom.js';
 
 // Import notification manager
-import { getSelectElementNotificationManager } from './SelectElementNotificationManager.js';
+import { SelectElementNotificationManager, getSelectElementNotificationManager } from './SelectElementNotificationManager.js';
 
 const SELECT_ELEMENT_PARTIAL_ERROR_KEY = 'ERRORS_SELECT_ELEMENT_PARTIAL_TRANSLATION_FAILED';
 const SELECT_ELEMENT_PARTIAL_ERROR_FALLBACK = 'Some content could not be translated.';
@@ -149,6 +149,10 @@ class SelectElementManager extends ResourceTracker {
     // manager clears isActive before cleanup completes, so an inactive manager
     // alone does not prove that cleanup finished.
     this._cleanupUnconfirmed = false;
+    this._globalDeactivationPending = false;
+    this._globalDeactivationUnconfirmed = false;
+    this._globalDeactivationRequestSequence = 0;
+    this._permanentRetirementRequested = false;
     this.selectElementLifecycleQueue = Promise.resolve();
     this.instanceId = Math.random().toString(36).substring(7);
     this.isTopFrame = window === window.top;
@@ -219,7 +223,7 @@ class SelectElementManager extends ResourceTracker {
 
       const baseNotificationManager = new NotificationManagerModule.default();
       this.baseNotificationManager = baseNotificationManager;
-      this.notificationManager = await getSelectElementNotificationManager(baseNotificationManager);
+      this.notificationManager = await getSelectElementNotificationManager(baseNotificationManager, this);
 
       this.setupKeyboardListeners();
       this.setupCancelListener();
@@ -247,11 +251,17 @@ class SelectElementManager extends ResourceTracker {
       this.isInitialized = true;
     } catch (error) {
       this.logger.warn('Error initializing SelectElementManager:', error);
+      try {
+        await this.cleanup();
+      } catch (cleanupError) {
+        this.logger.warn('Error rolling back SelectElementManager initialization:', cleanupError);
+      }
       throw error;
     }
   }
 
   async activate() {
+    if (this._permanentRetirementRequested) return false;
     if (this.isInitialized) return true;
     try {
       await this.initialize();
@@ -281,6 +291,12 @@ class SelectElementManager extends ResourceTracker {
 
   async _activateSelectElementMode(options = {}) {
     if (this.isActive) return { isActive: this.isActive, instanceId: this.instanceId };
+    if (this._permanentRetirementRequested) {
+      return { isActive: false, cleanupUnconfirmed: true };
+    }
+    if (this._globalDeactivationPending || this._globalDeactivationUnconfirmed) {
+      return { isActive: false, cleanupUnconfirmed: true };
+    }
 
     // A previous cleanup was never confirmed. Activation must not start a new
     // session while the frame still owns cleanup work: resolve the outstanding
@@ -294,6 +310,7 @@ class SelectElementManager extends ResourceTracker {
     }
 
     await this._ensureStylesInjected();
+    if (this._permanentRetirementRequested) return { isActive: false, cleanupUnconfirmed: true };
     
     // Add activation attribute for global CSS styles (navigation prevention/cursor)
     document.documentElement.setAttribute('data-translate-it-select-mode', 'true');
@@ -303,6 +320,11 @@ class SelectElementManager extends ResourceTracker {
 
     try {
       await this.featureManager?.resolveFeatureConflict?.('selectElement');
+      if (this._permanentRetirementRequested) {
+        this._stopContextWatchdog();
+        document.documentElement.removeAttribute('data-translate-it-select-mode');
+        return { isActive: false, cleanupUnconfirmed: true };
+      }
 
       this.isActive = true;
       this.isProcessingClick = false;
@@ -323,6 +345,7 @@ class SelectElementManager extends ResourceTracker {
 
       const servicesAvailable = await this._ensureServicesAvailable();
       if (!servicesAvailable) throw new Error('Services initialization failed');
+      if (this._permanentRetirementRequested) return { isActive: false, cleanupUnconfirmed: true };
 
       // CRITICAL: Re-check if still active after async operations
       if (!this.isActive) return { isActive: false };
@@ -336,6 +359,7 @@ class SelectElementManager extends ResourceTracker {
           getTranslationString('LINGVA_WPT_WARNING'),
           options.provider || getEffectiveProviderAsync(TranslationMode.Select_Element)
         ]);
+        if (this._permanentRetirementRequested) return { isActive: false, cleanupUnconfirmed: true };
 
         // RE-CHECK again after another set of async calls
         if (!this.isActive) {
@@ -365,7 +389,19 @@ class SelectElementManager extends ResourceTracker {
         }
       }
 
+      if (this._permanentRetirementRequested) return { isActive: false, cleanupUnconfirmed: true };
       await this.notifyBackgroundActivation();
+      if (this._permanentRetirementRequested) {
+        const cleanup = await this._deactivateSelectElementMode({
+          reason: 'cancel',
+          fromBackground: true,
+          silent: true,
+        });
+        return {
+          isActive: this.isActive,
+          cleanupUnconfirmed: cleanup?.cleanupCompleted !== true,
+        };
+      }
       this.activationTime = Date.now();
       pageEventBus.emit('select-mode-activated');
 
@@ -394,32 +430,41 @@ class SelectElementManager extends ResourceTracker {
    * @returns {Promise<{success: boolean, cleanupCompleted: boolean, alreadyInactive?: boolean, error?: string, globalDeactivationRequested?: boolean, globalDeactivationSucceeded?: boolean}>}
   */
   async deactivate(options = {}) {
-    const result = await this.enqueueSelectElementLifecycle(({ deactivate }) => deactivate(options));
+    const requestsGlobalDeactivation = options.requestGlobalDeactivation === true
+      && options.fromBackground !== true;
+    const authorityRequestSequence = requestsGlobalDeactivation
+      ? ++this._globalDeactivationRequestSequence
+      : null;
+    if (requestsGlobalDeactivation) this._globalDeactivationPending = true;
+    let globalDeactivationSucceeded;
+    try {
+      const result = await this.enqueueSelectElementLifecycle(({ deactivate }) => deactivate(options));
 
-    // Background broadcasts re-enter this manager's queue. Propagate only once
-    // local cleanup has released it, otherwise ESC/cancel can wait on itself.
-    if (
-      result?.success === true
-      && options.requestGlobalDeactivation === true
-      && options.fromBackground !== true
-    ) {
-      try {
-        const response = await sendMessage({ action: MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE });
+      // Background broadcasts re-enter this manager's queue. Propagate only once
+      // local cleanup has released it, otherwise ESC/cancel can wait on itself.
+      if (result?.success === true && requestsGlobalDeactivation) {
+        try {
+          const response = await sendMessage({ action: MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE });
+          globalDeactivationSucceeded = response?.success === true;
+        } catch {
+          globalDeactivationSucceeded = false;
+        }
         return {
           ...result,
           globalDeactivationRequested: true,
-          globalDeactivationSucceeded: response?.success === true,
-        };
-      } catch {
-        return {
-          ...result,
-          globalDeactivationRequested: true,
-          globalDeactivationSucceeded: false,
+          globalDeactivationSucceeded,
         };
       }
-    }
 
-    return result;
+      return result;
+    } finally {
+      if (requestsGlobalDeactivation && authorityRequestSequence === this._globalDeactivationRequestSequence) {
+        this._globalDeactivationPending = false;
+        if (globalDeactivationSucceeded !== undefined) {
+          this._globalDeactivationUnconfirmed = !globalDeactivationSucceeded;
+        }
+      }
+    }
   }
 
   async _deactivateSelectElementMode(options = {}) {
@@ -1178,6 +1223,8 @@ class SelectElementManager extends ResourceTracker {
    * @returns {boolean}
    */
   isSelectElementCleanupUnconfirmed() { return this._cleanupUnconfirmed === true; }
+  beginPermanentRetirement() { this._permanentRetirementRequested = true; }
+  isPermanentlyRetiring() { return this._permanentRetirementRequested === true; }
   getStatus() { return { serviceActive: this.isActive, isProcessingClick: this.isProcessingClick, isInitialized: this.isInitialized, instanceId: this.instanceId, isTopFrame: this.isTopFrame }; }
   forceCleanup() {
     try {
@@ -1189,10 +1236,31 @@ class SelectElementManager extends ResourceTracker {
   }
 
   async cleanup() {
-    if (this.isActive) await this.deactivate({ reason: 'manual' });
-    this.notificationManager = null;
-    this.baseNotificationManager = null;
-    super.cleanup();
+    if (this._permanentCleanupPromise) return this._permanentCleanupPromise;
+    let cleanupPromise;
+    cleanupPromise = (async () => {
+      try {
+        if (this.isActive) await this.deactivate({ reason: 'manual' });
+        if (this.notificationManager) {
+          const notificationManager = this.notificationManager;
+          this.notificationManager = null;
+          await SelectElementNotificationManager.releaseInstance(notificationManager, this);
+        }
+        this.baseNotificationManager = null;
+      } finally {
+        // FeatureManager clears the retained ContentMessageHandler pointer after confirmed retirement.
+        this.isInitialized = false;
+        super.cleanup();
+      }
+    })();
+    this._permanentCleanupPromise = cleanupPromise;
+    try {
+      await cleanupPromise;
+    } finally {
+      if (this._permanentCleanupPromise === cleanupPromise) {
+        this._permanentCleanupPromise = null;
+      }
+    }
   }
 }
 

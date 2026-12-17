@@ -297,10 +297,18 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
     return await loadFeatureOnDemand(featureName);
   };
 
-  core.ensureTextFieldIconUI = async function() {
+  core.ensureTextFieldIconUI = async function(isActivationValid) {
     if (this.tinyFrame) return false;
     const { loadTextFieldIconUI } = await import('./chunks/lazy-vue-app.js');
-    return await loadTextFieldIconUI(this);
+    return await loadTextFieldIconUI(this, isActivationValid);
+  };
+  core.releaseTextFieldIconUI = async function(isActivationValid) {
+    const { releaseTextFieldIconUI } = await import('./chunks/lazy-vue-app.js');
+    releaseTextFieldIconUI(isActivationValid);
+  };
+  core.getTextFieldIconUIMount = async function() {
+    const { getTextFieldIconUIMount } = await import('./chunks/lazy-vue-app.js');
+    return getTextFieldIconUIMount();
   };
 
   core.injectMainDOMStyles = function(css, id = 'translate-it-main-dom-styles') {

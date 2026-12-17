@@ -1,4 +1,4 @@
-import { ref, onMounted } from 'vue';
+import { ref, onBeforeUnmount, onMounted } from 'vue';
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
@@ -15,6 +15,12 @@ const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useContentAppTextFie
 export function useContentAppTextFieldIcons(tracker, onTextFieldIconsReady) {
   const activeIcons = ref([]); // Stores { id, position, visible, targetElement, attachmentMode } for each icon
   const iconRefs = ref(new Map()); // Stores Vue component references
+  const registered = [];
+
+  onBeforeUnmount(() => {
+    for (const [event, handler] of registered) pageEventBus.off(event, handler);
+    registered.length = 0;
+  });
 
   /**
    * Icon reference management helper
@@ -69,7 +75,6 @@ export function useContentAppTextFieldIcons(tracker, onTextFieldIconsReady) {
       return;
     }
 
-    const registered = [];
     const register = (event, handler) => {
       registered.push([event, handler]);
       tracker.addEventListener(pageEventBus, event, handler);

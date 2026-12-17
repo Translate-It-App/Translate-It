@@ -108,6 +108,84 @@ describe('loadVueApp idempotence', () => {
     await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
   });
 
+  it('recovers cached scoped readiness after its owned host is removed', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    const core = makeCore();
+    try {
+      await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
+      const oldHost = document.getElementById(UI_HOST_IDS.IFRAME);
+      oldHost.remove();
+      await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).not.toBe(oldHost);
+      expect(createApp).toHaveBeenCalledTimes(2);
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('recovers when the mounted container is replaced by an element reusing its ID', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    try {
+      await expect(loadTextFieldIconUI(makeCore())).resolves.toBe(true);
+      const oldHost = document.getElementById(UI_HOST_IDS.IFRAME);
+      const oldContainer = oldHost.shadowRoot.getElementById(UI_HOST_IDS.APP_CONTAINER);
+      const replacement = document.createElement('div');
+      replacement.id = UI_HOST_IDS.APP_CONTAINER;
+      oldContainer.replaceWith(replacement);
+
+      await expect(loadTextFieldIconUI(makeCore())).resolves.toBe(true);
+      const recoveredHost = document.getElementById(UI_HOST_IDS.IFRAME);
+      expect(recoveredHost).not.toBe(oldHost);
+      expect(recoveredHost.shadowRoot.getElementById(UI_HOST_IDS.APP_CONTAINER)).not.toBe(replacement);
+      expect(createApp).toHaveBeenCalledTimes(2);
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('retains a shared mount for a valid request and releases a stale-only owner', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { utilsFactory } = await import('@/utils/UtilsFactory.js');
+    const { loadTextFieldIconUI, releaseTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    let resolveI18n;
+    utilsFactory.getI18nUtils.mockImplementationOnce(() => new Promise(resolve => { resolveI18n = resolve; }));
+    let valid = true;
+    let staleValid = true;
+    const validOwner = () => valid;
+    const staleOwner = () => staleValid;
+    const staleRequest = loadTextFieldIconUI(makeCore(), staleOwner);
+    const validRequest = loadTextFieldIconUI(makeCore(), validOwner);
+
+    try {
+      await vi.waitFor(() => expect(resolveI18n).toBeDefined());
+      staleValid = false;
+      const { createI18n } = await import('vue-i18n');
+      resolveI18n({ i18nPlugin: createI18n({ legacy: false, locale: 'en', messages: { en: {} } }) });
+      await expect(staleRequest).resolves.toBe(false);
+      await expect(validRequest).resolves.toBe(true);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).not.toBeNull();
+
+      valid = false;
+      releaseTextFieldIconUI(validOwner);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).toBeNull();
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
   it('fails closed and retries when the mounted app does not acknowledge listeners', async () => {
     const { createApp } = await import('vue');
     const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');

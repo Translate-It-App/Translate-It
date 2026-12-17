@@ -2,7 +2,7 @@ import { onMounted, onUnmounted, watchEffect } from 'vue';
 import browser from 'webextension-polyfill';
 import { ToastIntegration } from '@/shared/toast/ToastIntegration.js';
 import NotificationManager from '@/core/managers/core/NotificationManager.js';
-import { getSelectElementNotificationManager } from '@/features/element-selection/SelectElementNotificationManager.js';
+import { SelectElementNotificationManager, getSelectElementNotificationManager } from '@/features/element-selection/SelectElementNotificationManager.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
 import { getScopedLogger } from '@/shared/logging/logger.js';
@@ -12,6 +12,7 @@ import { UI_HOST_IDS } from '@/shared/constants/ui.js';
 import { applyTheme } from '@/utils/ui/theme.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useContentAppLifecycle');
+let latestLifecycleGeneration = 0;
 
 /**
  * Composable for managing the lifecycle of the ContentApp.
@@ -32,7 +33,10 @@ export function useContentAppLifecycle({
 }) {
   let toastIntegration = null;
   let selectElementNotificationManager = null;
+  let selectElementNotificationManagerOwner = null;
   let isMounted = false;
+  let lifecycleGeneration = 0;
+  const isCurrent = () => isMounted && lifecycleGeneration === latestLifecycleGeneration;
 
   const getHostElement = () => document.getElementById(UI_HOST_IDS.MAIN) || document.getElementById(UI_HOST_IDS.IFRAME);
 
@@ -65,6 +69,7 @@ export function useContentAppLifecycle({
       await settingsStore.loadSettings();
       logger.debug('ContentApp: Settings store loaded');
     }
+    if (!isCurrent()) return;
 
     const pageEventBus = window.pageEventBus;
     if (!pageEventBus) return;
@@ -75,6 +80,11 @@ export function useContentAppLifecycle({
       toastIntegration = ToastIntegration.createSingleton(pageEventBus);
       toastIntegration.initialize();
       logger.debug('ContentApp: ToastIntegration initialized');
+      if (!isCurrent()) {
+        toastIntegration.shutdown();
+        toastIntegration = null;
+        return;
+      }
     } catch (error) {
       logger.warn('ToastIntegration initialization failed:', error);
     }
@@ -83,8 +93,19 @@ export function useContentAppLifecycle({
     try {
       logger.debug('ContentApp: Initializing SelectElementNotificationManager...');
       const notificationManager = new NotificationManager();
-      selectElementNotificationManager = await getSelectElementNotificationManager(notificationManager);
+      selectElementNotificationManager = await getSelectElementNotificationManager(
+        notificationManager,
+        selectElementNotificationManagerOwner
+      );
       logger.debug('ContentApp: SelectElementNotificationManager initialized');
+      if (!isCurrent()) {
+        await SelectElementNotificationManager.releaseInstance(
+          selectElementNotificationManager,
+          selectElementNotificationManagerOwner
+        );
+        selectElementNotificationManager = null;
+        return;
+      }
     } catch (error) {
       logger.warn('Failed to initialize SelectElementNotificationManager:', error);
     }
@@ -93,6 +114,7 @@ export function useContentAppLifecycle({
     if (updateToastRTL) {
       await updateToastRTL();
       logger.debug('ContentApp: RTL initialized');
+      if (!isCurrent()) return;
     }
   };
 
@@ -160,19 +182,22 @@ export function useContentAppLifecycle({
 
   onMounted(async () => {
     isMounted = true;
+    lifecycleGeneration = ++latestLifecycleGeneration;
+    selectElementNotificationManagerOwner = { generation: lifecycleGeneration };
     await initializeApp();
-    if (!isMounted) return;
+    if (!isCurrent()) return;
     setupGeneralListeners();
     logger.debug('ContentApp Lifecycle: initialization complete');
   });
 
   onUnmounted(async () => {
     isMounted = false;
+    const ownsLatestLifecycle = lifecycleGeneration === latestLifecycleGeneration;
     logger.info('ContentApp Lifecycle: unmounting component');
 
     // Shutdown toast integration
     try {
-      if (toastIntegration) {
+      if (toastIntegration && ownsLatestLifecycle) {
         toastIntegration.shutdown();
       }
     } catch (error) {
@@ -181,10 +206,12 @@ export function useContentAppLifecycle({
 
     // Cleanup SelectElement Notification Manager
     try {
-      if (selectElementNotificationManager) {
-        await selectElementNotificationManager.cleanup();
-        const { SelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
-        SelectElementNotificationManager.clearInstance();
+      if (selectElementNotificationManager && selectElementNotificationManagerOwner) {
+        await SelectElementNotificationManager.releaseInstance(
+          selectElementNotificationManager,
+          selectElementNotificationManagerOwner
+        );
+        selectElementNotificationManager = null;
       }
     } catch (error) {
       logger.warn('Error cleaning up SelectElementNotificationManager:', error);

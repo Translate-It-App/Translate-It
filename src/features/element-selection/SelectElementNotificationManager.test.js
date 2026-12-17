@@ -84,6 +84,40 @@ describe('SelectElementNotificationManager', () => {
       const instance2 = await SelectElementNotificationManager.getInstance();
       expect(manager).toBe(instance2);
     });
+
+    it('retires only the expected cleaned singleton and initializes its replacement', async () => {
+      const retired = manager;
+      const cleanup = retired.cleanup();
+      expect(SelectElementNotificationManager.clearInstance(retired)).toBe(true);
+      expect(SelectElementNotificationManager.instance).toBeNull();
+
+      const replacement = await SelectElementNotificationManager.getInstance(mockNotificationManager);
+      expect(replacement).not.toBe(retired);
+      expect(replacement.isInitialized).toBe(true);
+      expect(SelectElementNotificationManager.clearInstance(retired)).toBe(false);
+      expect(SelectElementNotificationManager.instance).toBe(replacement);
+      await cleanup;
+    });
+
+    it('keeps the shared ContentApp owner when a SelectElementManager retires, then releases the singleton with the final owner', async () => {
+      const selectElementOwner = {};
+      const contentAppOwner = {};
+      manager.owners.add(selectElementOwner);
+      manager.owners.add(contentAppOwner);
+
+      await SelectElementNotificationManager.releaseInstance(manager, selectElementOwner);
+
+      expect(manager.owners.has(selectElementOwner)).toBe(false);
+      expect(manager.owners.has(contentAppOwner)).toBe(true);
+      expect(manager.isInitialized).toBe(true);
+      expect(SelectElementNotificationManager.instance).toBe(manager);
+
+      await SelectElementNotificationManager.releaseInstance(manager, contentAppOwner);
+
+      expect(manager.owners.size).toBe(0);
+      expect(manager.isInitialized).toBe(false);
+      expect(SelectElementNotificationManager.instance).toBeNull();
+    });
   });
 
   describe('Event Listeners', () => {

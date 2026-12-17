@@ -49,6 +49,11 @@ export class TextFieldHandler extends ResourceTracker {
     this.pendingTimers = new Set();
     this.inputPositionTimer = null;
     this.focusGeneration = 0;
+    this.textFieldUIActivationValidity = null;
+    this.textFieldUIFeatureRevision = undefined;
+    this.textFieldUIFocusValidity = () => this.isActive &&
+      (this.textFieldUIFeatureRevision === undefined ||
+        this.featureManager?._getFeatureRevision?.('textFieldIcon') === this.textFieldUIFeatureRevision);
   }
 
   async activate() {
@@ -60,27 +65,46 @@ export class TextFieldHandler extends ResourceTracker {
     try {
       logger.debug('Activating TextFieldHandler');
       const activationRevision = this.featureManager?._getFeatureRevision?.('textFieldIcon');
+      this.textFieldUIFeatureRevision = activationRevision;
+      const isActivationValid = () => activationRevision === undefined
+        || this.featureManager?._getFeatureRevision?.('textFieldIcon') === activationRevision;
+      this.textFieldUIActivationValidity = isActivationValid;
 
       // Iframes load their UI only for this feature; wait until its event
       // consumer is mounted before the icon manager can emit registrations.
       if (window !== window.top) {
         const ensureTextFieldIconUI = window.translateItContentCore?.ensureTextFieldIconUI;
-        if (typeof ensureTextFieldIconUI !== 'function' || !await ensureTextFieldIconUI.call(window.translateItContentCore)) {
+        if (typeof ensureTextFieldIconUI !== 'function' ||
+            !await ensureTextFieldIconUI.call(window.translateItContentCore, isActivationValid)) {
           throw new Error('Iframe text-field icon UI did not become ready');
         }
-        if (activationRevision !== undefined
-            && this.featureManager?._getFeatureRevision?.('textFieldIcon') !== activationRevision) return false;
+        if (!isActivationValid()) {
+          await this.releaseTextFieldIconUI();
+          return false;
+        }
       }
 
       // Initialize text field icon manager
       this.textFieldIconManager = TextFieldIconManager.getInstance();
       await this.initializeIconManager();
+      if (!isActivationValid()) {
+        this.textFieldIconManager = null;
+        await this.releaseTextFieldIconUI();
+        return false;
+      }
 
       // Initialize double-click handler
       this.doubleClickHandler = new TextFieldDoubleClickHandler({
         featureManager: this.featureManager
       });
       await this.doubleClickHandler.activate();
+      if (!isActivationValid()) {
+        await this.doubleClickHandler.deactivate();
+        this.doubleClickHandler = null;
+        this.textFieldIconManager = null;
+        await this.releaseTextFieldIconUI();
+        return false;
+      }
 
       // Setup text field listeners (focus/blur/input)
       this.setupTextFieldListeners();
@@ -98,6 +122,7 @@ export class TextFieldHandler extends ResourceTracker {
 
     } catch (error) {
       this.isActive = false;
+      await this.releaseTextFieldIconUI();
       this.clearPendingTimers();
       this.removeOwnedListeners();
       this.textFieldIconManager?.cancelPendingOperations?.();
@@ -129,6 +154,7 @@ export class TextFieldHandler extends ResourceTracker {
       // For singleton TextFieldIconManager, we don't destroy it but just clear our reference
       // The singleton will be destroyed when the feature is globally disabled
       this.textFieldIconManager = null;
+      await this.releaseTextFieldIconUI();
 
       if (this.doubleClickHandler && typeof this.doubleClickHandler.deactivate === 'function') {
         await this.doubleClickHandler.deactivate();
@@ -157,6 +183,18 @@ export class TextFieldHandler extends ResourceTracker {
         logger.error('Critical: TextFieldHandler cleanup failed:', cleanupError);
         return false;
       }
+    }
+  }
+
+  async releaseTextFieldIconUI() {
+    const validity = this.textFieldUIActivationValidity;
+    this.textFieldUIActivationValidity = null;
+    const release = window.translateItContentCore?.releaseTextFieldIconUI;
+    if (validity && typeof release === 'function') {
+      await release.call(window.translateItContentCore, validity);
+    }
+    if (typeof release === 'function') {
+      await release.call(window.translateItContentCore, this.textFieldUIFocusValidity);
     }
   }
 
@@ -336,7 +374,25 @@ export class TextFieldHandler extends ResourceTracker {
           findTextField(getDeepActiveElement()) !== field || !isTextFieldIconEligible(field) ||
           !this.textFieldIconManager) return;
       try {
-        await this.textFieldIconManager.processEditableElement(field);
+        let getCurrentUIMount = null;
+        if (window !== window.top) {
+          const ensureTextFieldIconUI = window.translateItContentCore?.ensureTextFieldIconUI;
+          if (typeof ensureTextFieldIconUI !== 'function' ||
+              !await ensureTextFieldIconUI.call(window.translateItContentCore, this.textFieldUIFocusValidity)) return;
+          getCurrentUIMount = () => window.translateItContentCore?.getTextFieldIconUIMount?.();
+        }
+        if (!this.isActive || this.focusGeneration !== generation) return;
+        const processed = await (getCurrentUIMount
+          ? this.textFieldIconManager.processEditableElement(field, getCurrentUIMount)
+          : this.textFieldIconManager.processEditableElement(field));
+        if (!processed) return;
+        if (getCurrentUIMount && this.isActive && this.focusGeneration === generation &&
+            findTextField(getDeepActiveElement()) === field && isTextFieldIconEligible(field)) {
+          const currentMount = await getCurrentUIMount();
+          if (!currentMount || !this.isActive || this.focusGeneration !== generation ||
+              findTextField(getDeepActiveElement()) !== field || !isTextFieldIconEligible(field)) return;
+          this.textFieldIconManager.reregisterIconForUI(field, currentMount);
+        }
       } catch (error) {
         const handler = ErrorHandler.getInstance();
         await handler.handle(error, {
