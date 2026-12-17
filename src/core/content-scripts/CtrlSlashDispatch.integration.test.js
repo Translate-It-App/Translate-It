@@ -205,14 +205,20 @@ describe('Ctrl+Shift+? dispatch characterization', () => {
   let featureManager;
   let executeSpy;
   let delegatedKeyboardSpy;
+  let focusedFieldSyncSpy;
+  let keyboardHandler;
+  let pendingKeyboardEvents;
   let textarea;
 
   beforeEach(() => {
     vi.clearAllMocks();
     configureSettings();
+    ShortcutHandler.enableGlobally();
     mocks.translateFieldViaSmartHandler.mockResolvedValue(undefined);
     mocks.sendMessage.mockResolvedValue({ success: true });
-    mocks.loadFeature.mockImplementation(async () => handler);
+    mocks.loadFeature.mockImplementation(async (featureName) => (
+      featureName === 'shortcut' ? handler : undefined
+    ));
 
     textarea = document.createElement('textarea');
     textarea.value = 'hello';
@@ -220,19 +226,47 @@ describe('Ctrl+Shift+? dispatch characterization', () => {
     textarea.focus();
 
     coordinator = interactionCoordinator;
+    pendingKeyboardEvents = [];
+    keyboardHandler = coordinator.handlers.shortcut;
+    coordinator.handlers.shortcut = (...args) => {
+      const pending = keyboardHandler(...args);
+      pendingKeyboardEvents.push(pending);
+      return pending;
+    };
+    const syncFocusedTextField = coordinator._syncFocusedTextField.bind(coordinator);
+    focusedFieldSyncSpy = vi.spyOn(coordinator, '_syncFocusedTextField')
+      .mockImplementation((...args) => syncFocusedTextField(...args));
     executeSpy = vi.spyOn(FieldShortcutManager.prototype, 'execute');
   });
 
   afterEach(async () => {
     coordinator?.cleanup();
-    if (featureManager) await FeatureManager.resetInstance();
+    await Promise.all(focusedFieldSyncSpy?.mock.results.map(({ value }) => value) || []);
+    await Promise.all(pendingKeyboardEvents || []);
+    await FeatureManager.resetInstance();
     if (handler?.isActive) await handler.deactivate();
     ShortcutHandler.destroyInstance();
     if (shortcutManager.initialized) shortcutManager.cleanup();
     executeSpy?.mockRestore();
     delegatedKeyboardSpy?.mockRestore();
+    focusedFieldSyncSpy?.mockRestore();
+    if (coordinator && keyboardHandler) coordinator.handlers.shortcut = keyboardHandler;
     textarea?.remove();
   });
+
+  async function waitForFocusedFieldReconciliation() {
+    await vi.waitFor(() => expect(focusedFieldSyncSpy).toHaveBeenCalled());
+    await Promise.all(focusedFieldSyncSpy.mock.results.map(({ value }) => value));
+  }
+
+  function mockLazyShortcutActivation() {
+    mocks.loadFeature.mockImplementation(async (featureName) => {
+      if (featureName !== 'shortcut') return undefined;
+      handler = ShortcutHandler.getInstance({ featureManager: {} });
+      await handler.activate();
+      return handler;
+    });
+  }
 
   async function activateShortcutWiring() {
     handler = ShortcutHandler.getInstance({ featureManager: {} });
@@ -316,6 +350,7 @@ describe('Ctrl+Shift+? dispatch characterization', () => {
     ));
     handler = await featureManager.requestFeatureActivation('shortcut');
     await coordinator.initialize();
+    await waitForFocusedFieldReconciliation();
     coordinator.revertMightBeNeeded = true;
     await coordinator.sync();
 
@@ -362,30 +397,24 @@ describe('Ctrl+Shift+? dispatch characterization', () => {
   });
 
   it('delegates first lazy Escape once after ShortcutManager initializes', async () => {
-    mocks.loadFeature.mockImplementationOnce(async () => {
-      handler = ShortcutHandler.getInstance({ featureManager: {} });
-      await handler.activate();
-      return handler;
-    });
+    mockLazyShortcutActivation();
     await coordinator.initialize();
+    await waitForFocusedFieldReconciliation();
     coordinator.revertMightBeNeeded = true;
     const dispatchSpy = vi.spyOn(shortcutManager, 'handleKeyboardEvent');
 
     await coordinator._handleKeyboardInteraction(createEvent('Escape'));
 
+    expect(mocks.loadFeature).toHaveBeenCalledWith('shortcut', true);
     expect(dispatchSpy).toHaveBeenCalledTimes(1);
     dispatchSpy.mockRestore();
   });
 
   it('characterizes first-event lazy activation separately', async () => {
-    let lazyHandler;
-    mocks.loadFeature.mockImplementationOnce(async () => {
-      lazyHandler = ShortcutHandler.getInstance({ featureManager: {} });
-      await lazyHandler.activate();
-      handler = lazyHandler;
-      return lazyHandler;
-    });
+    mockLazyShortcutActivation();
     await coordinator.initialize();
+    await waitForFocusedFieldReconciliation();
+    expect(mocks.loadFeature).not.toHaveBeenCalledWith('shortcut', expect.anything());
 
     dispatchFieldEvent(textarea, createEvent());
     await nextTask();
@@ -394,45 +423,49 @@ describe('Ctrl+Shift+? dispatch characterization', () => {
     expect(mocks.translateFieldViaSmartHandler).toHaveBeenCalledTimes(1);
     expect(executeSpy).toHaveBeenCalledTimes(1);
     expect(mocks.sendMessage).not.toHaveBeenCalled();
+    expect(mocks.loadFeature).toHaveBeenCalledWith('shortcut', false);
   });
 
   it('uses a configured shortcut for first-event lazy activation', async () => {
     changeSetting('TEXT_FIELD_SHORTCUT', 'Alt+T');
-    mocks.loadFeature.mockImplementationOnce(async () => {
-      handler = ShortcutHandler.getInstance({ featureManager: {} });
-      await handler.activate();
-      return handler;
-    });
+    mockLazyShortcutActivation();
     await coordinator.initialize();
+    await waitForFocusedFieldReconciliation();
+    expect(mocks.loadFeature).not.toHaveBeenCalledWith('shortcut', expect.anything());
 
     dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true }));
     await nextTask();
     await nextTask();
 
     expect(executeSpy).toHaveBeenCalledTimes(1);
-    expect(mocks.loadFeature).toHaveBeenCalledTimes(1);
+    expect(mocks.loadFeature.mock.calls.filter(([featureName]) => featureName === 'shortcut')).toHaveLength(1);
+    expect(mocks.loadFeature).toHaveBeenCalledWith('textFieldIcon');
     expect(mocks.loadFeature).toHaveBeenCalledWith('shortcut', false);
     expect(mocks.translateFieldViaSmartHandler).toHaveBeenCalledTimes(1);
   });
 
   it('does not load shortcut feature for an unrelated key before lazy initialization', async () => {
     await coordinator.initialize();
+    await waitForFocusedFieldReconciliation();
 
     dispatchFieldEvent(textarea, createEvent('a'));
     await nextTask();
 
-    expect(mocks.loadFeature).not.toHaveBeenCalled();
+    expect(mocks.loadFeature).toHaveBeenCalledWith('textFieldIcon');
+    expect(mocks.loadFeature).not.toHaveBeenCalledWith('shortcut', expect.anything());
     expect(executeSpy).not.toHaveBeenCalled();
   });
 
   it('does not activate or execute a repeated configured shortcut while lazy', async () => {
     changeSetting('TEXT_FIELD_SHORTCUT', 'Alt+T');
     await coordinator.initialize();
+    await waitForFocusedFieldReconciliation();
 
     dispatchFieldEvent(textarea, createEvent('t', { ctrlKey: false, altKey: true, repeat: true }));
     await nextTask();
 
-    expect(mocks.loadFeature).not.toHaveBeenCalled();
+    expect(mocks.loadFeature).toHaveBeenCalledWith('textFieldIcon');
+    expect(mocks.loadFeature).not.toHaveBeenCalledWith('shortcut', expect.anything());
     expect(executeSpy).not.toHaveBeenCalled();
     expect(mocks.translateFieldViaSmartHandler).not.toHaveBeenCalled();
   });
