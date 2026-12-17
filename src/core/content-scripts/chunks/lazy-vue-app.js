@@ -29,7 +29,11 @@ const allComponentStyles = Object.values(sharedStyles).join('\n');
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT, 'LazyVueApp');
 
 let vueApp = null;
-let pinia = null;
+let vueAppLoadPromise = null;
+let activeVueAppLoad = null;
+let vueAppHost = null;
+let textFieldIconUIReady = false;
+let mountGeneration = 0;
 let rootHostPromotionWatch = null;
 let promotedRootHost = null;
 
@@ -173,18 +177,57 @@ function isSuitableEnvironmentForVue() {
 }
 
 export async function loadVueApp(contentCore) {
-  if (vueApp) return;
+  if (vueApp) return true;
+  if (vueAppLoadPromise) {
+    const generation = mountGeneration;
+    return (await vueAppLoadPromise) && generation === mountGeneration;
+  }
+  return startVueAppLoad(contentCore);
+}
 
+export async function loadTextFieldIconUI(contentCore) {
+  const generation = mountGeneration;
+  if (vueApp) return generation === mountGeneration && textFieldIconUIReady;
+  if (vueAppLoadPromise) {
+    return (await vueAppLoadPromise) && generation === mountGeneration && textFieldIconUIReady;
+  }
+  return startVueAppLoad(contentCore, true);
+}
+
+async function startVueAppLoad(contentCore, waitForTextFieldIcons = false) {
+  let cancelLoad;
+  const cancelled = new Promise(resolve => { cancelLoad = () => resolve(false); });
+  const record = { promise: null, cancel: cancelLoad, host: null };
+  activeVueAppLoad = record;
+  const loading = Promise.race([mountVueApp(contentCore, waitForTextFieldIcons, record), cancelled]);
+  record.promise = loading;
+  vueAppLoadPromise = loading;
+  try {
+    return await loading;
+  } finally {
+    if (activeVueAppLoad === record) {
+      activeVueAppLoad = null;
+      vueAppLoadPromise = null;
+    }
+  }
+}
+
+async function mountVueApp(contentCore, waitForTextFieldIcons, loadRecord) {
+  const generation = mountGeneration;
   let app;
   let mountHost;
+  let textFieldIconsAcknowledged = false;
   try {
-    if (!ExtensionContextManager.isValidSync()) return;
-    if (!isSuitableEnvironmentForVue()) return;
+    if (!ExtensionContextManager.isValidSync()) return false;
+    if (!isSuitableEnvironmentForVue()) return false;
 
     setupTrustedTypesCompatibility();
-    app = createApp(ContentApp);
-    pinia = createPinia();
-    app.use(pinia);
+    app = createApp(ContentApp, waitForTextFieldIcons
+      ? { onTextFieldIconsReady: () => {
+        if (generation === mountGeneration) textFieldIconsAcknowledged = true;
+      } }
+      : undefined);
+    app.use(createPinia());
 
     try {
       const { i18nPlugin } = await utilsFactory.getI18nUtils();
@@ -193,55 +236,96 @@ export async function loadVueApp(contentCore) {
       logger.warn('Failed to load i18n plugin:', error);
     }
 
-    const mountPoint = await createMountPoint();
+    if (generation !== mountGeneration) return false;
+    const mountPoint = createMountPoint(host => { loadRecord.host = host; });
     mountHost = mountPoint.getRootNode().host;
+    if (generation !== mountGeneration) {
+      removeMountHost(mountHost);
+      return false;
+    }
     app.mount(mountPoint);
+    if (generation !== mountGeneration) {
+      try { app.unmount(); } catch { /* ignore stale mount cleanup errors */ }
+      removeMountHost(mountHost);
+      return false;
+    }
+    if (waitForTextFieldIcons && !textFieldIconsAcknowledged) {
+      try { app.unmount(); } catch { /* ignore failed scoped mount cleanup errors */ }
+      removeMountHost(mountHost);
+      return false;
+    }
     vueApp = app;
+    vueAppHost = mountHost;
+    if (waitForTextFieldIcons) textFieldIconUIReady = true;
 
-    if (contentCore) {
+    if (contentCore && !waitForTextFieldIcons) {
       contentCore.vueLoaded = true;
       contentCore.dispatchEvent(new CustomEvent('vue-loaded'));
     }
+    return true;
   } catch (error) {
-    stopRootHostPromotionWatch(mountHost);
+    if (mountHost) stopRootHostPromotionWatch(mountHost);
     try { app?.unmount(); } catch { /* ignore partial mount cleanup errors */ }
     if (vueApp === app) vueApp = null;
-    pinia = null;
+    if (waitForTextFieldIcons) {
+      removeMountHost(loadRecord.host);
+      if (vueAppHost === loadRecord.host) vueAppHost = null;
+    }
+    if (generation === mountGeneration && waitForTextFieldIcons) textFieldIconUIReady = false;
     logger.error('Failed to load Vue app:', error);
     throw error;
   }
 }
-async function createMountPoint() {
+function removeMountHost(host) {
+  if (!host) return;
+  stopRootHostPromotionWatch(host);
+  if (promotedRootHost === host) promotedRootHost = null;
+  host.remove();
+}
+
+function createMountPoint(onHostCreated) {
   const isTopFrame = window === window.top;
   const hostId = isTopFrame ? UI_HOST_IDS.MAIN : UI_HOST_IDS.IFRAME;
-  let hostElement = document.getElementById(hostId);
-  if (!hostElement) {
-    hostElement = document.createElement('div');
-    hostElement.id = hostId;
-    hostElement.classList.add('notranslate');
+  const existingHost = document.getElementById(hostId);
+  if (existingHost && existingHost !== vueAppHost) {
+    throw new Error(`Cannot mount content UI: host ID "${hostId}" is already in use`);
+  }
+  if (existingHost) {
+    onHostCreated?.(existingHost);
+    ensureRootHostPromotion(existingHost);
+    const shadowRoot = existingHost.shadowRoot;
+    shadowRoot.addEventListener('focusin', stopFocusInPropagation);
+    return shadowRoot.getElementById(UI_HOST_IDS.APP_CONTAINER);
+  }
 
-    // Apply layout-neutral inline styles before appending
-    Object.assign(hostElement.style, {
-      position: 'fixed',
-      width: '0',
-      height: '0',
-      overflow: 'visible',
-      top: '0',
-      left: '0',
-      zIndex: '2147483647',
-      margin: '0',
-      padding: '0',
-      border: 'none',
-      pointerEvents: 'none'
-    });
+  const hostElement = document.createElement('div');
+  hostElement.id = hostId;
+  onHostCreated?.(hostElement);
+  vueAppHost = hostElement;
+  hostElement.classList.add('notranslate');
 
-    const shadowRoot = hostElement.attachShadow({ mode: 'open' });
-    const appContainer = document.createElement('div');
-    appContainer.id = UI_HOST_IDS.APP_CONTAINER;
-    appContainer.classList.add('notranslate');
+  // Apply layout-neutral inline styles before insertion.
+  Object.assign(hostElement.style, {
+    position: 'fixed',
+    width: '0',
+    height: '0',
+    overflow: 'visible',
+    top: '0',
+    left: '0',
+    zIndex: '2147483647',
+    margin: '0',
+    padding: '0',
+    border: 'none',
+    pointerEvents: 'none'
+  });
 
-    const resetStyles = document.createElement('style');
-    resetStyles.textContent = `
+  const shadowRoot = hostElement.attachShadow({ mode: 'open' });
+  const appContainer = document.createElement('div');
+  appContainer.id = UI_HOST_IDS.APP_CONTAINER;
+  appContainer.classList.add('notranslate');
+
+  const resetStyles = document.createElement('style');
+  resetStyles.textContent = `
       :host {
         display: block !important;
         inset: 0 auto auto 0 !important;
@@ -294,45 +378,49 @@ async function createMountPoint() {
       #${UI_HOST_IDS.APP_CONTAINER} > * { 
         pointer-events: none; 
       }
-    `;
-    shadowRoot.appendChild(resetStyles);
+  `;
+  shadowRoot.appendChild(resetStyles);
 
-    const appStyles = document.createElement('style');
-    appStyles.textContent = contentAppStyles;
-    shadowRoot.appendChild(appStyles);
+  const appStyles = document.createElement('style');
+  appStyles.textContent = contentAppStyles;
+  shadowRoot.appendChild(appStyles);
 
-    if (allComponentStyles) {
-      const componentStylesElement = document.createElement('style');
-      componentStylesElement.id = 'vue-sfc-automated-styles';
-      componentStylesElement.textContent = allComponentStyles;
-      shadowRoot.appendChild(componentStylesElement);
-    }
-
-    shadowRoot.appendChild(appContainer);
-    // Root-level append avoids body-level containing blocks; the promotion check
-    // below handles fixed-position containing blocks established by root CSS.
-    document.documentElement.appendChild(hostElement);
+  if (allComponentStyles) {
+    const componentStylesElement = document.createElement('style');
+    componentStylesElement.id = 'vue-sfc-automated-styles';
+    componentStylesElement.textContent = allComponentStyles;
+    shadowRoot.appendChild(componentStylesElement);
   }
 
+  shadowRoot.appendChild(appContainer);
+  // Root-level append avoids body-level containing blocks; the promotion check
+  // below handles fixed-position containing blocks established by root CSS.
+  document.documentElement.appendChild(hostElement);
+
   ensureRootHostPromotion(hostElement);
-  const shadowRoot = hostElement.shadowRoot;
   shadowRoot.addEventListener('focusin', stopFocusInPropagation);
   return shadowRoot.getElementById(UI_HOST_IDS.APP_CONTAINER);
 }
 
 export function cleanupVueApp() {
-  const hostElement = document.getElementById(UI_HOST_IDS.MAIN) || document.getElementById(UI_HOST_IDS.IFRAME);
-  stopRootHostPromotionWatch();
+  mountGeneration += 1;
+  const loadHost = activeVueAppLoad?.host;
+  activeVueAppLoad?.cancel();
+  activeVueAppLoad = null;
+  vueAppLoadPromise = null;
+  const hostElement = loadHost || vueAppHost;
+  stopRootHostPromotionWatch(hostElement);
+  textFieldIconUIReady = false;
   try {
     vueApp?.unmount();
   } catch (error) {
     logger.error('Error cleaning up Vue app:', error);
   } finally {
     vueApp = null;
-    pinia = null;
+    vueAppHost = null;
     promotedRootHost = null;
-    hostElement?.remove();
+    removeMountHost(hostElement);
   }
 }
 
-export default { loadVueApp, cleanupVueApp };
+export default { loadVueApp, loadTextFieldIconUI, cleanupVueApp };

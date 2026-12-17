@@ -154,6 +154,39 @@ describe('useContentAppLifecycle', () => {
 
     expect(applyThemeMock).toHaveBeenCalledWith('light', mainHost);
   });
+
+  it('does not install general listeners after unmount during async initialization', async () => {
+    const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
+    let resolveManager;
+    getSelectElementNotificationManager.mockImplementationOnce(
+      () => new Promise(resolve => { resolveManager = resolve; })
+    );
+    const tracker = { addEventListener: vi.fn() };
+    const settingsStore = {
+      isInitialized: true,
+      settings: {},
+      isDarkTheme: false,
+    };
+    const Harness = defineComponent({
+      setup() {
+        useContentAppLifecycle({
+          settingsStore,
+          tracker,
+          updateToastRTL: vi.fn().mockResolvedValue(undefined),
+          onNavigationCleanup: vi.fn(),
+        });
+        return () => null;
+      },
+    });
+
+    const wrapper = mount(Harness);
+    await vi.waitFor(() => expect(resolveManager).toBeDefined());
+    wrapper.unmount();
+    resolveManager({ cleanup: vi.fn() });
+    await flushPromises();
+
+    expect(tracker.addEventListener).not.toHaveBeenCalled();
+  });
 });
 
 describe('Container styling and theme isolation', () => {

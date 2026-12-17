@@ -32,6 +32,7 @@ export function useContentAppLifecycle({
 }) {
   let toastIntegration = null;
   let selectElementNotificationManager = null;
+  let isMounted = false;
 
   const getHostElement = () => document.getElementById(UI_HOST_IDS.MAIN) || document.getElementById(UI_HOST_IDS.IFRAME);
 
@@ -158,12 +159,15 @@ export function useContentAppLifecycle({
   };
 
   onMounted(async () => {
+    isMounted = true;
     await initializeApp();
+    if (!isMounted) return;
     setupGeneralListeners();
     logger.debug('ContentApp Lifecycle: initialization complete');
   });
 
   onUnmounted(async () => {
+    isMounted = false;
     logger.info('ContentApp Lifecycle: unmounting component');
 
     // Shutdown toast integration

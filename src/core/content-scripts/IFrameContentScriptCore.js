@@ -297,6 +297,12 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
     return await loadFeatureOnDemand(featureName);
   };
 
+  core.ensureTextFieldIconUI = async function() {
+    if (this.tinyFrame) return false;
+    const { loadTextFieldIconUI } = await import('./chunks/lazy-vue-app.js');
+    return await loadTextFieldIconUI(this);
+  };
+
   core.injectMainDOMStyles = function(css, id = 'translate-it-main-dom-styles') {
     if (css && id) {
       this.injectStyles(css, id);

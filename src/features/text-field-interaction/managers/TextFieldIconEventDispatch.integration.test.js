@@ -84,6 +84,10 @@ vi.mock('@/core/extensionContext.js', () => ({
 
 vi.mock('@/utils/UtilsFactory.js', () => ({
   utilsFactory: {
+    getI18nUtils: vi.fn(async () => {
+      const { createI18n } = await import('vue-i18n');
+      return { i18nPlugin: createI18n({ legacy: false, locale: 'en', messages: { en: {} } }) };
+    }),
     getBrowserUtils: vi.fn(async () => ({
       detectSite: () => 'default',
       Site: { Youtube: 'youtube' },
@@ -101,19 +105,19 @@ vi.mock('../utils/PositionCalculator.js', () => ({
   },
 }));
 
-vi.mock('../utils/ElementAttachment.js', () => ({
-  ElementAttachment: class {
-    attach() {}
-    detach() {}
+vi.mock('../config/positioning.js', () => ({
+  textFieldIconConfig: {
+    detection: { authKeywords: [] },
+    positioning: { defaultPositioningMode: 'absolute' },
+    attachment: { resizeObserver: { enabled: false }, intersectionObserver: { enabled: false } },
   },
 }));
 
-vi.mock('../config/positioning.js', () => ({
-  textFieldIconConfig: { detection: { authKeywords: [] } },
-}));
-
 vi.mock('@/features/exclusion/core/ExclusionChecker.js', () => ({
-  ExclusionChecker: { getInstance: vi.fn(() => ({ isFeatureAllowed: vi.fn(() => Promise.resolve(true)) })) },
+  ExclusionChecker: { getInstance: vi.fn(() => ({
+    initialize: vi.fn().mockResolvedValue(undefined),
+    isFeatureAllowed: vi.fn(() => Promise.resolve(true)),
+  })) },
 }));
 
 vi.mock('@/shared/services/ElementDetectionService.js', () => ({
@@ -122,7 +126,10 @@ vi.mock('@/shared/services/ElementDetectionService.js', () => ({
 
 vi.mock('@/shared/managers/SettingsManager.js', () => ({
   settingsManager: {
-    get: vi.fn((_key, fallback) => fallback),
+    get: vi.fn((key, fallback) => (
+      key === 'EXTENSION_ENABLED' || key === 'TRANSLATE_ON_TEXT_FIELDS' ? true : fallback
+    )),
+    isExtensionEnabled: vi.fn(() => true),
     onChange: vi.fn(() => vi.fn()),
   },
 }));
@@ -144,10 +151,79 @@ vi.mock('../stores/textFieldInteraction.js', () => ({
 }));
 
 vi.mock('@/composables/core/useResourceTracker.js', () => ({
-  useResourceTracker: vi.fn(() => ({
-    addEventListener: vi.fn(),
-  })),
+  useResourceTracker: vi.fn(() => {
+    const disposers = [];
+    return {
+      addEventListener: (target, event, handler) => {
+        const unsubscribe = target.on(event, handler);
+        if (unsubscribe) disposers.push(unsubscribe);
+      },
+      trackResource: vi.fn(),
+      cleanup: () => disposers.splice(0).forEach(dispose => dispose()),
+    };
+  }),
 }));
+
+vi.mock('@/composables/shared/useUnifiedI18n.js', () => ({
+  useUnifiedI18n: () => ({ t: key => key }),
+}));
+
+vi.mock('@/store/modules/mobile.js', () => ({
+  useMobileStore: () => ({ isFullscreen: false }),
+}));
+
+vi.mock('@/features/settings/stores/settings.js', () => ({
+  useSettingsStore: () => ({ isInitialized: true, isDarkTheme: false, settings: {} }),
+}));
+
+vi.mock('@/apps/content/composables/useContentAppLocalization.js', () => ({
+  useContentAppLocalization: () => ({ toastRTL: false, updateToastRTL: vi.fn() }),
+}));
+
+vi.mock('@/apps/content/composables/useContentAppUIState.js', async () => {
+  const { ref } = await import('vue');
+  return {
+    useContentAppUIState: () => ({
+      isTopFrame: false, shouldShowGlobalUI: ref(false), isSelectModeActive: ref(false),
+      isScreenCaptureActive: ref(false), isFullscreen: ref(false), isExtensionEnabled: ref(true),
+      showDesktopFab: ref(false), showMobileFab: ref(false), isMobileUI: ref(false),
+    }),
+  };
+});
+
+vi.mock('@/apps/content/composables/useContentAppNotifications.js', () => ({
+  useContentAppNotifications: vi.fn(),
+}));
+
+vi.mock('@/apps/content/composables/useContentAppPageTranslation.js', () => ({
+  useContentAppPageTranslation: vi.fn(),
+}));
+
+vi.mock('@/apps/content/composables/useContentAppLifecycle.js', () => ({
+  useContentAppLifecycle: vi.fn(),
+}));
+
+vi.mock('@/apps/content/composables/useDesktopFabVisibility.js', async () => {
+  const { ref } = await import('vue');
+  return {
+    useDesktopFabVisibility: () => ({
+      isReady: ref(false), isDismissed: ref(false), dismiss: vi.fn(), setChildPresence: vi.fn(),
+      getStatus: vi.fn(), setOverride: vi.fn(),
+    }),
+  };
+});
+
+vi.mock('@/features/windows/composables/useWindowsManager.js', async () => {
+  const { ref } = await import('vue');
+  return {
+    useWindowsManager: () => ({
+      translationWindows: ref([]), translationIcons: ref([]),
+      onTranslationIconClick: vi.fn(), onTranslationWindowClose: vi.fn(),
+      onTranslationWindowSpeak: vi.fn(), onTranslationIconClose: vi.fn(),
+      setupEventListeners: vi.fn(), cleanupEventListeners: vi.fn(),
+    }),
+  };
+});
 
 import { pageEventBus } from '@/core/PageEventBus.js';
 import { useContentAppTextFieldIcons } from '@/apps/content/composables/useContentAppTextFieldIcons.js';
@@ -231,9 +307,148 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledTimes(1);
   });
 
+  it('lazily mounts iframe UI and renders the first focused field icon through the real event bus', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { IFrameContentScriptCore } = await import('@/core/content-scripts/IFrameContentScriptCore.js');
+    const { cleanupVueApp } = await import('@/core/content-scripts/chunks/lazy-vue-app.js');
+    const { interactionCoordinator } = await import('@/core/content-scripts/InteractionCoordinator.js');
+    const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    const core = IFrameContentScriptCore();
+    const ensureTextFieldIconUI = vi.spyOn(core, 'ensureTextFieldIconUI');
+    const emittedFieldIcons = [];
+    const stopListening = pageEventBus.on('add-field-icon', detail => emittedFieldIcons.push(detail));
+    const field = document.body.appendChild(document.createElement('textarea'));
+    window.translateItContentCore = core;
+    const featureManager = FeatureManager.getInstance();
+    await featureManager.initialize();
+
+    try {
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).toBeNull();
+      await interactionCoordinator.initialize();
+      field.focus();
+      await vi.waitFor(() => expect(featureManager.isFeatureActive('textFieldIcon')).toBe(true));
+      const handler = featureManager.getFeatureHandler('textFieldIcon');
+      expect(document.activeElement).toBe(field);
+      expect(window.pageEventBus).toBe(pageEventBus);
+      expect(pageEventBus.wrappedCallbacks.get('add-field-icon')?.size).toBeGreaterThan(0);
+      const host = document.getElementById(UI_HOST_IDS.IFRAME);
+      expect(host).not.toBeNull();
+      await vi.waitFor(() => expect(emittedFieldIcons).toHaveLength(1));
+      expect(emittedFieldIcons[0].targetElement).toBe(field);
+      expect(emittedFieldIcons[0].targetElement.isConnected).toBe(true);
+      await vi.waitFor(() => expect(handler.textFieldIconManager.activeIcons.has(field)).toBe(true));
+      await vi.waitFor(() => expect(host.shadowRoot.querySelector(`.ti-field-icon[data-id="${emittedFieldIcons[0].id}"]`)).not.toBeNull());
+      const attachment = handler.textFieldIconManager.iconAttachments.get(emittedFieldIcons[0].id);
+      expect(attachment.isAttached).toBe(true);
+      expect(handler.textFieldIconManager.activeIcons.get(field).visible).toBe(true);
+      expect(host.shadowRoot.querySelector(`.ti-field-icon[data-id="${emittedFieldIcons[0].id}"]`).isConnected).toBe(true);
+      expect(host.shadowRoot.querySelectorAll('.ti-field-icon')).toHaveLength(1);
+      expect(document.querySelectorAll(`#${UI_HOST_IDS.IFRAME}`)).toHaveLength(1);
+      const iconListenerCount = pageEventBus.wrappedCallbacks.get('add-field-icon').size;
+      field.blur();
+      field.focus();
+      await vi.waitFor(() => expect(document.activeElement).toBe(field));
+      expect(ensureTextFieldIconUI).toHaveBeenCalledOnce();
+      expect(pageEventBus.wrappedCallbacks.get('add-field-icon').size).toBe(iconListenerCount);
+      expect(host.shadowRoot.querySelectorAll('.ti-field-icon')).toHaveLength(1);
+      expect(handler.isActive).toBe(true);
+      expect(emittedFieldIcons).toHaveLength(1);
+      expect(core.vueLoaded).toBe(false);
+    } finally {
+      await featureManager.deactivateFeature('textFieldIcon');
+      interactionCoordinator.cleanup();
+      cleanupVueApp();
+      field.remove();
+      stopListening();
+      delete window.translateItContentCore;
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('does not admit a text-field handler invalidated while iframe UI prerequisites are pending', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { IFrameContentScriptCore } = await import('@/core/content-scripts/IFrameContentScriptCore.js');
+    const { cleanupVueApp } = await import('@/core/content-scripts/chunks/lazy-vue-app.js');
+    const { interactionCoordinator } = await import('@/core/content-scripts/InteractionCoordinator.js');
+    const { FeatureManager } = await import('@/core/managers/content/FeatureManager.js');
+    const { utilsFactory } = await import('@/utils/UtilsFactory.js');
+    const { isFeatureLoaded } = await import('@/core/content-scripts/chunks/lazy-features.js');
+    const core = IFrameContentScriptCore();
+    window.translateItContentCore = core;
+    const emittedFieldIcons = [];
+    const stopListening = pageEventBus.on('add-field-icon', detail => emittedFieldIcons.push(detail));
+    const featureManager = FeatureManager.getInstance();
+    await featureManager.initialize();
+    const requestActivation = featureManager.requestFeatureActivation.bind(featureManager);
+    let activationPromise;
+    const requestSpy = vi.spyOn(featureManager, 'requestFeatureActivation').mockImplementation((...args) => {
+      activationPromise = requestActivation(...args);
+      return activationPromise;
+    });
+    let resolveI18n;
+    utilsFactory.getI18nUtils.mockImplementationOnce(() => new Promise(resolve => { resolveI18n = resolve; }));
+    const field = document.body.appendChild(document.createElement('textarea'));
+
+    try {
+      await interactionCoordinator.initialize();
+      field.focus();
+      await vi.waitFor(() => expect(resolveI18n).toBeDefined());
+      expect(activationPromise).toBeDefined();
+
+      await featureManager.deactivateFeature('textFieldIcon');
+      const { createI18n } = await import('vue-i18n');
+      resolveI18n({ i18nPlugin: createI18n({ legacy: false, locale: 'en', messages: { en: {} } }) });
+      await activationPromise;
+
+      expect(featureManager.isFeatureActive('textFieldIcon')).toBe(false);
+      expect(featureManager.getFeatureHandler('textFieldIcon')).toBeUndefined();
+      expect(isFeatureLoaded('textFieldIcon')).toBe(false);
+      expect(emittedFieldIcons).toHaveLength(0);
+      expect(core.vueLoaded).toBe(false);
+    } finally {
+      await featureManager.deactivateFeature('textFieldIcon');
+      interactionCoordinator.cleanup();
+      cleanupVueApp();
+      requestSpy.mockRestore();
+      field.remove();
+      stopListening();
+      delete window.translateItContentCore;
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('fails the real scoped loader closed without a page bus and succeeds after restoration', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const previousBus = window.pageEventBus;
+    const { IFrameContentScriptCore } = await import('@/core/content-scripts/IFrameContentScriptCore.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    const core = IFrameContentScriptCore();
+    try {
+      window.pageEventBus = null;
+      await expect(core.ensureTextFieldIconUI()).resolves.toBe(false);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).toBeNull();
+      expect(core.vueLoaded).toBe(false);
+
+      window.pageEventBus = pageEventBus;
+      await expect(core.ensureTextFieldIconUI()).resolves.toBe(true);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).not.toBeNull();
+      expect(core.vueLoaded).toBe(false);
+    } finally {
+      const { cleanupVueApp } = await import('@/core/content-scripts/chunks/lazy-vue-app.js');
+      cleanupVueApp();
+      window.pageEventBus = previousBus;
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
   it('accepts only connected add-field-icon targets owned by this document', () => {
-    const previousPageEventBus = window.pageEventBus;
-    window.pageEventBus = {};
     const listeners = new Map();
     const icon = withSetup(() => useContentAppTextFieldIcons({
       addEventListener: (_target, event, handler) => listeners.set(event, handler),
@@ -253,7 +468,36 @@ describe('TextFieldIconManager event dispatch characterization', () => {
 
     expect(icon.activeIcons.value.map(({ id }) => id)).toEqual(['shadow']);
     host.remove();
-    window.pageEventBus = previousPageEventBus;
+  });
+
+  it('does not acknowledge an unusable bus or retain partial listeners after registration failure', () => {
+    const previousBus = window.pageEventBus;
+    const ready = vi.fn();
+    const busCounts = ['add-field-icon', 'remove-field-icon', 'remove-all-field-icons']
+      .map(event => pageEventBus.wrappedCallbacks.get(event)?.size || 0);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    window.pageEventBus = null;
+    withSetup(() => useContentAppTextFieldIcons({ addEventListener: vi.fn() }, ready));
+    expect(ready).not.toHaveBeenCalled();
+    apps.pop()?.unmount();
+
+    window.pageEventBus = pageEventBus;
+    const tracker = {
+      addEventListener(target, event, handler) {
+        target.on(event, handler);
+        if (event === 'remove-field-icon') throw new Error('listener registration failed');
+      },
+    };
+    const failedMount = withSetup(() => useContentAppTextFieldIcons(tracker, ready));
+    expect(failedMount).toBeDefined();
+    expect(ready).not.toHaveBeenCalled();
+    expect(['add-field-icon', 'remove-field-icon', 'remove-all-field-icons']
+      .map(event => pageEventBus.wrappedCallbacks.get(event)?.size || 0)).toEqual(busCounts);
+
+    apps.pop()?.unmount();
+    window.pageEventBus = previousBus;
+    consoleError.mockRestore();
   });
 
   it('characterizes direct window dispatch through PageEventBus listener', async () => {

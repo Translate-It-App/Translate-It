@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('vue', () => ({
-  createApp: vi.fn(() => ({ use: vi.fn(), mount: vi.fn(), unmount: vi.fn() }))
+  createApp: vi.fn((_component, props) => ({
+    use: vi.fn(),
+    mount: vi.fn(() => props?.onTextFieldIconsReady?.()),
+    unmount: vi.fn(),
+  }))
 }));
 
 vi.mock('pinia', () => ({
@@ -88,6 +92,143 @@ describe('loadVueApp idempotence', () => {
     await loadVueApp(core);
     expect(createApp).toHaveBeenCalledTimes(1);
     expect(core.dispatchEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent scoped mounts and leaves generic Vue state untouched', async () => {
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const core = makeCore();
+    const first = loadTextFieldIconUI(core);
+    const second = loadTextFieldIconUI(core);
+    expect(createApp).toHaveBeenCalledOnce();
+    expect(core.vueLoaded).toBe(false);
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(core.vueLoaded).toBe(false);
+    expect(createApp.mock.results[0].value.mount).toHaveBeenCalledOnce();
+    await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
+  });
+
+  it('fails closed and retries when the mounted app does not acknowledge listeners', async () => {
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const unacknowledgedApp = { use: vi.fn(), mount: vi.fn(), unmount: vi.fn() };
+    createApp.mockImplementationOnce(() => unacknowledgedApp);
+    const core = makeCore();
+
+    await expect(loadTextFieldIconUI(core)).resolves.toBe(false);
+    expect(core.vueLoaded).toBe(false);
+    expect(document.getElementById(HOST_ID)).toBeNull();
+    expect(unacknowledgedApp.unmount).toHaveBeenCalledOnce();
+
+    await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
+    expect(createApp).toHaveBeenCalledTimes(2);
+    expect(core.vueLoaded).toBe(false);
+  });
+
+  it('preserves an existing iframe host ID conflict and retries after it is removed', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    const websiteElement = document.createElement('div');
+    websiteElement.id = UI_HOST_IDS.IFRAME;
+    document.documentElement.appendChild(websiteElement);
+    const core = makeCore();
+
+    try {
+      await expect(loadTextFieldIconUI(core)).rejects.toThrow(/host ID .* already in use/);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).toBe(websiteElement);
+      expect(websiteElement.isConnected).toBe(true);
+      expect(core.vueLoaded).toBe(false);
+
+      websiteElement.remove();
+      await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).not.toBe(websiteElement);
+    } finally {
+      websiteElement.remove();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('removes a scoped iframe host when app.mount throws, then allows retry', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    const failedApp = { use: vi.fn(), mount: vi.fn(() => { throw new Error('mount failed'); }), unmount: vi.fn() };
+    createApp.mockImplementationOnce(() => failedApp);
+    const core = makeCore();
+
+    try {
+      await expect(loadTextFieldIconUI(core)).rejects.toThrow('mount failed');
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).toBeNull();
+      expect(core.vueLoaded).toBe(false);
+      expect(failedApp.unmount).toHaveBeenCalledOnce();
+
+      await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).not.toBeNull();
+      expect(core.vueLoaded).toBe(false);
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('does not let stale mount cleanup remove a replacement iframe host', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI, cleanupVueApp } = await import('./lazy-vue-app.js');
+    const { UI_HOST_IDS } = await import('@/shared/constants/ui.js');
+    let replacementHost;
+    const staleApp = {
+      use: vi.fn(),
+      mount: vi.fn(() => {
+        cleanupVueApp();
+        replacementHost = document.createElement('div');
+        replacementHost.id = UI_HOST_IDS.IFRAME;
+        document.documentElement.appendChild(replacementHost);
+      }),
+      unmount: vi.fn(),
+    };
+    createApp.mockImplementationOnce(() => staleApp);
+    const core = makeCore();
+
+    try {
+      await expect(loadTextFieldIconUI(core)).resolves.toBe(false);
+      expect(replacementHost).toBeTruthy();
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).toBe(replacementHost);
+
+      replacementHost.remove();
+      await expect(loadTextFieldIconUI(core)).resolves.toBe(true);
+      expect(document.getElementById(UI_HOST_IDS.IFRAME)).not.toBe(replacementHost);
+    } finally {
+      replacementHost?.remove();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('does not let an invalidated prerequisite mount or acknowledge over a replacement mount', async () => {
+    const { utilsFactory } = await import('@/utils/UtilsFactory.js');
+    const { loadTextFieldIconUI, cleanupVueApp } = await import('./lazy-vue-app.js');
+    let resolveI18n;
+    utilsFactory.getI18nUtils.mockImplementationOnce(() => new Promise(resolve => { resolveI18n = resolve; }));
+    const staleLoad = loadTextFieldIconUI(makeCore());
+    await vi.waitFor(() => expect(resolveI18n).toBeDefined());
+
+    cleanupVueApp();
+    await expect(staleLoad).resolves.toBe(false);
+    const currentCore = makeCore();
+    await expect(loadTextFieldIconUI(currentCore)).resolves.toBe(true);
+    const currentHost = document.getElementById(HOST_ID);
+    resolveI18n({ i18nPlugin: {} });
+
+    await Promise.resolve();
+    expect(document.getElementById(HOST_ID)).toBe(currentHost);
+    await expect(loadTextFieldIconUI(currentCore)).resolves.toBe(true);
   });
 
   it.each(['layout', 'layout style', 'paint', 'content', 'strict'])(

@@ -241,9 +241,17 @@ describe('Vue infrastructure frame contract', () => {
     }
   });
 
-  it('iframe content core does not expose Vue loading', () => {
+  it('iframe core exposes only text-field-scoped UI loading', () => {
     const core = IFrameContentScriptCore();
     expect(core.loadVueApp).toBeUndefined();
+    expect(typeof core.ensureTextFieldIconUI).toBe('function');
+    expect(core.vueLoaded).toBe(false);
+  });
+
+  it('tiny iframe core refuses an explicit Vue load', async () => {
+    const core = IFrameContentScriptCore({ tinyFrame: true });
+    expect(core.loadVueApp).toBeUndefined();
+    expect(await core.ensureTextFieldIconUI()).toBe(false);
     expect(core.vueLoaded).toBe(false);
   });
 
@@ -268,12 +276,12 @@ describe('Vue infrastructure frame contract', () => {
     });
   });
 
-  it('iframe loadFeature("vue") resolves null without mounting Vue', async () => {
+  it('iframe generic Vue feature request remains unavailable and does not mount UI', async () => {
     const iframeCore = IFrameContentScriptCore();
+    const ensureTextFieldIconUI = vi.spyOn(iframeCore, 'ensureTextFieldIconUI');
     window.translateItContentCore = iframeCore;
-
-    const result = await iframeCore.loadFeature('vue');
-
-    expect(result).toBeNull();
+    expect(await iframeCore.loadFeature('vue')).toBeNull();
+    expect(ensureTextFieldIconUI).not.toHaveBeenCalled();
+    expect(iframeCore.vueLoaded).toBe(false);
   });
 });

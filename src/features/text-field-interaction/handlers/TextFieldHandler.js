@@ -60,6 +60,18 @@ export class TextFieldHandler extends ResourceTracker {
 
     try {
       logger.debug('Activating TextFieldHandler');
+      const activationRevision = this.featureManager?._getFeatureRevision?.('textFieldIcon');
+
+      // Iframes load their UI only for this feature; wait until its event
+      // consumer is mounted before the icon manager can emit registrations.
+      if (window !== window.top) {
+        const ensureTextFieldIconUI = window.translateItContentCore?.ensureTextFieldIconUI;
+        if (typeof ensureTextFieldIconUI !== 'function' || !await ensureTextFieldIconUI.call(window.translateItContentCore)) {
+          throw new Error('Iframe text-field icon UI did not become ready');
+        }
+        if (activationRevision !== undefined
+            && this.featureManager?._getFeatureRevision?.('textFieldIcon') !== activationRevision) return false;
+      }
 
       // Initialize text field icon manager
       this.textFieldIconManager = TextFieldIconManager.getInstance();

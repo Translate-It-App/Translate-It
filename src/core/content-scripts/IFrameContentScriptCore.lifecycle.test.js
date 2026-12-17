@@ -230,6 +230,19 @@ describe('IFrameContentScriptCore lifecycle', () => {
     expect(messageCalls.length).toBe(1);
   });
 
+  it('normal idle iframe initialization does not eagerly mount Vue UI', async () => {
+    mocks.check.mockResolvedValue(false);
+    const { IFrameContentScriptCore } = await import('./IFrameContentScriptCore.js');
+    const core = new IFrameContentScriptCore();
+    const ensureTextFieldIconUI = vi.spyOn(core, 'ensureTextFieldIconUI');
+
+    await expect(core.initializeCritical()).resolves.toBe(true);
+
+    expect(ensureTextFieldIconUI).not.toHaveBeenCalled();
+    expect(core.vueLoaded).toBe(false);
+    expect(document.getElementById('translate-it-host-iframe')).toBeNull();
+  });
+
   it.each(['about:blank', 'about:srcdoc'])(
     'starts the allowed runtime for non-excluded %s subframes',
     async (url) => {

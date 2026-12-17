@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { TextFieldHandler } from './TextFieldHandler.js';
+import { TextFieldIconManager } from '../managers/TextFieldIconManager.js';
 
 // Mock dependencies
 vi.mock('../managers/TextFieldIconManager.js', () => ({
@@ -67,6 +68,116 @@ describe('TextFieldHandler', () => {
     expect(handler.textFieldIconManager).toBeDefined();
     expect(handler.doubleClickHandler).toBeDefined();
     expect(handler.doubleClickHandler.activate).toHaveBeenCalled();
+  });
+
+  it('waits for iframe UI readiness before initializing the icon manager', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    let resolveReady;
+    const ready = new Promise(resolve => { resolveReady = () => resolve(true); });
+    const ensureTextFieldIconUI = vi.fn(() => ready);
+    window.translateItContentCore = { ensureTextFieldIconUI };
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    try {
+      const activation = handler.activate();
+      await vi.waitFor(() => expect(ensureTextFieldIconUI).toHaveBeenCalledOnce());
+      expect(handler.textFieldIconManager).toBeNull();
+      resolveReady();
+      expect(await activation).toBe(true);
+      expect(handler.textFieldIconManager).not.toBeNull();
+      expect(handler.isActive).toBe(true);
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+      delete window.translateItContentCore;
+    }
+  });
+
+  it('does not activate or create icon state when iframe UI readiness fails', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const ensureTextFieldIconUI = vi.fn().mockResolvedValue(false);
+    window.translateItContentCore = { ensureTextFieldIconUI };
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    try {
+      expect(await handler.activate()).toBe(false);
+      expect(handler.isActive).toBe(false);
+      expect(handler.textFieldIconManager).toBeNull();
+      expect(TextFieldIconManager.getInstance).not.toHaveBeenCalled();
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+      delete window.translateItContentCore;
+    }
+  });
+
+  it('can retry activation after an earlier readiness failure', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const ensureTextFieldIconUI = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    window.translateItContentCore = { ensureTextFieldIconUI };
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    try {
+      expect(await handler.activate()).toBe(false);
+      expect(handler.textFieldIconManager).toBeNull();
+      expect(await handler.activate()).toBe(true);
+      expect(ensureTextFieldIconUI).toHaveBeenCalledTimes(2);
+      expect(handler.textFieldIconManager).not.toBeNull();
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+      delete window.translateItContentCore;
+    }
+  });
+
+  it('reconciles only the current field if focus changes while iframe readiness is pending', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    let resolveReady;
+    const ensureTextFieldIconUI = vi.fn(() => new Promise(resolve => { resolveReady = () => resolve(true); }));
+    window.translateItContentCore = { ensureTextFieldIconUI };
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const first = document.body.appendChild(document.createElement('textarea'));
+    const second = document.body.appendChild(document.createElement('textarea'));
+    try {
+      first.focus();
+      const activation = handler.activate();
+      await vi.waitFor(() => expect(ensureTextFieldIconUI).toHaveBeenCalledOnce());
+      expect(document.activeElement).toBe(first);
+      second.focus();
+      expect(document.activeElement).toBe(second);
+      resolveReady();
+      expect(await activation).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(handler.textFieldIconManager.processEditableElement).toHaveBeenCalledTimes(1);
+      expect(handler.textFieldIconManager.processEditableElement.mock.calls[0][0]).toBe(second);
+    } finally {
+      first.remove();
+      second.remove();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+      delete window.translateItContentCore;
+    }
+  });
+
+  it('does not process a field blurred while iframe readiness is pending', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    let resolveReady;
+    const ensureTextFieldIconUI = vi.fn(() => new Promise(resolve => { resolveReady = () => resolve(true); }));
+    window.translateItContentCore = { ensureTextFieldIconUI };
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const field = document.body.appendChild(document.createElement('textarea'));
+    try {
+      field.focus();
+      const activation = handler.activate();
+      await vi.waitFor(() => expect(ensureTextFieldIconUI).toHaveBeenCalledOnce());
+      field.blur();
+      resolveReady();
+      expect(await activation).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(handler.textFieldIconManager.processEditableElement).not.toHaveBeenCalled();
+    } finally {
+      field.remove();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+      delete window.translateItContentCore;
+    }
   });
 
   it('should deactivate and cleanup', async () => {

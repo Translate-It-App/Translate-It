@@ -186,6 +186,10 @@ import { useContentAppPageTranslation } from './composables/useContentAppPageTra
 import { useContentAppLifecycle } from './composables/useContentAppLifecycle.js';
 import { useDesktopFabVisibility } from './composables/useDesktopFabVisibility.js';
 
+const props = defineProps({
+  onTextFieldIconsReady: { type: Function, default: null },
+});
+
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'ContentApp');
 
 // Localization helper for template (Standard project approach)
@@ -290,7 +294,7 @@ const {
   onIconClick,
   onIconFocus,
   onIconPositionUpdated
-} = useContentAppTextFieldIcons(tracker);
+} = useContentAppTextFieldIcons(tracker, props.onTextFieldIconsReady);
 
 // 6. WindowsManager (Translation Windows & Icons)
 const {
