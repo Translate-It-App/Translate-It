@@ -438,17 +438,20 @@ describe('PositionCalculator', () => {
       [target, sibling, overlay].forEach(el => {
         el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
       });
-      const rootQuery = vi.fn(() => [slot]);
+      const rootQuery = vi.fn(() => [target, sibling]);
       const documentQuery = vi.fn(() => [target, sibling, host]);
       Object.defineProperty(root, 'elementsFromPoint', { configurable: true, value: rootQuery });
       Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: documentQuery });
 
       expect(target.assignedSlot).toBe(slot);
       expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      rootQuery.mockReturnValue([overlay, target, sibling]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      rootQuery.mockReturnValue([target, sibling]);
       documentQuery.mockReturnValue([overlay, target, sibling, host]);
       expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
-      expect(rootQuery).toHaveBeenCalledTimes(2);
-      expect(documentQuery).toHaveBeenCalledTimes(2);
+      expect(rootQuery).toHaveBeenCalledTimes(3);
+      expect(documentQuery).toHaveBeenCalledTimes(3);
 
       delete document.elementsFromPoint;
       host.remove();
@@ -483,6 +486,7 @@ describe('PositionCalculator', () => {
       const innerHost = document.createElement('div');
       const target = document.createElement('div');
       const sibling = document.createElement('div');
+      const overlay = document.createElement('button');
       const outerSlot = document.createElement('slot');
       const innerSlot = document.createElement('slot');
       outerHost.append(innerHost);
@@ -492,11 +496,11 @@ describe('PositionCalculator', () => {
       const innerRoot = innerHost.attachShadow({ mode: 'open' });
       outerRoot.append(outerSlot);
       innerRoot.append(innerSlot);
-      [target, sibling].forEach(el => {
+      [target, sibling, overlay].forEach(el => {
         el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
       });
-      const outerQuery = vi.fn(() => [innerHost]);
-      const innerQuery = vi.fn(() => [innerSlot]);
+      const outerQuery = vi.fn(() => [target, innerHost, sibling]);
+      const innerQuery = vi.fn(() => [target, sibling]);
       const documentQuery = vi.fn(() => [target, sibling, outerHost]);
       Object.defineProperty(outerRoot, 'elementsFromPoint', { configurable: true, value: outerQuery });
       Object.defineProperty(innerRoot, 'elementsFromPoint', { configurable: true, value: innerQuery });
@@ -505,12 +509,73 @@ describe('PositionCalculator', () => {
       expect(target.assignedSlot).toBe(innerSlot);
       expect(innerHost.assignedSlot).toBe(outerSlot);
       expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      outerQuery.mockReturnValue([outerSlot, target, innerHost, sibling]);
+      innerQuery.mockReturnValue([innerSlot, target, sibling]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      outerQuery.mockReturnValue([overlay, target, innerHost, sibling]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      expect(outerQuery).toHaveBeenCalledTimes(3);
+      expect(innerQuery).toHaveBeenCalledTimes(3);
+      expect(documentQuery).toHaveBeenCalledTimes(3);
+
+      delete document.elementsFromPoint;
+      outerHost.remove();
+    });
+
+    it('uses a slot or host representative when nested-slot stacks omit the target', () => {
+      const outerHost = document.createElement('div');
+      const innerHost = document.createElement('div');
+      const target = document.createElement('div');
+      const behind = document.createElement('div');
+      const outerSlot = document.createElement('slot');
+      const innerSlot = document.createElement('slot');
+      outerHost.append(innerHost);
+      innerHost.append(target);
+      document.body.append(outerHost, behind);
+      const outerRoot = outerHost.attachShadow({ mode: 'open' });
+      const innerRoot = innerHost.attachShadow({ mode: 'open' });
+      outerRoot.append(outerSlot);
+      innerRoot.append(innerSlot);
+      behind.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      const outerQuery = vi.fn(() => [outerHost, behind]);
+      const innerQuery = vi.fn(() => [outerHost, behind]);
+      const documentQuery = vi.fn(() => [outerHost, behind]);
+      Object.defineProperty(outerRoot, 'elementsFromPoint', { configurable: true, value: outerQuery });
+      Object.defineProperty(innerRoot, 'elementsFromPoint', { configurable: true, value: innerQuery });
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: documentQuery });
+
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
       expect(outerQuery).toHaveBeenCalledOnce();
       expect(innerQuery).toHaveBeenCalledOnce();
       expect(documentQuery).toHaveBeenCalledOnce();
 
       delete document.elementsFromPoint;
       outerHost.remove();
+    });
+
+    it('keeps the full hit stack when only an unreliable structural ancestor is present', () => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const root = host.attachShadow({ mode: 'open' });
+      const wrapper = document.createElement('section');
+      const target = document.createElement('textarea');
+      const behind = document.createElement('button');
+      wrapper.append(target);
+      root.append(wrapper, behind);
+      behind.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      Object.defineProperty(root, 'elementsFromPoint', {
+        configurable: true,
+        value: () => [wrapper, behind],
+      });
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true,
+        value: () => [host],
+      });
+
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+
+      delete document.elementsFromPoint;
+      host.remove();
     });
 
     it('ignores multiple behind hits but detects controls, positioned siblings, and transparent overlays above', () => {
