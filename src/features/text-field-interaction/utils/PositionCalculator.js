@@ -277,19 +277,23 @@ export class PositionCalculator {
     const doc = targetElement.ownerDocument;
     const x = position.left + iconSize.width / 2;
     const y = position.top + iconSize.height / 2;
-    const elementsAtPosition = new Set(doc.elementsFromPoint?.(x, y));
     const ancestors = new Set([targetElement]);
+    const stacks = [];
     const queriedRoots = new Set();
+    let documentAnchor = targetElement;
     for (let node = targetElement; node;) {
       const root = node.getRootNode?.();
       if (root?.host && root.mode === 'open' && !queriedRoots.has(root)) {
         queriedRoots.add(root);
-        for (const hit of root.elementsFromPoint?.(x, y) || []) elementsAtPosition.add(hit);
+        stacks.push({ hits: root.elementsFromPoint?.(x, y) || [], anchor: node });
       }
       node = node.assignedSlot || node.parentElement || root?.host;
       if (!node || ancestors.has(node)) break;
       ancestors.add(node);
+      if (root?.host && node === root.host && node.ownerDocument === doc && targetElement.getRootNode?.() !== doc) documentAnchor = node;
     }
+    // Each hit-test stack has its own paint order; never merge them.
+    stacks.unshift({ hits: doc.elementsFromPoint?.(x, y) || [], anchor: documentAnchor });
 
     // Filter out the target element and document/body
     const inExtensionHost = (element) => {
@@ -302,7 +306,10 @@ export class PositionCalculator {
       }
       return false;
     };
-    const collidingElements = [...elementsAtPosition].filter(el =>
+    const collidingElements = stacks.flatMap(({ hits, anchor }) => {
+      const anchorIndex = hits.indexOf(anchor);
+      return (anchorIndex < 0 ? hits : hits.slice(0, anchorIndex + 1));
+    }).filter(el =>
       !ancestors.has(el) && el !== doc.documentElement && el !== doc.body && !inExtensionHost(el) &&
       !(targetElement.contains(el) && !el.matches?.('button,input,select,textarea,[role="button"],[contenteditable]')) &&
       !el.contains?.(targetElement)

@@ -361,7 +361,7 @@ describe('PositionCalculator', () => {
       document.body.replaceChildren();
     });
 
-    it('queries each nested open shadow root once while retaining collision detection', () => {
+    it('keeps nested open-root hit order independent and queries every stack once', () => {
       const outerHost = document.createElement('div');
       document.body.append(outerHost);
       const outerRoot = outerHost.attachShadow({ mode: 'open' });
@@ -375,24 +375,223 @@ describe('PositionCalculator', () => {
       const innerAncestor = document.createElement('section');
       const innerWrapper = document.createElement('div');
       const target = document.createElement('input');
-      const obstacle = document.createElement('button');
+      const innerBehind = document.createElement('div');
+      const outerObstacle = document.createElement('button');
+      const documentOverlay = document.createElement('div');
       innerAncestor.append(innerWrapper);
       innerWrapper.append(target);
-      innerRoot.append(innerAncestor, obstacle);
-      obstacle.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
-      const outerQuery = vi.fn(() => []);
-      const innerQuery = vi.fn(() => [obstacle]);
-      const documentQuery = vi.fn(() => []);
+      innerRoot.append(innerAncestor, innerBehind);
+      outerRoot.append(outerObstacle);
+      [innerBehind, outerObstacle, documentOverlay].forEach(el => {
+        el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      });
+      const outerQuery = vi.fn(() => [innerHost]);
+      const innerQuery = vi.fn(() => [target, innerBehind]);
+      const documentQuery = vi.fn(() => [outerHost]);
       Object.defineProperty(outerRoot, 'elementsFromPoint', { configurable: true, value: outerQuery });
       Object.defineProperty(innerRoot, 'elementsFromPoint', { configurable: true, value: innerQuery });
       Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: documentQuery });
 
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      outerQuery.mockReturnValue([outerObstacle, innerHost]);
       expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
-      expect(documentQuery).toHaveBeenCalledOnce();
-      expect(outerQuery).toHaveBeenCalledOnce();
-      expect(innerQuery).toHaveBeenCalledOnce();
+      outerQuery.mockReturnValue([innerHost]);
+      documentQuery.mockReturnValue([documentOverlay, outerHost]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      expect(documentQuery).toHaveBeenCalledTimes(3);
+      expect(outerQuery).toHaveBeenCalledTimes(3);
+      expect(innerQuery).toHaveBeenCalledTimes(3);
       delete document.elementsFromPoint;
       outerHost.remove();
+    });
+
+    it('ignores transparent structural siblings behind a ChatGPT-shaped editable', () => {
+      const target = document.createElement('div');
+      target.setAttribute('contenteditable', 'true');
+      const descendant = document.createElement('span');
+      const sibling = document.createElement('div');
+      target.append(descendant);
+      document.body.append(target, sibling);
+      target.getBoundingClientRect = () => ({ left: 100, top: 100, right: 664, bottom: 152, width: 564, height: 52 });
+      descendant.getBoundingClientRect = () => ({ left: 100, top: 100, right: 664, bottom: 152, width: 564, height: 52 });
+      sibling.getBoundingClientRect = () => ({ left: 100, top: 100, right: 664, bottom: 152, width: 564, height: 52 });
+      sibling.style.background = 'transparent';
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true, value: () => [descendant, target, sibling]
+      });
+      expect(PositionCalculator.calculateOptimalPosition(target, null, { checkCollisions: true }))
+        .toMatchObject({ width: 28, height: 28 });
+      delete document.elementsFromPoint;
+      document.body.replaceChildren();
+    });
+
+    it('uses a slotted document target as the document hit-stack anchor', () => {
+      const host = document.createElement('div');
+      const slot = document.createElement('slot');
+      const target = document.createElement('div');
+      const sibling = document.createElement('div');
+      const overlay = document.createElement('button');
+      host.append(target);
+      document.body.append(host, sibling);
+      const root = host.attachShadow({ mode: 'open' });
+      root.append(slot);
+      [target, sibling, overlay].forEach(el => {
+        el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      });
+      const rootQuery = vi.fn(() => [slot]);
+      const documentQuery = vi.fn(() => [target, sibling, host]);
+      Object.defineProperty(root, 'elementsFromPoint', { configurable: true, value: rootQuery });
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: documentQuery });
+
+      expect(target.assignedSlot).toBe(slot);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      documentQuery.mockReturnValue([overlay, target, sibling, host]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      expect(rootQuery).toHaveBeenCalledTimes(2);
+      expect(documentQuery).toHaveBeenCalledTimes(2);
+
+      delete document.elementsFromPoint;
+      host.remove();
+    });
+
+    it('keeps all document hits when a slotted target or its host is missing', () => {
+      const host = document.createElement('div');
+      const slot = document.createElement('slot');
+      const target = document.createElement('div');
+      const obstacle = document.createElement('button');
+      host.append(target);
+      document.body.append(host, obstacle);
+      const root = host.attachShadow({ mode: 'open' });
+      root.append(slot);
+      obstacle.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      Object.defineProperty(root, 'elementsFromPoint', {
+        configurable: true, value: () => [slot]
+      });
+      const query = vi.fn(() => [obstacle, host]);
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: query });
+
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      query.mockReturnValue([obstacle]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+
+      delete document.elementsFromPoint;
+      host.remove();
+    });
+
+    it('keeps the document target anchor through nested slot assignments', () => {
+      const outerHost = document.createElement('div');
+      const innerHost = document.createElement('div');
+      const target = document.createElement('div');
+      const sibling = document.createElement('div');
+      const outerSlot = document.createElement('slot');
+      const innerSlot = document.createElement('slot');
+      outerHost.append(innerHost);
+      innerHost.append(target);
+      document.body.append(outerHost, sibling);
+      const outerRoot = outerHost.attachShadow({ mode: 'open' });
+      const innerRoot = innerHost.attachShadow({ mode: 'open' });
+      outerRoot.append(outerSlot);
+      innerRoot.append(innerSlot);
+      [target, sibling].forEach(el => {
+        el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      });
+      const outerQuery = vi.fn(() => [innerHost]);
+      const innerQuery = vi.fn(() => [innerSlot]);
+      const documentQuery = vi.fn(() => [target, sibling, outerHost]);
+      Object.defineProperty(outerRoot, 'elementsFromPoint', { configurable: true, value: outerQuery });
+      Object.defineProperty(innerRoot, 'elementsFromPoint', { configurable: true, value: innerQuery });
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: documentQuery });
+
+      expect(target.assignedSlot).toBe(innerSlot);
+      expect(innerHost.assignedSlot).toBe(outerSlot);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      expect(outerQuery).toHaveBeenCalledOnce();
+      expect(innerQuery).toHaveBeenCalledOnce();
+      expect(documentQuery).toHaveBeenCalledOnce();
+
+      delete document.elementsFromPoint;
+      outerHost.remove();
+    });
+
+    it('ignores multiple behind hits but detects controls, positioned siblings, and transparent overlays above', () => {
+      const target = document.createElement('div');
+      const behind = document.createElement('div');
+      const behind2 = document.createElement('div');
+      const obstacle = document.createElement('button');
+      const positioned = document.createElement('div');
+      const overlay = document.createElement('div');
+      document.body.append(target, behind, behind2, obstacle, positioned, overlay);
+      target.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      [behind, behind2, obstacle, positioned, overlay].forEach(el => {
+        el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      });
+      positioned.style.position = 'absolute';
+      overlay.style.opacity = '0';
+      overlay.style.pointerEvents = 'auto';
+      const query = vi.fn(() => [target, behind, behind2]);
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: query });
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      query.mockReturnValue([obstacle, target]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      query.mockReturnValue([positioned, target]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      query.mockReturnValue([overlay, target]);
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      delete document.elementsFromPoint;
+      document.body.replaceChildren();
+    });
+
+    it('excludes ordinary target descendants but retains interactive descendants', () => {
+      const target = document.createElement('div');
+      const ordinary = document.createElement('span');
+      const control = document.createElement('button');
+      target.append(ordinary, control);
+      document.body.append(target);
+      [target, ordinary, control].forEach(el => {
+        el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      });
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true, value: () => [ordinary, target]
+      });
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(false);
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true, value: () => [control, target]
+      });
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      delete document.elementsFromPoint;
+      target.remove();
+    });
+
+    it('fails closed when a stack anchor is missing and evaluates document and shadow orders independently', () => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const root = host.attachShadow({ mode: 'open' });
+      const target = document.createElement('div');
+      const obstacle = document.createElement('button');
+      root.append(target, obstacle);
+      target.getBoundingClientRect = obstacle.getBoundingClientRect = () => ({ left: 100, top: 100, right: 128, bottom: 128 });
+      const shadowQuery = vi.fn(() => [obstacle, target]);
+      Object.defineProperty(root, 'elementsFromPoint', { configurable: true, value: shadowQuery });
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true, value: () => [host]
+      });
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      shadowQuery.mockReturnValue([target, obstacle]);
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true, value: () => [obstacle, host]
+      });
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true, value: () => [obstacle]
+      });
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      Object.defineProperty(document, 'elementsFromPoint', {
+        configurable: true, value: () => [host]
+      });
+      shadowQuery.mockReturnValue([obstacle]); // Missing target anchor keeps every hit.
+      expect(PositionCalculator.hasCollision({ left: 100, top: 100 }, mockIconSize, target)).toBe(true);
+      delete document.elementsFromPoint;
+      host.remove();
     });
 
     it('uses the target iframe document viewport and visible field rectangle', () => {
