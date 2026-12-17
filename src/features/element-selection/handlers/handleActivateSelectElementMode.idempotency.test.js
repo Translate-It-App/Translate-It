@@ -56,6 +56,7 @@ vi.mock('@/shared/messaging/core/MessageActions.js', () => ({
   MessageActions: {
     ACTIVATE_SELECT_ELEMENT_MODE: 'activateSelectElementMode',
     DEACTIVATE_SELECT_ELEMENT_MODE: 'deactivateSelectElementMode',
+    GET_SELECT_ELEMENT_FRAME_STATE: 'getSelectElementFrameState',
     SELECT_ELEMENT_STATE_CHANGED: 'selectElementStateChanged',
   },
 }));
@@ -87,9 +88,15 @@ describe('handleActivateSelectElementMode state publication', () => {
   });
 
   it('publishes current-version activation once after response confirmation', async () => {
-    browser.tabs.sendMessage.mockImplementationOnce(async () => {
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') return undefined;
       setStateForTab(701, true);
-      return { success: true, activated: true, activationGeneration: 1 };
+      return {
+        success: true,
+        activated: true,
+        activationGeneration: message.data.activationGeneration,
+        activationEpoch: message.data.activationEpoch,
+      };
     });
 
     const response = await handleActivateSelectElementMode(
@@ -107,7 +114,9 @@ describe('handleActivateSelectElementMode state publication', () => {
   });
 
   it('does not publish authoritative state for legacy response fallback', async () => {
-    browser.tabs.sendMessage.mockResolvedValueOnce(true);
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => (
+      message.action === 'getSelectElementFrameState' ? undefined : true
+    ));
 
     const response = await handleActivateSelectElementMode(
       { data: { tabId: 701, active: true } },

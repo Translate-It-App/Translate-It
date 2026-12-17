@@ -24,6 +24,7 @@ const registry = vi.hoisted(() => {
     return {
       authorities,
       compatibilityFrames,
+      advanceSelectElementLifecycleIntent: vi.fn(),
       compensateInvalidatedActivationAttempts: vi.fn(() => Promise.resolve([])),
       getActivationEpoch: vi.fn(() => 'epoch-1'),
       getCompatibilityFrames: vi.fn(tabId => new Map(compatibilityFrames.get(tabId) || [])),
@@ -80,6 +81,7 @@ vi.mock('webextension-polyfill', () => ({
 }));
 
 vi.mock('./selectElementStateManager.js', () => ({
+  advanceSelectElementLifecycleIntent: registry.advanceSelectElementLifecycleIntent,
   compensateInvalidatedActivationAttempts: registry.compensateInvalidatedActivationAttempts,
   getActivationEpoch: registry.getActivationEpoch,
   getCompatibilityFrames: registry.getCompatibilityFrames,

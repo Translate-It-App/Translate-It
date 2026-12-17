@@ -25,7 +25,11 @@ vi.mock('./selectElementStateManager.js', () => ({
   getActivationEpoch: vi.fn(() => 'epoch-1'),
   getActivationAttemptToken: vi.fn(() => ({})),
   getActiveSessionRevision: vi.fn(() => 0),
+  getCompatibilityFrames: vi.fn(() => new Map()),
+  getParticipants: vi.fn(() => new Map()),
+  getProvisionalCleanupFrames: vi.fn(() => []),
   getCurrentGeneration: vi.fn(() => undefined),
+  getSelectElementLifecycleIntent: vi.fn(() => 0),
   getStateForTab: vi.fn(() => ({ active: false })),
   invalidateOlderActivationAttempts: vi.fn(() => []),
   invalidateRetainedSessionRecovery: vi.fn(),
@@ -78,7 +82,8 @@ vi.mock('@/shared/logging/logger.js', () => ({
 vi.mock('@/shared/messaging/core/MessageActions.js', () => ({
   MessageActions: {
     ACTIVATE_SELECT_ELEMENT_MODE: 'ACTIVATE_SELECT_ELEMENT_MODE',
-    DEACTIVATE_SELECT_ELEMENT_MODE: 'DEACTIVATE_SELECT_ELEMENT_MODE'
+    DEACTIVATE_SELECT_ELEMENT_MODE: 'DEACTIVATE_SELECT_ELEMENT_MODE',
+    GET_SELECT_ELEMENT_FRAME_STATE: 'GET_SELECT_ELEMENT_FRAME_STATE',
   }
 }));
 
@@ -113,10 +118,24 @@ import {
 } from './selectElementStateManager.js';
 import { handleDeactivateSelectElementMode } from './handleDeactivateSelectElementMode.js';
 
+const activationCalls = () => browser.tabs.sendMessage.mock.calls.filter(([, message]) => (
+  message.action === 'ACTIVATE_SELECT_ELEMENT_MODE'
+));
+
 describe('handleActivateSelectElementMode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     createActivationGeneration.mockReturnValue(1);
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => (
+      message.action === 'GET_SELECT_ELEMENT_FRAME_STATE'
+        ? undefined
+        : {
+          success: true,
+          activated: true,
+          activationGeneration: message.data.activationGeneration,
+          activationEpoch: message.data.activationEpoch,
+        }
+    ));
     getActivationEpoch.mockReturnValue('epoch-1');
     getActivationAttemptToken.mockReturnValue({});
     getActiveSessionRevision.mockReturnValue(0);
@@ -147,25 +166,28 @@ describe('handleActivateSelectElementMode', () => {
   it('should activate mode for a specific tab', async () => {
     const message = { data: { tabId: 1, active: true } };
     const response = await handleActivateSelectElementMode(message, {});
+    const activationCall = activationCalls()[0];
 
     expect(response.success).toBe(true);
     expect(browser.tabs.sendMessage).toHaveBeenCalledWith(1, expect.objectContaining({
       action: 'ACTIVATE_SELECT_ELEMENT_MODE',
       data: expect.objectContaining({ active: true })
     }), { frameId: 0 });
-    expect(browser.tabs.sendMessage.mock.calls[0][1].data).not.toHaveProperty('activate');
-    expect(browser.tabs.sendMessage.mock.calls[0][1].data.activationGeneration).toBe(1);
-    expect(browser.tabs.sendMessage.mock.calls[0][1].data.activationEpoch).toBe('epoch-1');
+    expect(activationCall[1].data).not.toHaveProperty('activate');
+    expect(activationCall[1].data.activationGeneration).toBe(1);
+    expect(activationCall[1].data.activationEpoch).toBe('epoch-1');
     expect(setStateForTab).toHaveBeenCalledWith(1, true);
   });
 
   it('registers strict authority when content echoes epoch and generation', async () => {
-    browser.tabs.sendMessage.mockImplementation(async (_tabId, contentMessage) => ({
-      success: true,
-      activated: true,
-      activationEpoch: contentMessage.data.activationEpoch,
-      activationGeneration: contentMessage.data.activationGeneration,
-    }));
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, contentMessage) => (
+      contentMessage.action === 'GET_SELECT_ELEMENT_FRAME_STATE' ? undefined : {
+        success: true,
+        activated: true,
+        activationEpoch: contentMessage.data.activationEpoch,
+        activationGeneration: contentMessage.data.activationGeneration,
+      }
+    ));
 
     const response = await handleActivateSelectElementMode(
       { data: { tabId: 1, active: true } },
@@ -182,13 +204,14 @@ describe('handleActivateSelectElementMode', () => {
       { data: { tabId: 1, active: true } },
       {},
     );
+    const activationCall = activationCalls()[0];
 
     expect(response).toMatchObject({ success: true, activated: true });
-    expect(browser.tabs.sendMessage.mock.calls[0][1].data).toMatchObject({
+    expect(activationCall[1].data).toMatchObject({
       activationEpoch: 'epoch-1',
       activationGeneration: 1,
     });
-    expect(browser.tabs.sendMessage.mock.calls[0][1].data).not.toHaveProperty('recoveryDeadlineAt');
+    expect(activationCall[1].data).not.toHaveProperty('recoveryDeadlineAt');
   });
 
   it('recovery aborts when token invalidated before generation creation', async () => {
@@ -210,7 +233,7 @@ describe('handleActivateSelectElementMode', () => {
     expect(response.success).toBe(false);
     expect(response.activated).toBe(false);
     expect(createActivationGeneration).not.toHaveBeenCalled();
-    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(activationCalls()).toHaveLength(0);
   });
 
   it('explicit user activation invalidates retained recovery', async () => {
@@ -275,7 +298,7 @@ describe('handleActivateSelectElementMode', () => {
     expect(response.success).toBe(false);
     expect(response.isRestrictedPage).toBe(true);
     expect(response).not.toHaveProperty('errorDetails');
-    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(activationCalls()).toHaveLength(0);
   });
 
   it('should handle communication errors with content script', async () => {
@@ -295,6 +318,7 @@ describe('handleActivateSelectElementMode', () => {
   it('settles a proven no-receiver frame without provisional cleanup debt', async () => {
     browser.webNavigation.getAllFrames.mockResolvedValue([{ frameId: 3 }]);
     browser.tabs.sendMessage.mockImplementation((_tabId, _message, { frameId }) => {
+      if (_message.action === 'GET_SELECT_ELEMENT_FRAME_STATE') return Promise.resolve(undefined);
       if (frameId === 3) {
         return Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'));
       }
@@ -384,6 +408,7 @@ describe('handleActivateSelectElementMode', () => {
     let resolveFrameThree;
     browser.webNavigation.getAllFrames.mockResolvedValue([{ frameId: 0 }, { frameId: 3 }]);
     browser.tabs.sendMessage.mockImplementation((_tabId, _message, { frameId }) => {
+      if (_message.action === 'GET_SELECT_ELEMENT_FRAME_STATE') return Promise.resolve(undefined);
       if (frameId === 0) {
         return Promise.resolve({ success: true, activated: true, activationGeneration: 1, activationEpoch: 'epoch-1' });
       }
@@ -412,6 +437,7 @@ describe('handleActivateSelectElementMode', () => {
     let resolveFirstActivation;
     let invalidated = false;
     browser.tabs.sendMessage.mockImplementation((_tabId, message) => {
+      if (message.action === 'GET_SELECT_ELEMENT_FRAME_STATE') return Promise.resolve(undefined);
       if (message.data.activationGeneration === 1) {
         return new Promise(resolve => {
           resolveFirstActivation = resolve;
@@ -525,7 +551,11 @@ describe('handleActivateSelectElementMode', () => {
   });
 
   it('should not invalidate existing state when activation has no strict ACK', async () => {
-    browser.tabs.sendMessage.mockResolvedValueOnce({ success: true, activated: false });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => (
+      message.action === 'GET_SELECT_ELEMENT_FRAME_STATE'
+        ? undefined
+        : { success: true, activated: false }
+    ));
 
     const response = await handleActivateSelectElementMode(
       { data: { tabId: 1, active: true } },
@@ -539,7 +569,11 @@ describe('handleActivateSelectElementMode', () => {
   });
 
   it('should reject an activation response without confirmed state', async () => {
-    browser.tabs.sendMessage.mockResolvedValueOnce({ success: true });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => (
+      message.action === 'GET_SELECT_ELEMENT_FRAME_STATE'
+        ? undefined
+        : { success: true }
+    ));
 
     const response = await handleActivateSelectElementMode(
       { data: { tabId: 1, active: true } },
@@ -568,7 +602,7 @@ describe('handleActivateSelectElementMode', () => {
     );
 
     expect(response.success).toBe(true);
-    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(2);
+    expect(activationCalls()).toHaveLength(2);
     expect(browser.tabs.sendMessage).toHaveBeenCalledWith(1, expect.anything(), { frameId: 0 });
     expect(browser.tabs.sendMessage).toHaveBeenCalledWith(1, expect.anything(), { frameId: 4 });
     expect(registerParticipant).toHaveBeenCalledWith(1, 0, 1);
@@ -582,9 +616,12 @@ describe('handleActivateSelectElementMode', () => {
       { frameId: 0 },
       { frameId: 4 },
     ]);
-    browser.tabs.sendMessage
-      .mockResolvedValueOnce({ success: true, activated: true, activationGeneration: 1, activationEpoch: 'epoch-1' })
-      .mockResolvedValueOnce({ success: false, error: 'Frame unavailable' });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
+      if (message.action === 'GET_SELECT_ELEMENT_FRAME_STATE') return undefined;
+      return frameId === 0
+        ? { success: true, activated: true, activationGeneration: 1, activationEpoch: 'epoch-1' }
+        : { success: false, error: 'Frame unavailable' };
+    });
 
     const response = await handleActivateSelectElementMode(
       { data: { tabId: 1, active: true } },

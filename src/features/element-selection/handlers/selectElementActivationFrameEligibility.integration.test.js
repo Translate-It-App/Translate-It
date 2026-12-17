@@ -119,8 +119,11 @@ function installFrames(frames, respondersByFrameId) {
   });
 }
 
-const dispatchedFrameIds = () => browser.tabs.sendMessage.mock.calls.map(([, , target]) => target?.frameId);
-const dispatchedTargets = () => browser.tabs.sendMessage.mock.calls.map(([, , target]) => target);
+const activationCalls = () => browser.tabs.sendMessage.mock.calls.filter(([, message]) => (
+  message.action === 'activateSelectElementMode'
+));
+const dispatchedActivationFrameIds = () => activationCalls().map(([, , target]) => target?.frameId);
+const dispatchedActivationTargets = () => activationCalls().map(([, , target]) => target);
 
 describe('activation dispatch only targets structurally eligible frames', () => {
   beforeEach(() => {
@@ -139,8 +142,8 @@ describe('activation dispatch only targets structurally eligible frames', () => 
     const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, { tab: { id: TAB_ID } });
     expect(activation.success).toBe(true);
 
-    expect(dispatchedFrameIds()).toEqual([0, 7, 138, 139]);
-    expect(dispatchedFrameIds()).not.toContain(200);
+    expect(dispatchedActivationFrameIds()).toEqual([0, 7, 138, 139]);
+    expect(dispatchedActivationFrameIds()).not.toContain(200);
 
     expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
 
@@ -161,7 +164,7 @@ describe('activation dispatch only targets structurally eligible frames', () => 
     expect(activation.success).toBe(true);
 
     // The eligible frame was dispatched to and stayed silent: ownership is retained.
-    expect(dispatchedFrameIds()).toContain(7);
+    expect(dispatchedActivationFrameIds()).toContain(7);
     expect(getProvisionalCleanupFrames(TAB_ID).map(debt => debt.frameId)).toEqual([7]);
 
     const deactivation = await handleDeactivateSelectElementMode({ data: { tabId: TAB_ID } }, { tab: { id: TAB_ID } });
@@ -191,7 +194,7 @@ describe('activation dispatch only targets structurally eligible frames', () => 
 
     await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, { tab: { id: TAB_ID } });
 
-    expect(dispatchedTargets()).toEqual([
+    expect(dispatchedActivationTargets()).toEqual([
       { frameId: 0, documentId: 'doc-top' },
       { frameId: 7, documentId: 'doc-iframe' },
       { frameId: 138, documentId: 'doc-blank' },
