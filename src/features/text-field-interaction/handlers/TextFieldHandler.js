@@ -39,7 +39,6 @@ export class TextFieldHandler extends ResourceTracker {
     this.focusHandler = null;
     this.blurHandler = null;
     this.inputHandler = null;
-    this.keydownHandler = null;
 
     // Element detection service
     this.elementDetection = ElementDetectionService;
@@ -176,11 +175,9 @@ export class TextFieldHandler extends ResourceTracker {
       this.focusHandler = (event) => this.handleDOMEvent(event, 'focusin');
       this.blurHandler = (event) => this.handleDOMEvent(event, 'focusout');
       this.inputHandler = (event) => this.handleDOMEvent(event, 'input');
-      this.keydownHandler = (event) => this.handleDOMEvent(event, 'keydown');
       this.addOwnedListener(document, 'focusin', this.focusHandler, true);
       this.addOwnedListener(document, 'focusout', this.blurHandler, true);
       this.addOwnedListener(document, 'input', this.inputHandler, true);
-      this.addOwnedListener(document, 'keydown', this.keydownHandler, true);
       this.addOwnedListener(window, 'resize', () => {
         if (this.textFieldIconManager) {
           this.textFieldIconManager.forceUpdateAllPositions();
@@ -205,8 +202,7 @@ export class TextFieldHandler extends ResourceTracker {
       const listeners = [
         ['focusin', this.focusHandler],
         ['focusout', this.blurHandler],
-        ['input', this.inputHandler],
-        ['keydown', this.keydownHandler]
+        ['input', this.inputHandler]
       ];
       const disposers = listeners.map(([type, handler]) => {
         root.addEventListener(type, handler, true);
@@ -331,17 +327,6 @@ export class TextFieldHandler extends ResourceTracker {
           this.textFieldIconManager?.forceUpdateAllPositions();
         }
       }, 200);
-    } else if (type === 'keydown' && field && isTextFieldIconEligible(origin) &&
-        event.key === 'Enter' && !event.ctrlKey && !event.shiftKey) {
-      const generation = this.focusGeneration;
-      this.schedule(() => {
-        if (this.isActive && this.focusGeneration === generation &&
-            findTextField(getDeepActiveElement()) === field &&
-            isTextFieldIconEligible(field) &&
-            this.isFieldEmpty(field)) {
-          this.textFieldIconManager?.cleanupElement(field);
-        }
-      }, 150);
     }
   }
 
@@ -385,28 +370,6 @@ export class TextFieldHandler extends ResourceTracker {
    */
   isEditableElement(element) {
     return isTextFieldIconEligible(element);
-  }
-
-  /**
-   * Check if editable field is empty (after potential submission)
-   * @param {HTMLElement} element - DOM element to check
-   * @returns {boolean} Whether field is empty
-   */
-  isFieldEmpty(element) {
-    if (!element) return true;
-
-    if (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA') {
-      const value = element.value || '';
-      return value.trim() === '';
-    }
-
-    if (element.isContentEditable === true ||
-        ['true', 'plaintext-only'].includes((element.contentEditable || '').toLowerCase())) {
-      const textContent = element.textContent || '';
-      return textContent.trim() === '';
-    }
-
-    return true;
   }
 
   // Public API methods
