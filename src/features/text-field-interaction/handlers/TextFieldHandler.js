@@ -49,6 +49,7 @@ export class TextFieldHandler extends ResourceTracker {
     this.pendingTimers = new Set();
     this.inputPositionTimer = null;
     this.focusGeneration = 0;
+    this.topTextFieldUIReadiness = null;
     this.textFieldUIActivationValidity = null;
     this.textFieldUIFeatureRevision = undefined;
     this.textFieldUIFocusValidity = () => this.isActive &&
@@ -380,8 +381,12 @@ export class TextFieldHandler extends ResourceTracker {
           if (typeof ensureTextFieldIconUI !== 'function' ||
               !await ensureTextFieldIconUI.call(window.translateItContentCore, this.textFieldUIFocusValidity)) return;
           getCurrentUIMount = () => window.translateItContentCore?.getTextFieldIconUIMount?.();
+        } else if (!await this.waitForTopTextFieldIconUI()) {
+          return;
         }
-        if (!this.isActive || this.focusGeneration !== generation) return;
+        if (!this.isActive || this.focusGeneration !== generation ||
+            !this.textFieldUIFocusValidity() ||
+            findTextField(getDeepActiveElement()) !== field || !isTextFieldIconEligible(field)) return;
         const processed = await (getCurrentUIMount
           ? this.textFieldIconManager.processEditableElement(field, getCurrentUIMount)
           : this.textFieldIconManager.processEditableElement(field));
@@ -402,6 +407,37 @@ export class TextFieldHandler extends ResourceTracker {
         });
       }
     }, 100);
+  }
+
+  waitForTopTextFieldIconUI() {
+    const core = window.translateItContentCore;
+    if (!core || core.vueLoaded || typeof core.addEventListener !== 'function') return Promise.resolve(true);
+    if (this.topTextFieldUIReadiness?.core === core) return this.topTextFieldUIReadiness.promise;
+    this.topTextFieldUIReadiness?.cancel();
+
+    let resolveWait;
+    const waiter = {
+      core,
+      promise: new Promise(resolve => { resolveWait = resolve; }),
+      cancel: () => finish(false),
+    };
+    this.topTextFieldUIReadiness = waiter;
+    const finish = ready => {
+      if (waiter.settled) return;
+      waiter.settled = true;
+      core.removeEventListener('vue-loaded', onReady);
+      const disposerIndex = this.eventDisposers.indexOf(dispose);
+      if (disposerIndex !== -1) this.eventDisposers.splice(disposerIndex, 1);
+      if (this.topTextFieldUIReadiness === waiter) this.topTextFieldUIReadiness = null;
+      resolveWait(ready);
+    };
+    const onReady = () => finish(true);
+    const dispose = () => finish(false);
+    waiter.cancel = dispose;
+    core.addEventListener('vue-loaded', onReady, { once: true });
+    this.eventDisposers.push(dispose);
+    if (core.vueLoaded) finish(true);
+    return waiter.promise;
   }
 
   scheduleBlurCleanup(field) {

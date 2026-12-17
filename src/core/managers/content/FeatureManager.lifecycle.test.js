@@ -91,6 +91,7 @@ describe('FeatureManager lifecycle regressions', () => {
     manager.requestedFeatures.clear();
     manager.featureHandlers.clear();
     manager._selectElementAuthorityCleanupPending = false;
+    manager._selectElementRetirement = null;
     manager.initialized = true;
     // ensure exclusionChecker is set
     manager.exclusionChecker = mocks.exclusionChecker;
@@ -260,6 +261,210 @@ describe('FeatureManager lifecycle regressions', () => {
     expect(manager.featureHandlers.has('selectElement')).toBe(false);
     expect(handler.deactivate).toHaveBeenCalledTimes(2);
     expect(handler.cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('retries failed retirement before creating a replacement on re-enable', async () => {
+    const handler = {
+      isActive: false,
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockRejectedValueOnce(new Error('cleanup failed')).mockResolvedValue(undefined),
+    };
+    const replacement = { activate: vi.fn().mockResolvedValue(true) };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.activeFeatures.add('selectElement');
+    vi.spyOn(manager, 'loadFeatureHandler').mockResolvedValue(replacement);
+    vi.spyOn(manager, 'shouldActivateFeature').mockResolvedValue(true);
+
+    await manager.deactivateFeature('selectElement');
+    expect(manager._selectElementRetirement.handler).toBe(handler);
+
+    await manager.activateFeature('selectElement');
+
+    expect(handler.cleanup).toHaveBeenCalledTimes(2);
+    expect(manager.getFeatureHandler('selectElement')).toBe(replacement);
+    expect(replacement.activate).toHaveBeenCalledOnce();
+  });
+
+  it('drops the retired lazy cache before a replacement can be loaded', async () => {
+    const lazy = await import('@/core/content-scripts/chunks/lazy-features.js');
+    lazy.notifyFeatureDeactivated('selectElement');
+    const oldHandler = {
+      isActive: false,
+      activate: vi.fn().mockResolvedValue(true),
+      deactivate: vi.fn().mockResolvedValue({
+        success: true, cleanupCompleted: true, globalDeactivationRequested: true, globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockRejectedValueOnce(new Error('cleanup failed')).mockResolvedValue(undefined),
+    };
+    const replacement = { isActive: false, activate: vi.fn().mockResolvedValue(true) };
+    manager.initialized = true;
+    manager.featureHandlers.set('selectElement', oldHandler);
+    manager.activeFeatures.add('selectElement');
+    vi.spyOn(manager, 'loadFeatureHandler').mockResolvedValue(replacement);
+    vi.spyOn(manager, 'shouldActivateFeature').mockResolvedValue(true);
+
+    expect(await lazy.loadFeature('selectElement')).toBe(oldHandler);
+    await manager.deactivateFeature('selectElement');
+    await manager.activateFeature('selectElement');
+
+    expect(await lazy.loadFeature('selectElement')).toBe(replacement);
+    expect(lazy.getFeature('selectElement')).toBe(replacement);
+  });
+
+  it.each([true, false])('ignores a stale retry Background %s response after a newer retirement', async (success) => {
+    const response = deferred();
+    const handler = {
+      isActive: false,
+      deactivate: vi.fn().mockResolvedValue({
+        success: true, cleanupCompleted: true, globalDeactivationRequested: true, globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockRejectedValueOnce(new Error('cleanup failed')).mockResolvedValue(undefined),
+    };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.activeFeatures.add('selectElement');
+    vi.spyOn(manager, '_requestSelectElementGlobalDeactivation')
+      .mockResolvedValueOnce(true)
+      .mockReturnValueOnce(response.promise);
+    await manager.deactivateFeature('selectElement');
+    const retry = manager.activateFeature('selectElement');
+    await Promise.resolve();
+    await Promise.resolve();
+    const oldRetirement = manager._selectElementRetirement;
+    manager._incrementFeatureRevision('selectElement');
+    manager._selectElementRetirement = { handler, revision: manager._getFeatureRevision('selectElement'), localCleanupConfirmed: true, authorityConfirmed: false };
+    manager._selectElementAuthorityCleanupPending = true;
+
+    response.resolve(success);
+    await retry;
+
+    expect(manager._selectElementRetirement).not.toBe(oldRetirement);
+    expect(manager._selectElementAuthorityCleanupPending).toBe(true);
+    expect(manager._selectElementRetirement.authorityConfirmed).toBe(false);
+    expect(manager.getFeatureHandler('selectElement')).toBe(handler);
+  });
+
+  it('does not create a replacement while retirement retry continues to fail', async () => {
+    const handler = {
+      isActive: false,
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockRejectedValue(new Error('cleanup failed')),
+    };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.activeFeatures.add('selectElement');
+    const load = vi.spyOn(manager, 'loadFeatureHandler');
+
+    await manager.deactivateFeature('selectElement');
+    await manager.activateFeature('selectElement');
+
+    expect(manager.getFeatureHandler('selectElement')).toBe(handler);
+    expect(manager.isFeatureActive('selectElement')).toBe(true);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('retries a retained retirement during policy re-evaluation before fresh activation', async () => {
+    const handler = {
+      isActive: false,
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockRejectedValueOnce(new Error('cleanup failed')).mockResolvedValue(undefined),
+    };
+    const replacement = { activate: vi.fn().mockResolvedValue(true) };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.activeFeatures.add('selectElement');
+    manager.requestedFeatures.add('selectElement');
+    vi.spyOn(manager, 'loadFeatureHandler').mockResolvedValue(replacement);
+    vi.spyOn(manager, 'shouldActivateFeature').mockResolvedValue(true);
+
+    await manager.deactivateFeature('selectElement');
+    const evaluated = new Promise((resolve, reject) => manager._evaluationQueue.push({ resolve, reject }));
+    await manager._processEvaluationQueue();
+    await evaluated;
+
+    expect(handler.cleanup).toHaveBeenCalledTimes(2);
+    expect(manager.getFeatureHandler('selectElement')).toBe(replacement);
+    expect(replacement.activate).toHaveBeenCalledOnce();
+    expect(manager.isFeatureActive('selectElement')).toBe(true);
+  });
+
+  it('does not let a stale retirement retry clear or replace a newer handler', async () => {
+    const cleanup = deferred();
+    const retiring = {
+      isActive: false,
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockRejectedValueOnce(new Error('cleanup failed')).mockReturnValue(cleanup.promise),
+    };
+    const newer = { activate: vi.fn() };
+    manager.featureHandlers.set('selectElement', retiring);
+    manager.activeFeatures.add('selectElement');
+    const load = vi.spyOn(manager, 'loadFeatureHandler');
+    await manager.deactivateFeature('selectElement');
+
+    const activation = manager.activateFeature('selectElement');
+    await Promise.resolve();
+    await Promise.resolve();
+    manager.featureHandlers.set('selectElement', newer);
+    manager.activeFeatures.add('selectElement');
+    cleanup.resolve();
+    await activation;
+
+    expect(manager.getFeatureHandler('selectElement')).toBe(newer);
+    expect(newer.activate).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('does not retire an old handler when ContentMessageHandler owns a newer manager', async () => {
+    const handler = {
+      isActive: false,
+      deactivate: vi.fn().mockResolvedValue({
+        success: true,
+        cleanupCompleted: true,
+        globalDeactivationRequested: true,
+        globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn().mockRejectedValueOnce(new Error('cleanup failed')).mockResolvedValue(undefined),
+    };
+    const newer = { isActive: false };
+    const contentHandler = {
+      selectElementManager: handler,
+      clearSelectElementManager: vi.fn(function clear(expected) {
+        if (this.selectElementManager !== expected) return false;
+        this.selectElementManager = null;
+        return true;
+      }),
+    };
+    manager.featureHandlers.set('selectElement', handler);
+    manager.featureHandlers.set('contentMessageHandler', contentHandler);
+    manager.activeFeatures.add('selectElement');
+    const load = vi.spyOn(manager, 'loadFeatureHandler');
+    await manager.deactivateFeature('selectElement');
+
+    contentHandler.selectElementManager = newer;
+    await manager.activateFeature('selectElement');
+
+    expect(manager.getFeatureHandler('selectElement')).toBe(handler);
+    expect(contentHandler.selectElementManager).toBe(newer);
+    expect(contentHandler.clearSelectElementManager).not.toHaveBeenCalled();
+    expect(handler.cleanup).toHaveBeenCalledOnce();
+    expect(load).not.toHaveBeenCalled();
   });
 
   it('retains the ContentMessageHandler manager until local and background cleanup are confirmed', async () => {

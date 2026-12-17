@@ -300,6 +300,61 @@ describe('TextFieldHandler', () => {
       host.remove();
     });
 
+    it('waits for top-frame Vue readiness before processing an already-focused field', async () => {
+      const core = new EventTarget();
+      core.vueLoaded = false;
+      window.translateItContentCore = core;
+      const field = document.body.appendChild(document.createElement('textarea'));
+      try {
+        field.focus();
+        await handler.activate();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(handler.textFieldIconManager.processEditableElement).not.toHaveBeenCalled();
+
+        core.vueLoaded = true;
+        core.dispatchEvent(new Event('vue-loaded'));
+        await Promise.resolve();
+        expect(handler.textFieldIconManager.processEditableElement).toHaveBeenCalledOnce();
+        expect(handler.textFieldIconManager.processEditableElement).toHaveBeenCalledWith(field);
+      } finally {
+        field.remove();
+        delete window.translateItContentCore;
+      }
+    });
+
+    it.each(['focus', 'eligibility', 'settings'])('does not process stale top-frame focus after %s changes while Vue is loading', async change => {
+      const core = new EventTarget();
+      core.vueLoaded = false;
+      window.translateItContentCore = core;
+      let featureRevision = 1;
+      if (change === 'settings') mockFeatureManager._getFeatureRevision = () => featureRevision;
+      const field = document.body.appendChild(document.createElement('input'));
+      field.type = 'text';
+      try {
+        if (change === 'settings') {
+          await handler.deactivate();
+          await handler.activate();
+        }
+        field.focus();
+        await vi.advanceTimersByTimeAsync(100);
+        if (change === 'focus') {
+          const otherField = document.body.appendChild(document.createElement('textarea'));
+          otherField.focus();
+        } else {
+          if (change === 'eligibility') field.type = 'password';
+          else featureRevision++;
+        }
+
+        core.vueLoaded = true;
+        core.dispatchEvent(new Event('vue-loaded'));
+        await Promise.resolve();
+        expect(handler.textFieldIconManager.processEditableElement).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+        delete window.translateItContentCore;
+      }
+    });
+
     it('handles same-root focus transitions exactly once and cleans up the prior field', async () => {
       const host = document.body.appendChild(document.createElement('div'));
       const root = host.attachShadow({ mode: 'open' });

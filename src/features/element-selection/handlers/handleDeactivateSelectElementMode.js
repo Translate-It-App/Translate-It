@@ -19,6 +19,7 @@ import {
   invalidateJoinAuthority,
   markDeactivationPending,
   clearDeactivationPending,
+  advanceSelectElementLifecycleIntent,
 } from './selectElementStateManager.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import browser from 'webextension-polyfill';
@@ -33,7 +34,7 @@ const logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'handleDeactiva
  * Handle deactivation for every registered frame and publish inactive state only
  * after each participant confirms cleanup or disappears.
  */
-export async function handleDeactivateSelectElementMode(message, sender) {
+export async function handleDeactivateSelectElementMode(message, sender, internalOptions = {}) {
   const tabId = sender?.tab?.id || message?.data?.tabId;
 
   logger.operation('handleDeactivateSelectElementMode called', {
@@ -46,6 +47,7 @@ export async function handleDeactivateSelectElementMode(message, sender) {
   }
 
   invalidateRetainedSessionRecovery(tabId);
+  advanceSelectElementLifecycleIntent(tabId);
 
   try {
     markDeactivationPending(tabId);
@@ -73,6 +75,9 @@ export async function handleDeactivateSelectElementMode(message, sender) {
     };
     const compatibilitySnapshot = getCompatibilityFrames(tabId);
     const provisionalSnapshot = getProvisionalCleanupFrames(tabId);
+    const recoveryDebtFrames = Array.isArray(internalOptions.recoveryDebtFrames)
+      ? internalOptions.recoveryDebtFrames
+      : [];
     const participantFrameIds = [...participantSnapshot.entries()];
     let staleGenerationDetected = false;
     const removeSnapshotParticipant = (frameId, generation) => {
@@ -117,7 +122,8 @@ export async function handleDeactivateSelectElementMode(message, sender) {
     };
 
     // P1: if no reliable ownership, discover retained active Content via frame-state query
-    const hasOwnedState = participantSnapshot.size > 0 || compatibilitySnapshot.size > 0 || provisionalSnapshot.length > 0 || invalidatedAttempts.length > 0;
+    const hasOwnedState = participantSnapshot.size > 0 || compatibilitySnapshot.size > 0
+      || provisionalSnapshot.length > 0 || invalidatedAttempts.length > 0 || recoveryDebtFrames.length > 0;
     if (!hasOwnedState) {
       const discovered = await discoverAndCleanupRetainedFrames(tabId);
       if (discovered.status === 'unknown' || !discovered.fullyCleaned) {
@@ -205,6 +211,38 @@ export async function handleDeactivateSelectElementMode(message, sender) {
         removeCompatibilityFrame(tabId, frameId);
       }
     }));
+    const recoveryCleanup = Promise.all(recoveryDebtFrames.map(async ({
+      frameId,
+      documentId,
+      activationEpoch,
+      activationGeneration,
+    }) => {
+      const target = typeof documentId === 'string' && documentId ? { frameId, documentId } : { frameId };
+      try {
+        const response = await browser.tabs.sendMessage(
+          tabId,
+          MessageFormat.create(
+            MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE,
+            {
+              mode: 'normal',
+              active: false,
+              fromBackground: true,
+              ...(typeof activationEpoch === 'string' ? { activationEpoch } : {}),
+              ...(Number.isInteger(activationGeneration) ? { activationGeneration } : {}),
+              isExplicitDeactivation: true,
+            },
+            MessagingContexts.CONTENT,
+          ),
+          target,
+        );
+        if (!(response?.success === true && response?.cleanupCompleted === true && response?.activated === false)) {
+          return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }));
     const provisionalAttempts = [
       ...invalidatedAttempts,
       ...provisionalSnapshot.map(({ frameId, generation, documentId }) => {
@@ -218,7 +256,12 @@ export async function handleDeactivateSelectElementMode(message, sender) {
       compensateInvalidatedActivationAttempts(tabId, provisionalAttempts),
       participantCleanup,
       compatibilityCleanup,
+      recoveryCleanup,
     ]);
+    const recoveryResults = await recoveryCleanup;
+    if (recoveryResults.some(result => !result)) {
+      return { success: false, error: 'Could not deactivate Select Element mode.' };
+    }
 
     for (const result of compensationResults) {
       if (!result.settled && await isFrameLive(result.frameId, result.documentId)) {

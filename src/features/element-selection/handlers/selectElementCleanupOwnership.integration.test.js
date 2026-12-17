@@ -229,12 +229,19 @@ import browser from 'webextension-polyfill';
 import { ExclusionChecker } from '@/features/exclusion/core/ExclusionChecker.js';
 import { SelectElementManager } from '@/features/element-selection/SelectElementManager.js';
 import { ContentMessageHandler } from '@/handlers/content/ContentMessageHandler.js';
+import { sendMessage } from '@/shared/messaging/core/UnifiedMessaging.js';
+import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { FeatureManager } from '@/core/managers/content/FeatureManager.js';
+import { loadFeature } from '@/core/content-scripts/chunks/lazy-features.js';
 import {
   clearDeactivationPending,
   clearProvisionalCleanupFrames,
   clearStateForTab,
   clearTabParticipants,
   getProvisionalCleanupFrames,
+  getCurrentGeneration,
+  getParticipants,
+  getStateForTab,
   isDeactivationPending,
 } from './selectElementStateManager.js';
 import { handleActivateSelectElementMode } from './handleActivateSelectElementMode.js';
@@ -399,7 +406,7 @@ describe('failed cleanup keeps background cleanup ownership', () => {
     // The retry confirms the cleanup, so ownership is released.
     manager.domTranslatorAdapter.cancelTranslation.mockResolvedValue(undefined);
     const recovered = await handleDeactivateSelectElementMode({ data: { tabId: TAB_ID } }, { tab: { id: TAB_ID } });
-    expect(recovered.success).toBe(true);
+    expect(recovered).toMatchObject({ success: true });
     expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
     expect(isDeactivationPending(TAB_ID)).toBe(false);
   });
@@ -469,7 +476,7 @@ describe('background recovery preserves cleanup ownership', () => {
     // The retry confirms the cleanup, so ownership can be released.
     manager.domTranslatorAdapter.cancelTranslation.mockResolvedValue(undefined);
     const recovered = await handleDeactivateSelectElementMode({ data: { tabId: TAB_ID } }, { tab: { id: TAB_ID } });
-    expect(recovered.success).toBe(true);
+    expect(recovered).toMatchObject({ success: true });
   });
 
   it('keeps the existing successful behavior for a genuinely inactive frame', async () => {
@@ -492,6 +499,10 @@ describe('background recovery preserves cleanup ownership', () => {
       activationGeneration: null,
       hasManager: true,
       cleanupUnconfirmed: true,
+      globalDeactivationUnconfirmed: false,
+      globalDeactivationRequestSequence: 0,
+      managerId: manager.instanceId,
+      retirement: null,
     });
 
     // The query did not mutate lifecycle state: the cleanup is still pending.
@@ -622,4 +633,332 @@ describe('stale activation refusals keep cleanup ownership', () => {
     });
     expect(refusal).toMatchObject({ success: false, activated: false, staleGeneration: true });
   });
+});
+
+describe('authoritative activation recovery', () => {
+  it('recovers when Background deactivation succeeds but its reply is lost', async () => {
+    routeToContentHandler();
+    ExclusionChecker.getInstance.mockReturnValue({ isFeatureAllowed: vi.fn(() => Promise.resolve(true)) });
+    const initial = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(initial.success).toBe(true);
+
+    let deactivationWasAuthoritative = false;
+    sendMessage.mockImplementation(async message => {
+      if (message.action !== MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE) return { success: true };
+      const result = await handleDeactivateSelectElementMode(
+        { data: { tabId: TAB_ID, ...message.data } },
+        { tab: { id: TAB_ID } },
+      );
+      deactivationWasAuthoritative = result.success === true;
+      throw new Error('Background reply lost after successful deactivation');
+    });
+    const locallyDeactivated = await manager.deactivate({
+      reason: 'cancel',
+      requestGlobalDeactivation: true,
+    });
+    expect(deactivationWasAuthoritative).toBe(true);
+    expect(locallyDeactivated).toMatchObject({
+      success: true,
+      cleanupCompleted: true,
+      globalDeactivationSucceeded: false,
+    });
+    expect(getStateForTab(TAB_ID).active).toBe(false);
+    expect(isDeactivationPending(TAB_ID)).toBe(false);
+    expect(getParticipants(TAB_ID)).toEqual(new Map());
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
+    expect(manager.isActive).toBe(false);
+    expect(manager.getGlobalDeactivationRecoveryState()).toMatchObject({
+      unconfirmed: true,
+      pending: false,
+    });
+
+    const backgroundSend = browser.tabs.sendMessage.getMockImplementation();
+    let barrierRequests = 0;
+    browser.tabs.sendMessage.mockImplementation(async (...args) => {
+      if (args[1]?.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE) barrierRequests += 1;
+      return backgroundSend(...args);
+    });
+    const recovered = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+
+    expect(recovered, JSON.stringify(recovered)).toMatchObject({ success: true });
+    expect(barrierRequests).toBe(1);
+    expect(getStateForTab(TAB_ID).active).toBe(true);
+    expect(getCurrentGeneration(TAB_ID)).toBe(recovered.response.activationGeneration);
+    expect(getParticipants(TAB_ID).get(FRAME.frameId)).toBe(getCurrentGeneration(TAB_ID));
+    expect(isDeactivationPending(TAB_ID)).toBe(false);
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
+    expect(manager.isActive).toBe(true);
+    expect(manager.isSelectElementCleanupUnconfirmed()).toBe(false);
+    expect(manager.getGlobalDeactivationRecoveryState()).toMatchObject({
+      unconfirmed: false,
+      pending: false,
+    });
+  });
+
+  it('recovers a failed global deactivation before a later user activation', async () => {
+    routeToContentHandler();
+    ExclusionChecker.getInstance.mockReturnValue({ isFeatureAllowed: vi.fn(() => Promise.resolve(true)) });
+    const initial = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(initial.success).toBe(true);
+    const backgroundSend = browser.tabs.sendMessage.getMockImplementation();
+    let failFirstDeactivation = true;
+    browser.tabs.sendMessage.mockImplementation(async (...args) => {
+      if (failFirstDeactivation && args[1]?.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE) {
+        failFirstDeactivation = false;
+        throw new Error('transient transport failure');
+      }
+      return backgroundSend(...args);
+    });
+    sendMessage.mockImplementation(async message => message.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE
+      ? handleDeactivateSelectElementMode(
+        { data: { tabId: TAB_ID, ...message.data } },
+        { tab: { id: TAB_ID } },
+      )
+      : { success: true });
+
+    const deactivated = await manager.deactivate({ reason: 'cancel', requestGlobalDeactivation: true });
+    expect(deactivated.globalDeactivationSucceeded).toBe(false);
+    expect(manager.getGlobalDeactivationRecoveryState()).toMatchObject({ unconfirmed: true, pending: false });
+    expect(isDeactivationPending(TAB_ID)).toBe(true);
+
+    let deactivationsDuringActivation = 0;
+    let deactivationsForCandidate = 0;
+    browser.tabs.sendMessage.mockImplementation(async (...args) => {
+      if (args[1]?.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE) {
+        deactivationsDuringActivation += 1;
+        if (args[1]?.data?.activationGeneration === getCurrentGeneration(TAB_ID) + 1) {
+          deactivationsForCandidate += 1;
+        }
+      }
+      return backgroundSend(...args);
+    });
+    const recovered = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+
+    expect(recovered, JSON.stringify(recovered)).toMatchObject({ success: true });
+    expect(getStateForTab(TAB_ID).active).toBe(true);
+    expect(getCurrentGeneration(TAB_ID)).toBe(recovered.response.activationGeneration);
+    expect(getParticipants(TAB_ID).get(FRAME.frameId)).toBe(getCurrentGeneration(TAB_ID));
+    expect(isDeactivationPending(TAB_ID)).toBe(false);
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
+    expect(manager.isActive).toBe(true);
+    expect(manager.getGlobalDeactivationRecoveryState()).toMatchObject({ unconfirmed: false, pending: false });
+    expect(manager.isSelectElementCleanupUnconfirmed()).toBe(false);
+    expect(deactivationsDuringActivation).toBeGreaterThan(0);
+    expect(deactivationsForCandidate).toBe(0);
+  });
+
+  it('supersedes activation paused in the authoritative cleanup barrier', async () => {
+    routeToContentHandler();
+    ExclusionChecker.getInstance.mockReturnValue({ isFeatureAllowed: vi.fn(() => Promise.resolve(true)) });
+    const initial = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(initial.success).toBe(true);
+
+    // Leave a real global-deactivation recovery latch for activation preflight.
+    const backgroundSend = browser.tabs.sendMessage.getMockImplementation();
+    let failDeactivationOnce = true;
+    browser.tabs.sendMessage.mockImplementation(async (...args) => {
+      if (failDeactivationOnce && args[1]?.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE) {
+        failDeactivationOnce = false;
+        throw new Error('temporary transport failure');
+      }
+      return backgroundSend(...args);
+    });
+    sendMessage.mockImplementation(async message => message.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE
+      ? handleDeactivateSelectElementMode(
+        { data: { tabId: TAB_ID, ...message.data } },
+        { tab: { id: TAB_ID } },
+      )
+      : { success: true });
+    const localDeactivation = await manager.deactivate({ reason: 'cancel', requestGlobalDeactivation: true });
+    expect(localDeactivation.globalDeactivationSucceeded).toBe(false);
+    expect(manager.getGlobalDeactivationRecoveryState()).toMatchObject({ unconfirmed: true, pending: false });
+    expect(isDeactivationPending(TAB_ID)).toBe(true);
+
+    // Retain an unconfirmed local cleanup so the authoritative barrier must
+    // enter the manager's real cleanup path again.
+    manager._cleanupUnconfirmed = true;
+    let resolveCleanup;
+    let notifyCleanupStarted;
+    const cleanupStarted = new Promise(resolve => { notifyCleanupStarted = resolve; });
+    manager.domTranslatorAdapter.cancelTranslation.mockImplementation(() => {
+      notifyCleanupStarted();
+      return new Promise(resolve => { resolveCleanup = resolve; });
+    });
+    let activationDispatches = 0;
+    browser.tabs.sendMessage.mockImplementation(async (...args) => {
+      if (args[1]?.action === MessageActions.ACTIVATE_SELECT_ELEMENT_MODE) activationDispatches += 1;
+      return backgroundSend(...args);
+    });
+
+    const generationBefore = getCurrentGeneration(TAB_ID);
+    const staleActivation = handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    await cleanupStarted;
+
+    // This genuine newer intent advances synchronously; its Content request queues
+    // behind the paused lifecycle cleanup instead of racing it inside Content.
+    const newerDeactivation = handleDeactivateSelectElementMode(
+      { data: { tabId: TAB_ID } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(isDeactivationPending(TAB_ID)).toBe(true);
+
+    resolveCleanup();
+    const [staleResult, deactivated] = await Promise.all([staleActivation, newerDeactivation]);
+
+    expect(staleResult.success).toBe(false);
+    expect(staleResult.message).toMatch(/superseded|cleanup pending/i);
+    expect(getCurrentGeneration(TAB_ID)).toBe(generationBefore);
+    expect(activationDispatches).toBe(0);
+    expect(deactivated).toMatchObject({ success: true, active: false });
+    expect(getStateForTab(TAB_ID).active).toBe(false);
+    expect(getParticipants(TAB_ID)).toEqual(new Map());
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
+    expect(isDeactivationPending(TAB_ID)).toBe(false);
+    expect(manager.isActive).toBe(false);
+    expect(manager.isSelectElementCleanupUnconfirmed()).toBe(false);
+    expect(manager.getGlobalDeactivationRecoveryState()).toMatchObject({ unconfirmed: true, pending: false });
+
+    const recovered = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(recovered.success).toBe(true);
+    expect(getCurrentGeneration(TAB_ID)).toBe(recovered.response.activationGeneration);
+    expect(getParticipants(TAB_ID).get(FRAME.frameId)).toBe(getCurrentGeneration(TAB_ID));
+    expect(getStateForTab(TAB_ID).active).toBe(true);
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
+    expect(isDeactivationPending(TAB_ID)).toBe(false);
+    expect(manager.isActive).toBe(true);
+    expect(manager.isSelectElementCleanupUnconfirmed()).toBe(false);
+    expect(manager.getGlobalDeactivationRecoveryState()).toMatchObject({ unconfirmed: false, pending: false });
+  });
+
+  it('keeps cleanup failure blocked, then activates only after a later confirmed retry', async () => {
+    routeToContentHandler();
+    ExclusionChecker.getInstance.mockReturnValue({ isFeatureAllowed: vi.fn(() => Promise.resolve(true)) });
+    manager.domTranslatorAdapter.cancelTranslation.mockRejectedValue(new Error('cleanup still failing'));
+    await expect(manager.deactivate({ reason: 'cancel', fromBackground: true }))
+      .resolves.toMatchObject({ success: false, cleanupCompleted: false });
+
+    const blocked = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(blocked.success).toBe(false);
+    expect(manager.isActive).toBe(false);
+    expect(manager.isSelectElementCleanupUnconfirmed()).toBe(true);
+    expect(getStateForTab(TAB_ID).active).toBe(false);
+    expect(getProvisionalCleanupFrames(TAB_ID).length).toBeGreaterThan(0);
+
+    manager.domTranslatorAdapter.cancelTranslation.mockResolvedValue(undefined);
+    const recovered = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(recovered, JSON.stringify(recovered)).toMatchObject({ success: true });
+    expect(getStateForTab(TAB_ID).active).toBe(true);
+    expect(manager.isActive).toBe(true);
+    expect(manager.isSelectElementCleanupUnconfirmed()).toBe(false);
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
+  });
+
+  it('uses a Background recovery receipt for a failed FeatureManager retirement retry', async () => {
+    const lazy = await vi.importActual('@/core/content-scripts/chunks/lazy-features.js');
+    lazy.notifyFeatureDeactivated('selectElement');
+    routeToContentHandler();
+    ExclusionChecker.getInstance.mockReturnValue({ isFeatureAllowed: vi.fn(() => Promise.resolve(true)) });
+    const initial = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(initial.success).toBe(true);
+
+    const featureManager = FeatureManager.getInstance();
+    featureManager.initialized = true;
+    featureManager.exclusionChecker = { isFeatureAllowed: vi.fn().mockResolvedValue(true) };
+    featureManager.featureHandlers.set('selectElement', manager);
+    featureManager.activeFeatures.add('selectElement');
+    featureManager.featureHandlers.set('contentMessageHandler', contentMessageHandler);
+    window.featureManager = featureManager;
+    const backgroundSend = browser.tabs.sendMessage.getMockImplementation();
+    let failAuthorityOnce = true;
+    browser.tabs.sendMessage.mockImplementation(async (...args) => {
+      if (failAuthorityOnce && args[1]?.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE) {
+        failAuthorityOnce = false;
+        throw new Error('temporary deactivation transport failure');
+      }
+      return backgroundSend(...args);
+    });
+    sendMessage.mockImplementation(async message => message.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE
+      ? handleDeactivateSelectElementMode(
+        { data: { tabId: TAB_ID, ...message.data } },
+        { tab: { id: TAB_ID } },
+      )
+      : { success: true });
+
+    await featureManager.deactivateFeature('selectElement');
+    expect(featureManager._selectElementRetirement?.handler).toBe(manager);
+    expect(featureManager._selectElementAuthorityCleanupPending).toBe(true);
+    expect(manager.getGlobalDeactivationRecoveryState().unconfirmed).toBe(true);
+    expect(isDeactivationPending(TAB_ID)).toBe(true);
+
+    const replacement = new SelectElementManager();
+    replacement.isInitialized = true;
+    replacement.isActive = false;
+    replacement.activate = vi.fn().mockResolvedValue(true);
+    replacement.activateSelectElementMode = vi.fn().mockResolvedValue({
+      isActive: true,
+      instanceId: replacement.instanceId,
+    });
+    vi.spyOn(featureManager, 'loadFeatureHandler').mockResolvedValue(replacement);
+    loadFeature.mockImplementation((name, force, receipt) => (
+      lazy.loadFeature(name, force, receipt)
+    ));
+    let deactivationsForCandidate = 0;
+    browser.tabs.sendMessage.mockImplementation(async (...args) => {
+      if (
+        args[1]?.action === MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE
+        && args[1]?.data?.activationGeneration === getCurrentGeneration(TAB_ID) + 1
+      ) deactivationsForCandidate += 1;
+      return backgroundSend(...args);
+    });
+
+    const recovered = await handleActivateSelectElementMode(
+      { data: { tabId: TAB_ID, active: true } },
+      { tab: { id: TAB_ID } },
+    );
+    expect(recovered.success).toBe(true);
+    expect(featureManager._selectElementRetirement).toBeNull();
+    expect(featureManager._selectElementAuthorityCleanupPending).toBe(false);
+    expect(contentMessageHandler.selectElementManager).toBe(replacement);
+    expect(manager.isPermanentlyRetiring()).toBe(true);
+    expect(getStateForTab(TAB_ID).active).toBe(true);
+    expect(getParticipants(TAB_ID).get(FRAME.frameId)).toBe(getCurrentGeneration(TAB_ID));
+    expect(isDeactivationPending(TAB_ID)).toBe(false);
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
+    expect(manager.getGlobalDeactivationRecoveryState().unconfirmed).toBe(false);
+    expect(deactivationsForCandidate).toBe(0);
+    featureManager.featureHandlers.clear();
+    featureManager.activeFeatures.clear();
+    delete window.featureManager;
+  });
+
 });

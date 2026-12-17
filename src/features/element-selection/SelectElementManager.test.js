@@ -2874,6 +2874,89 @@ describe('explicit tab-wide deactivation ownership', () => {
     });
   });
 
+  it('recovers the global-deactivation latch only after a later authoritative request succeeds', async () => {
+    await activateManager(false);
+    manager.isActive = true;
+    sendMessage.mockRejectedValueOnce(new Error('Background unavailable'));
+
+    await manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+    expect(manager._globalDeactivationUnconfirmed).toBe(true);
+
+    await expect(manager.deactivate({ fromBackground: true })).resolves.toMatchObject({
+      success: true,
+      cleanupCompleted: true,
+    });
+    expect(manager._globalDeactivationUnconfirmed).toBe(true);
+    sendMessage.mockResolvedValueOnce({ success: true });
+    await expect(manager.activateSelectElementMode()).resolves.toMatchObject({ isActive: true });
+    expect(manager._globalDeactivationUnconfirmed).toBe(false);
+    expect(sendMessage).toHaveBeenCalledWith(GLOBAL_DEACTIVATE);
+    expect(sendMessage.mock.calls.filter(([message]) => message.action === GLOBAL_DEACTIVATE.action)).toHaveLength(2);
+  });
+
+  it('keeps activation blocked when the authoritative recovery request fails', async () => {
+    await activateManager(false);
+    manager.isActive = true;
+    sendMessage.mockRejectedValueOnce(new Error('Background unavailable'));
+    await manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+
+    sendMessage.mockResolvedValueOnce({ success: false });
+    await expect(manager.activateSelectElementMode()).resolves.toMatchObject({
+      isActive: false,
+      cleanupUnconfirmed: true,
+    });
+    expect(manager._globalDeactivationUnconfirmed).toBe(true);
+  });
+
+  it('does not let a stale successful recovery unblock activation after a newer request fails', async () => {
+    await activateManager(false);
+    manager.isActive = true;
+    sendMessage.mockRejectedValueOnce(new Error('Background unavailable'));
+    await manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+
+    let resolveRecovery;
+    sendMessage.mockImplementationOnce(() => new Promise(resolve => { resolveRecovery = resolve; }));
+    const activation = manager.activateSelectElementMode();
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+
+    sendMessage.mockRejectedValueOnce(new Error('Background unavailable'));
+    const newerRetirement = manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(3));
+    await newerRetirement;
+    expect(manager._globalDeactivationUnconfirmed).toBe(true);
+
+    resolveRecovery({ success: true });
+    await expect(activation).resolves.toMatchObject({
+      isActive: false,
+      cleanupUnconfirmed: true,
+    });
+    expect(manager._globalDeactivationUnconfirmed).toBe(true);
+  });
+
+  it('does not let a stale successful authority response clear a newer failed request', async () => {
+    await activateManager(false);
+    manager.isActive = true;
+    let resolveOldRequest;
+    sendMessage
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOldRequest = resolve; }))
+      .mockRejectedValueOnce(new Error('Background unavailable'));
+
+    const oldRetirement = manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    const newerRetirement = manager.deactivate({ reason: 'manual', requestGlobalDeactivation: true });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+    await newerRetirement;
+    expect(manager._globalDeactivationUnconfirmed).toBe(true);
+
+    resolveOldRequest({ success: true });
+    await oldRetirement;
+    expect(manager._globalDeactivationUnconfirmed).toBe(true);
+    await expect(manager.activateSelectElementMode()).resolves.toMatchObject({
+      isActive: false,
+      cleanupUnconfirmed: true,
+    });
+  });
+
   it('releases local lifecycle cleanup before waiting for global deactivation', async () => {
     await activateManager(true);
     let resolveGlobalRequest;

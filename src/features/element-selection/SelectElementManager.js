@@ -286,7 +286,66 @@ class SelectElementManager extends ResourceTracker {
    * Activate Select Element mode
    */
   async activateSelectElementMode(options = {}) {
+    const result = await this.enqueueSelectElementLifecycle(({ activate }) => activate(options));
+    if (
+      result?.cleanupUnconfirmed !== true
+      || !this._globalDeactivationUnconfirmed
+      || this._globalDeactivationPending
+    ) {
+      return result;
+    }
+
+    if (!await this._retryGlobalDeactivation()) return result;
     return this.enqueueSelectElementLifecycle(({ activate }) => activate(options));
+  }
+
+  getGlobalDeactivationRecoveryState() {
+    return {
+      requestSequence: this._globalDeactivationRequestSequence,
+      unconfirmed: this._globalDeactivationUnconfirmed,
+      pending: this._globalDeactivationPending,
+    };
+  }
+
+  consumeGlobalDeactivationRecovery(receipt) {
+    if (!this.canConsumeGlobalDeactivationRecovery(receipt)) return false;
+    this._globalDeactivationUnconfirmed = false;
+    return true;
+  }
+
+  canConsumeGlobalDeactivationRecovery(receipt) {
+    const state = this.getGlobalDeactivationRecoveryState();
+    return Boolean(
+      !receipt
+      ? false
+      : receipt.managerId === this.instanceId
+        && receipt.requestSequence === state.requestSequence
+        && receipt.requestSequence === this._globalDeactivationRequestSequence
+        && this._globalDeactivationUnconfirmed
+        && !this._globalDeactivationPending
+    );
+  }
+
+  async _retryGlobalDeactivation() {
+    const requestSequence = ++this._globalDeactivationRequestSequence;
+    this._globalDeactivationPending = true;
+    let succeeded = false;
+    try {
+      const response = await sendMessage({ action: MessageActions.DEACTIVATE_SELECT_ELEMENT_MODE });
+      succeeded = response?.success === true;
+    } catch {
+      succeeded = false;
+    } finally {
+      if (requestSequence === this._globalDeactivationRequestSequence) {
+        this._globalDeactivationPending = false;
+        this._globalDeactivationUnconfirmed = !succeeded;
+      }
+    }
+
+    return requestSequence === this._globalDeactivationRequestSequence
+      && succeeded
+      && !this._globalDeactivationPending
+      && !this._globalDeactivationUnconfirmed;
   }
 
   async _activateSelectElementMode(options = {}) {

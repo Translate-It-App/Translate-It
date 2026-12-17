@@ -26,7 +26,14 @@ const CORE_FEATURES = new Set([
 /**
  * Notify that a feature has been deactivated to clear it from cache
  */
-export function notifyFeatureDeactivated(featureName) {
+export function notifyFeatureDeactivated(featureName, expectedInstance) {
+  if (arguments.length > 1) {
+    if (loadedFeatures.get(featureName) === expectedInstance) {
+      loadedFeatures.delete(featureName);
+      logger.debug(`Removed feature from cache: ${featureName}`);
+    }
+    return;
+  }
   if (loadedFeatures.has(featureName)) {
     loadedFeatures.delete(featureName);
     logger.debug(`Removed feature from cache: ${featureName}`);
@@ -51,9 +58,15 @@ export function getFeatureInstance(featureName) {
 /**
  * Load a feature lazily. Delegates to FeatureManager for logical activation.
  */
-export async function loadFeature(featureName, force = false) {
+export async function loadFeature(featureName, force = false, selectElementRecoveryReceipt = null) {
   // Check if already loaded
-  if (loadedFeatures.has(featureName)) return loadedFeatures.get(featureName);
+  if (loadedFeatures.has(featureName)) {
+    const cached = loadedFeatures.get(featureName);
+    if (featureName !== 'selectElement' || cached?.isPermanentlyRetiring?.() !== true) return cached;
+    // A retiring Select Element handler is retained for cleanup ownership, but
+    // must not short-circuit a later activation's retirement retry.
+    loadedFeatures.delete(featureName);
+  }
 
   // Check if currently loading
   if (loadingPromises.has(featureName)) return await loadingPromises.get(featureName);
@@ -75,10 +88,13 @@ export async function loadFeature(featureName, force = false) {
       }
 
       // Delegate to FeatureManager for logical activation and permission checking
-      const handler = await featureManager.requestFeatureActivation(featureName, force);
+      const handler = await featureManager.requestFeatureActivation(featureName, force, selectElementRecoveryReceipt);
 
       if (!handler) {
         logger.debug(`Feature ${featureName} activation returned no handler (likely blocked by exclusion)`);
+        return null;
+      }
+      if (featureName === 'selectElement' && handler?.isPermanentlyRetiring?.() === true) {
         return null;
       }
 
@@ -93,6 +109,10 @@ export async function loadFeature(featureName, force = false) {
       }
 
       if (instance) {
+        if (featureName === 'selectElement' && featureManager?.getFeatureHandler(featureName) !== handler) {
+          logger.debug(`Feature ${featureName} changed after load, skipping stale cache entry`);
+          return null;
+        }
         if (featureManager && typeof featureManager.isFeatureActive === 'function' && !featureManager.isFeatureActive(featureName)) {
           if (featureName === 'contentMessageHandler') {
             // Infrastructure feature may be active via handler registration even if not tracked as activeFeatures in some paths

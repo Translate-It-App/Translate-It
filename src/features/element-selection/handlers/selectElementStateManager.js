@@ -97,6 +97,15 @@ function bumpOwnershipRevision(tabId) {
 
 // Background authority barrier: blocks new joins while deactivation remains unresolved
 const selectElementDeactivationPendingByTab = new Map();
+const selectElementLifecycleIntentByTab = new Map();
+function getSelectElementLifecycleIntent(tabId) {
+  return selectElementLifecycleIntentByTab.get(tabId) || 0;
+}
+function advanceSelectElementLifecycleIntent(tabId) {
+  const revision = getSelectElementLifecycleIntent(tabId) + 1;
+  selectElementLifecycleIntentByTab.set(tabId, revision);
+  return revision;
+}
 function markDeactivationPending(tabId) {
   if (!Number.isInteger(tabId)) return;
   selectElementDeactivationPendingByTab.set(tabId, true);
@@ -561,6 +570,7 @@ function clearTabParticipants(tabId) {
   clearCompatibilityFrames(tabId);
   clearProvisionalCleanupFrames(tabId);
   clearDeactivationPending(tabId);
+  selectElementLifecycleIntentByTab.delete(tabId);
 }
 
 function retireFrameCleanupOwnership(tabId, frameId, documentId = null) {
@@ -1043,6 +1053,7 @@ function clearStateForTab(tabId) {
   selectElementStateByTab.delete(tabId);
   invalidateRetainedSessionRecovery(tabId);
   clearDeactivationPending(tabId);
+  selectElementLifecycleIntentByTab.delete(tabId);
 }
 
 // Track last active tab so we can deactivate select-mode when the user switches
@@ -1194,6 +1205,8 @@ export {
   markDeactivationPending,
   isDeactivationPending,
   clearDeactivationPending,
+  getSelectElementLifecycleIntent,
+  advanceSelectElementLifecycleIntent,
   beginRetainedSessionRecovery,
   getRetainedSessionRecoveryRecord,
   isRetainedSessionRecoveryCurrent,

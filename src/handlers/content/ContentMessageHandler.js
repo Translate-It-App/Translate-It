@@ -485,15 +485,64 @@ export class ContentMessageHandler extends ResourceTracker {
 
       // 2. If SelectElementManager is not available, try to load the feature on-demand
       let loadedSelectElementManager = null;
-      if (!this.selectElementManager) {
+      const retainedRetiringManager = this.selectElementManager?.isPermanentlyRetiring?.() === true
+        ? this.selectElementManager
+        : null;
+      let activationRecoveryReceipt = null;
+      const requestedEpoch = message?.data?.activationEpoch;
+      const requestedGeneration = message?.data?.activationGeneration;
+      if (retainedRetiringManager) {
+        activationRecoveryReceipt = Array.isArray(message?.data?.recoveryReceipt)
+          ? message.data.recoveryReceipt.find(receipt => (
+            receipt?.managerId === retainedRetiringManager.instanceId
+            && receipt?.activationEpoch === requestedEpoch
+            && receipt?.activationGeneration === requestedGeneration
+          ))
+          : null;
+        const admitted = await this._enqueueSelectElementLifecycle(() => {
+          if (!activationRecoveryReceipt
+              || !isSelectElementEpoch(requestedEpoch)
+              || !isSelectElementGeneration(requestedGeneration)
+              || (this.acceptedSelectElementEpoch !== null
+                && requestedEpoch !== this.acceptedSelectElementEpoch
+                && this.retiredSelectElementEpochs.has(requestedEpoch))
+              || (this.invalidatedSelectElementEpoch === requestedEpoch
+                && this.invalidatedSelectElementGeneration !== null
+                && requestedGeneration <= this.invalidatedSelectElementGeneration)
+              || (this.acceptedSelectElementGeneration !== null
+                && requestedGeneration < this.acceptedSelectElementGeneration)
+              || this.selectElementManager !== retainedRetiringManager) return false;
+          return window.featureManager?.validateSelectElementActivationRecovery?.(activationRecoveryReceipt) === true;
+        }, retainedRetiringManager);
+        if (!admitted) {
+          return {
+            success: false,
+            activated: getSelectElementRefusalState(retainedRetiringManager),
+            retiringManager: true,
+            cleanupUnconfirmed: true,
+          };
+        }
+      }
+      if (!this.selectElementManager || retainedRetiringManager) {
         try {
           // Import and load the selectElement feature directly
           const { loadFeature } = await import('@/core/content-scripts/chunks/lazy-features.js');
-          const selectElementHandler = await loadFeature('selectElement');
+          const selectElementHandler = await loadFeature(
+            'selectElement',
+            false,
+            activationRecoveryReceipt,
+          );
 
           if (selectElementHandler) {
             loadedSelectElementManager = selectElementHandler;
           } else {
+            if (retainedRetiringManager && this.selectElementManager === retainedRetiringManager) {
+              return {
+                success: false,
+                activated: getSelectElementRefusalState(retainedRetiringManager),
+                retiringManager: true,
+              };
+            }
             // This happens if the feature is blocked by exclusion (returns null)
             this.logger.debug('Select Element mode activation blocked by page exclusion or settings');
             return { success: false, activated: false, error: 'Feature blocked on this page' };
@@ -505,6 +554,17 @@ export class ContentMessageHandler extends ResourceTracker {
       }
 
       const activationManager = this.selectElementManager || loadedSelectElementManager;
+      if (
+        retainedRetiringManager
+        && (this.selectElementManager !== loadedSelectElementManager
+          || loadedSelectElementManager === retainedRetiringManager)
+      ) {
+        return {
+          success: false,
+          activated: getSelectElementRefusalState(this.selectElementManager),
+          retiringManager: true,
+        };
+      }
       const isCurrentActivationManager = () => this.selectElementManager === activationManager
         || (!this.selectElementManager && loadedSelectElementManager === activationManager);
       return await this._enqueueSelectElementLifecycle(async ({ activate }) => {
@@ -567,6 +627,30 @@ export class ContentMessageHandler extends ResourceTracker {
             activated: getSelectElementRefusalState(this.selectElementManager),
             staleManager: true,
           };
+        }
+        const recoveryReceipt = activationRecoveryReceipt || (Array.isArray(message?.data?.recoveryReceipt)
+          ? message.data.recoveryReceipt.find(receipt => (
+            receipt?.activationEpoch === requestedEpoch
+            && receipt?.activationGeneration === requestedGeneration
+            && receipt?.managerId === activationManager?.instanceId
+        ))
+          : null);
+        if (recoveryReceipt) {
+          const needsManagerRecovery = recoveryReceipt.globalDeactivationUnconfirmed === true
+            && recoveryReceipt.managerId === activationManager?.instanceId;
+          const featureManager = window.featureManager;
+          const needsFeatureManagerRecovery = recoveryReceipt.retirementRevision == null
+            && featureManager?.getSelectElementActivationRecoveryState?.().authorityPending === true;
+          if (needsManagerRecovery
+              && !activationManager?.canConsumeGlobalDeactivationRecovery?.(recoveryReceipt)) {
+            return { success: false, activated: getSelectElementRefusalState(activationManager), cleanupUnconfirmed: true };
+          }
+          if (needsFeatureManagerRecovery
+              && !featureManager?.validateSelectElementActivationRecovery?.(recoveryReceipt)) {
+            return { success: false, activated: getSelectElementRefusalState(activationManager), cleanupUnconfirmed: true };
+          }
+          if (needsManagerRecovery) activationManager.consumeGlobalDeactivationRecovery(recoveryReceipt);
+          if (needsFeatureManagerRecovery) featureManager.consumeSelectElementActivationRecovery(recoveryReceipt);
         }
         if (!this.selectElementManager && activationManager) {
           this.setSelectElementManager(activationManager);
@@ -721,6 +805,7 @@ export class ContentMessageHandler extends ResourceTracker {
         const result = await lifecycle.deactivate({ fromBackground });
 
         if (result?.success === true && result?.cleanupCompleted === true) {
+          window.featureManager?.confirmSelectElementRetirementCleanup?.(this.selectElementManager);
           if (
             !isSelectElementGeneration(requestedGeneration)
             || this.acceptedSelectElementGeneration === requestedGeneration
@@ -788,6 +873,10 @@ export class ContentMessageHandler extends ResourceTracker {
       // Cleanup ownership is reported separately from UI activity: an inactive
       // frame can still own an unconfirmed cleanup.
       cleanupUnconfirmed: getSelectElementCleanupUnconfirmed(this.selectElementManager),
+      globalDeactivationUnconfirmed: this.selectElementManager?._globalDeactivationUnconfirmed === true,
+      globalDeactivationRequestSequence: this.selectElementManager?._globalDeactivationRequestSequence ?? 0,
+      managerId: this.selectElementManager?.instanceId ?? null,
+      retirement: window.featureManager?.getSelectElementActivationRecoveryState?.() || null,
     };
   }
 

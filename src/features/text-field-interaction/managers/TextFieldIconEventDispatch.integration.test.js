@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from 'vue';
+import { createApp, h } from 'vue';
 
 const mockStore = {
   activeIcons: [],
@@ -229,6 +229,8 @@ import { pageEventBus } from '@/core/PageEventBus.js';
 import { useContentAppTextFieldIcons } from '@/apps/content/composables/useContentAppTextFieldIcons.js';
 import { useTextFieldIcon } from '../composables/useTextFieldIcon.js';
 import { TextFieldIconManager } from './TextFieldIconManager.js';
+import TextFieldIcon from '../components/TextFieldIcon.vue';
+import { TextFieldHandler } from '../handlers/TextFieldHandler.js';
 
 describe('TextFieldIconManager event dispatch characterization', () => {
   let manager;
@@ -237,17 +239,20 @@ describe('TextFieldIconManager event dispatch characterization', () => {
   const apps = [];
   const targets = [];
 
-  function withSetup(composable) {
+  function withSetup(composable, render = () => null, mount = true) {
     let result;
     const app = createApp({
       setup() {
         result = composable();
-        return () => null;
+        return render;
       },
     });
-    app.mount(document.createElement('div'));
     apps.push(app);
-    return result;
+    if (mount) {
+      app.mount(document.createElement('div'));
+      return result;
+    }
+    return target => app.mount(target);
   }
 
   beforeEach(() => {
@@ -305,6 +310,59 @@ describe('TextFieldIconManager event dispatch characterization', () => {
     expect(executeFromEvent).toHaveBeenNthCalledWith(1, { id: 'icon-content-app' });
     expect(executeTranslation).toHaveBeenCalledTimes(1);
     expect(mockTranslateFieldViaSmartHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders one top-frame icon when the Vue consumer becomes ready after cold activation', async () => {
+    const core = new EventTarget();
+    core.vueLoaded = false;
+    window.translateItContentCore = core;
+    window.pageEventBus = pageEventBus;
+    const field = document.body.appendChild(document.createElement('textarea'));
+    targets.push(field);
+    field.focus();
+
+    let icons;
+    const mountConsumer = withSetup(() => {
+      icons = useContentAppTextFieldIcons({
+        addEventListener: (target, event, handler) => target.on(event, handler),
+      });
+      return icons;
+    }, () => icons.activeIcons.value.map(icon => h(TextFieldIcon, {
+      key: icon.id,
+      id: icon.id,
+      position: icon.position,
+      visible: icon.visible,
+      targetElement: icon.targetElement,
+      attachmentMode: icon.attachmentMode,
+      positioningMode: icon.positioningMode,
+    })), false);
+    const mount = document.body.appendChild(document.createElement('div'));
+
+    const handler = new TextFieldHandler();
+    const registrations = [];
+    const stopListening = pageEventBus.on('add-field-icon', detail => registrations.push(detail));
+    try {
+      vi.useFakeTimers();
+      expect(await handler.activate()).toBe(true);
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(document.activeElement).toBe(field);
+      expect(registrations).toHaveLength(0);
+
+      mountConsumer(mount);
+      core.vueLoaded = true;
+      core.dispatchEvent(new Event('vue-loaded'));
+      await vi.waitFor(() => expect(mount.querySelectorAll('.ti-field-icon')).toHaveLength(1));
+      expect(registrations).toHaveLength(1);
+      expect(registrations[0].targetElement).toBe(field);
+      expect(mount.querySelectorAll('.ti-field-icon')).toHaveLength(1);
+      expect(handler.textFieldIconManager.activeIcons.size).toBe(1);
+    } finally {
+      stopListening();
+      await handler.deactivate();
+      mount.remove();
+      delete window.translateItContentCore;
+      vi.useRealTimers();
+    }
   });
 
   it('lazily mounts iframe UI and renders the first focused field icon through the real event bus', async () => {

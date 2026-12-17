@@ -8,6 +8,7 @@ import { applyTranslationToTextField } from '../smartTranslationIntegration.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import browser from 'webextension-polyfill';
 import { loadFeature } from '@/core/content-scripts/chunks/lazy-features.js';
+import { FeatureManager } from '@/core/managers/content/FeatureManager.js';
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import * as UnifiedMessaging from '@/shared/messaging/core/UnifiedMessaging.js';
 import { LIVE_DUBBING_ACTIONS } from '@/features/live-dubbing/constants.js';
@@ -394,7 +395,7 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
     const response = await handler.handleActivateSelectElementMode({ data: {} });
 
     expect(response).toMatchObject({ success: true, managerId: 'fresh' });
-    expect(loadFeature).toHaveBeenCalledWith('selectElement');
+    expect(loadFeature).toHaveBeenCalledWith('selectElement', false, null);
     expect(handler.selectElementManager).toBe(freshManager);
     expect(retiringManager.activateSelectElementMode).not.toHaveBeenCalled();
   });
@@ -415,6 +416,66 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
     });
     expect(retiringManager.activateSelectElementMode).not.toHaveBeenCalled();
     expect(handler.selectElementManager).toBe(retiringManager);
+  });
+
+  it('retries retained retirement on a later activation and activates only its replacement', async () => {
+    const lazy = await vi.importActual('@/core/content-scripts/chunks/lazy-features.js');
+    await FeatureManager.resetInstance();
+    lazy.notifyFeatureDeactivated('selectElement');
+    const featureManager = FeatureManager.getInstance();
+    featureManager.initialized = true;
+    featureManager.exclusionChecker = { isFeatureAllowed: vi.fn().mockResolvedValue(true) };
+    const retiringManager = {
+      isInitialized: true,
+      isActive: false,
+      retiring: false,
+      beginPermanentRetirement() { this.retiring = true; },
+      isPermanentlyRetiring() { return this.retiring; },
+      activate: vi.fn().mockResolvedValue(true),
+      deactivate: vi.fn().mockResolvedValue({
+        success: true, cleanupCompleted: true, globalDeactivationRequested: true, globalDeactivationSucceeded: true,
+      }),
+      cleanup: vi.fn()
+        .mockRejectedValueOnce(new Error('initial cleanup failure'))
+        .mockResolvedValue(undefined),
+    };
+    const replacement = {
+      isInitialized: true,
+      activate: vi.fn().mockResolvedValue(true),
+      activateSelectElementMode: vi.fn().mockResolvedValue({ isActive: true, instanceId: 'recovered' }),
+      isActive: false,
+    };
+    featureManager.featureHandlers.set('selectElement', retiringManager);
+    featureManager.activeFeatures.add('selectElement');
+    featureManager.featureHandlers.set('contentMessageHandler', handler);
+    vi.spyOn(featureManager, '_requestSelectElementGlobalDeactivation')
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    vi.spyOn(featureManager, 'loadFeatureHandler').mockResolvedValue(replacement);
+    loadFeature.mockImplementation((...args) => lazy.loadFeature(...args));
+    expect(await loadFeature('selectElement')).toBe(retiringManager);
+    handler.setSelectElementManager(retiringManager);
+    await featureManager.deactivateFeature('selectElement');
+    expect(featureManager._selectElementRetirement.handler).toBe(retiringManager);
+    await featureManager.activateFeature('selectElement');
+    expect(featureManager.getFeatureHandler('selectElement')).toBe(retiringManager);
+
+    await expect(handler.handleActivateSelectElementMode({ data: {} })).resolves.toMatchObject({
+      success: false, activated: true, retiringManager: true,
+    });
+    expect(featureManager.getFeatureHandler('selectElement')).toBe(retiringManager);
+
+    expect(retiringManager.cleanup).toHaveBeenCalledTimes(1);
+    expect(replacement.activate).not.toHaveBeenCalled();
+    expect(handler.selectElementManager).toBe(retiringManager);
+
+    const recovered = await handler.handleActivateSelectElementMode({ data: {} });
+    expect(recovered).toMatchObject({ success: false, activated: true, retiringManager: true });
+    expect(retiringManager.cleanup).toHaveBeenCalledTimes(1);
+    expect(replacement.activate).not.toHaveBeenCalled();
+    expect(handler.selectElementManager).toBe(retiringManager);
+    await FeatureManager.resetInstance();
   });
 
   it('rechecks manager identity and retirement after queued initialization', async () => {

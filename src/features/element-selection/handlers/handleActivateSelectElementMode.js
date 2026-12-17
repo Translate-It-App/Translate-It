@@ -12,6 +12,9 @@ import {
   completeActivationAttempt,
   compensateInvalidatedActivationAttempts,
   createActivationGeneration,
+  getCompatibilityFrames,
+  getParticipants,
+  getProvisionalCleanupFrames,
   getActivationEpoch,
   getActivationAttemptToken,
   getActiveSessionRevision,
@@ -21,6 +24,7 @@ import {
   invalidateRetainedSessionRecovery,
   isActivationAttemptCurrent,
   isDeactivationPending,
+  getSelectElementLifecycleIntent,
   isRetainedSessionRecoveryCurrent,
   isStructurallyNonInjectableFrame,
   recordActivationAttemptFrames,
@@ -146,9 +150,63 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       };
     }
 
+    const lifecycleIntent = getSelectElementLifecycleIntent(targetTabId);
+    let expectedLifecycleIntent = lifecycleIntent;
+    const debtFrames = [];
+    if (!isRecoveryActivation) {
+      const frames = await browser.webNavigation?.getAllFrames?.({ tabId: targetTabId }).catch(() => []) || [];
+      for (const frame of frames) {
+        if (!Number.isInteger(frame?.frameId) || isStructurallyNonInjectableFrame(frame)) continue;
+        const documentId = typeof frame.documentId === 'string' ? frame.documentId : null;
+        const target = documentId ? { frameId: frame.frameId, documentId } : { frameId: frame.frameId };
+        const state = await browser.tabs.sendMessage(
+          targetTabId,
+          MessageFormat.create(MessageActions.GET_SELECT_ELEMENT_FRAME_STATE, {}, MessagingContexts.CONTENT),
+          target,
+        ).catch(() => null);
+        if (state?.globalDeactivationUnconfirmed === true
+            || state?.retirement?.authorityPending === true
+            || state?.retirement?.retirementRevision != null) {
+          debtFrames.push({ frameId: frame.frameId, documentId, state });
+        }
+      }
+      if (getSelectElementLifecycleIntent(targetTabId) !== lifecycleIntent) {
+        return { success: false, activated: false, message: 'Select Element activation superseded' };
+      }
+      if (isDeactivationPending(targetTabId) || debtFrames.length > 0) {
+        const coveredFrames = new Set([
+          ...getParticipants(targetTabId).keys(),
+          ...getCompatibilityFrames(targetTabId).keys(),
+          ...getProvisionalCleanupFrames(targetTabId).map(debt => debt.frameId),
+        ]);
+        const cleanupResult = await handleDeactivateSelectElementMode({
+          data: { tabId: targetTabId },
+        }, sender, {
+          recoveryDebtFrames: debtFrames
+            .filter(({ frameId }) => !coveredFrames.has(frameId))
+            .map(({ frameId, documentId, state }) => ({
+              frameId,
+              documentId,
+              activationEpoch: state.activationEpoch,
+              activationGeneration: state.activationGeneration,
+            })),
+        });
+        if (getSelectElementLifecycleIntent(targetTabId) !== lifecycleIntent + 1
+            || cleanupResult.success !== true) {
+          return { success: false, activated: debtFrames.some(({ state }) => state?.active === true
+            || state?.globalDeactivationUnconfirmed === true
+            || state?.retirement?.retirementRevision != null), message: 'Select Element previous session cleanup pending' };
+        }
+        expectedLifecycleIntent = lifecycleIntent + 1;
+      }
+    }
+
     // Check tab permissions before proceeding
     logger.debug('Checking tab access for:', targetTabId);
     const access = await tabPermissionChecker.checkTabAccess(targetTabId);
+    if (!isRecoveryActivation && getSelectElementLifecycleIntent(targetTabId) !== expectedLifecycleIntent) {
+      return { success: false, activated: false, message: 'Select Element activation superseded' };
+    }
     if (isRecoveryActivation && !isRecoveryValidForTab(targetTabId)) {
       return {
         success: false,
@@ -170,7 +228,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       };
     }
     
-    if (isDeactivationPending(targetTabId)) {
+    if (isDeactivationPending(targetTabId) || getProvisionalCleanupFrames(targetTabId).length > 0) {
       logger.debug('Deactivation pending, attempting cleanup before fresh activation for tab', targetTabId);
       const cleanupResult = await handleDeactivateSelectElementMode({ data: { tabId: targetTabId } }, sender);
       if (!cleanupResult.success) {
@@ -180,6 +238,12 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           tabId: targetTabId,
           activated: false,
         };
+      }
+      if (!isRecoveryActivation) {
+        if (getSelectElementLifecycleIntent(targetTabId) !== expectedLifecycleIntent + 1) {
+          return { success: false, activated: false, message: 'Select Element activation superseded' };
+        }
+        expectedLifecycleIntent += 1;
       }
     }
 
@@ -200,6 +264,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       ? { ...message.data }
       : {};
     delete contentData.activate;
+    delete contentData.recoveryReceipt;
     if (isRecoveryActivation && !isRecoveryValidForTab(targetTabId)) {
       return {
         success: false,
@@ -209,7 +274,25 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       };
     }
     const activationEpoch = getActivationEpoch();
+    if (!isRecoveryActivation && getSelectElementLifecycleIntent(targetTabId) !== expectedLifecycleIntent) {
+      return { success: false, activated: false, message: 'Select Element activation superseded' };
+    }
     const activationGeneration = createActivationGeneration(targetTabId);
+    if (debtFrames.length) {
+      contentData.recoveryReceipt = debtFrames.map(({ frameId, documentId, state }) => ({
+        frameId,
+        documentId,
+        activationEpoch,
+        activationGeneration,
+        managerId: state.managerId,
+        globalDeactivationUnconfirmed: state.globalDeactivationUnconfirmed === true,
+        requestSequence: state.globalDeactivationRequestSequence,
+        authorityPending: state.retirement?.authorityPending === true,
+        authorityRevision: state.retirement?.authorityRevision,
+        retirementRevision: state.retirement?.retirementRevision,
+        retirementHandlerId: state.retirement?.retirementHandlerId ?? null,
+      }));
+    }
     const activationAttemptToken = getActivationAttemptToken(targetTabId);
 
     try {
