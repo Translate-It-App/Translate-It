@@ -17,6 +17,7 @@ import {
 } from '@/utils/dom/textFieldSelection.js';
 import { captureFieldTranslationSource } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 import { TEXT_FIELD_SHORTCUT } from '@/shared/constants/core.js';
+import { UI_HOST_IDS } from '@/shared/constants/ui.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT, 'InteractionCoordinator');
 const SHORTCUT_EVENT_CONTEXT = Symbol.for('translate-it.shortcut-event-context');
@@ -101,6 +102,7 @@ class InteractionCoordinator {
       document.addEventListener(eventType, handler, { passive: eventType !== 'keydown' });
       this.activeListeners.set(key, { eventType, handler });
       logger.info(`Attached ${eventType} listener for ${key}`);
+      if (key === 'textFieldIcon') void this._syncFocusedTextField();
     } else if (!shouldBeActive && isActive) {
       document.removeEventListener(eventType, handler);
       this.activeListeners.delete(key);
@@ -225,6 +227,31 @@ class InteractionCoordinator {
     if (isEligibleInput) {
       const { loadFeature } = await import('./chunks/lazy-features.js');
       await loadFeature('textFieldIcon');
+    }
+  }
+
+  async _syncFocusedTextField() {
+    const activeElement = getDeepActiveElement();
+    let root = activeElement?.getRootNode?.();
+    const shadowRoots = [];
+    while (root?.host) {
+      if (root.host.id === UI_HOST_IDS.MAIN || root.host.id === UI_HOST_IDS.IFRAME) return;
+      if (root.mode === 'open') shadowRoots.push(root);
+      root = root.host.getRootNode?.();
+    }
+    for (const shadowRoot of shadowRoots) this._addTextFieldShadowRootListener(shadowRoot);
+
+    const field = findTextField(activeElement);
+    const isEligibleInput = activeElement?.tagName === 'INPUT'
+      ? isTextFieldIconEligible(activeElement)
+      : isTextFieldIconEligible(activeElement) || isTextFieldIconEligible(field);
+    if (!isEligibleInput) return;
+
+    try {
+      const { loadFeature } = await import('./chunks/lazy-features.js');
+      await loadFeature('textFieldIcon');
+    } catch (error) {
+      logger.error('Failed to activate text field icon for the focused field:', error);
     }
   }
 

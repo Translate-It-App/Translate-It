@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   featureAllowed: true,
   extensionEnabled: true,
   textFieldShortcutEnabled: true,
+  urlExcluded: false,
 }));
 
 vi.mock('@/shared/logging/logger.js', () => ({
@@ -26,7 +27,7 @@ vi.mock('@/features/exclusion/core/ExclusionChecker.js', () => ({
   ExclusionChecker: { getInstance: () => ({ isFeatureAllowed: () => mocks.featureAllowed }) },
 }));
 vi.mock('@/features/exclusion/utils/exclusion-utils.js', () => ({
-  checkUrlExclusionAsync: async () => false,
+  checkUrlExclusionAsync: async () => mocks.urlExcluded,
 }));
 vi.mock('@/core/managers/content/shortcuts/ShortcutManager.js', () => ({
   shortcutManager: { initialized: true, handleKeyboardEvent: vi.fn() },
@@ -50,6 +51,7 @@ describe('InteractionCoordinator shadow-root text field activation', () => {
     mocks.featureAllowed = true;
     mocks.extensionEnabled = true;
     mocks.textFieldShortcutEnabled = true;
+    mocks.urlExcluded = false;
     mocks.loadFeature.mockReset().mockResolvedValue(undefined);
     vi.mocked(parseShortcut).mockReturnValue({});
     vi.mocked(matchesShortcutEvent).mockReturnValue(true);
@@ -90,6 +92,121 @@ describe('InteractionCoordinator shadow-root text field activation', () => {
     field.focus();
     await nextTask();
     expect(mocks.loadFeature).toHaveBeenCalledWith('textFieldIcon');
+  });
+
+  it('reconciles an eligible field already focused before listener initialization', async () => {
+    interactionCoordinator.cleanup();
+    const field = document.createElement('textarea');
+    document.body.append(field);
+    field.focus();
+
+    await interactionCoordinator.sync();
+    await nextTask();
+
+    expect(mocks.loadFeature).toHaveBeenCalledTimes(1);
+    expect(mocks.loadFeature).toHaveBeenCalledWith('textFieldIcon');
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('reconciles an already-focused field in nested open Shadow DOM', async () => {
+    interactionCoordinator.cleanup();
+    const outerHost = document.createElement('div');
+    const outerRoot = outerHost.attachShadow({ mode: 'open' });
+    const innerHost = document.createElement('section');
+    const innerRoot = innerHost.attachShadow({ mode: 'open' });
+    const field = document.createElement('textarea');
+    innerRoot.append(field);
+    outerRoot.append(innerHost);
+    document.body.append(outerHost);
+    field.focus();
+
+    await interactionCoordinator.sync();
+    await nextTask();
+
+    expect(mocks.loadFeature).toHaveBeenCalledTimes(1);
+    expect(interactionCoordinator.textFieldShadowRoots.has(outerRoot)).toBe(true);
+    expect(interactionCoordinator.textFieldShadowRoots.has(innerRoot)).toBe(true);
+  });
+
+  it.each([
+    ['extension disabled', () => { mocks.extensionEnabled = false; }, () => document.createElement('textarea')],
+    ['feature excluded', () => { mocks.featureAllowed = false; }, () => document.createElement('textarea')],
+    ['page excluded', () => { mocks.urlExcluded = true; }, () => document.createElement('textarea')],
+    ['sensitive field', () => {}, () => {
+      const field = document.createElement('input');
+      field.type = 'password';
+      return field;
+    }],
+  ])('does not reconcile an already-focused field when %s', async (_label, configure, createField) => {
+    interactionCoordinator.cleanup();
+    configure();
+    const field = createField();
+    document.body.append(field);
+    field.focus();
+
+    await interactionCoordinator.sync();
+    await nextTask();
+
+    expect(mocks.loadFeature).not.toHaveBeenCalled();
+  });
+
+  it('does not reconcile an already-focused extension UI field', async () => {
+    interactionCoordinator.cleanup();
+    const host = document.createElement('div');
+    host.id = UI_HOST_IDS.MAIN;
+    const root = host.attachShadow({ mode: 'open' });
+    const field = root.appendChild(document.createElement('textarea'));
+    document.body.append(host);
+    field.focus();
+
+    await interactionCoordinator.sync();
+    await nextTask();
+
+    expect(mocks.loadFeature).not.toHaveBeenCalled();
+  });
+
+  it('does not register nested shadow roots inside extension UI', async () => {
+    interactionCoordinator.cleanup();
+    const uiHost = document.createElement('div');
+    uiHost.id = UI_HOST_IDS.MAIN;
+    const uiRoot = uiHost.attachShadow({ mode: 'open' });
+    const nestedHost = document.createElement('section');
+    const nestedRoot = nestedHost.attachShadow({ mode: 'open' });
+    const field = nestedRoot.appendChild(document.createElement('textarea'));
+    uiRoot.append(nestedHost);
+    document.body.append(uiHost);
+    field.focus();
+
+    await interactionCoordinator.sync();
+    await nextTask();
+
+    expect(interactionCoordinator.textFieldShadowRoots.size).toBe(0);
+    expect(mocks.loadFeature).not.toHaveBeenCalled();
+  });
+
+  it('handles lazy-load failure during focused-field reconciliation', async () => {
+    interactionCoordinator.cleanup();
+    const field = document.createElement('textarea');
+    document.body.append(field);
+    field.focus();
+    mocks.loadFeature.mockRejectedValueOnce(new Error('lazy load failed'));
+
+    await expect(interactionCoordinator._syncFocusedTextField()).resolves.toBeUndefined();
+  });
+
+  it('does not duplicate reconciliation across repeated sync calls', async () => {
+    interactionCoordinator.cleanup();
+    const field = document.createElement('textarea');
+    document.body.append(field);
+    field.focus();
+
+    await Promise.all([
+      interactionCoordinator.sync(),
+      interactionCoordinator.sync(),
+    ]);
+    await nextTask();
+
+    expect(mocks.loadFeature).toHaveBeenCalledTimes(1);
   });
 
   it('discovers a root from a noneditable focus and handles same-root focus transitions', async () => {
