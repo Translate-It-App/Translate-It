@@ -139,7 +139,7 @@ const computedClasses = computed(() => ({
   'is-collapsed': collapsed.value,
   'is-disabled': props.disabled,
   [`placement-${props.position.placement}`]: props.position.placement,
-  [`size-${internalPosition.value.width === 24 ? 'small' : internalPosition.value.width === 32 ? 'medium' : props.size}`]: true,
+  [`size-${internalPosition.value.width === 24 ? 'small' : internalPosition.value.width === 32 ? 'mobile' : props.size}`]: true,
   'smart-attached': props.attachmentMode === 'smart'
 }));
 

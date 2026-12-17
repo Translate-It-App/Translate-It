@@ -230,6 +230,99 @@ describe('PositionCalculator', () => {
       el.remove();
     });
 
+    it('uses the top-level viewport for narrow iframe presentation without changing local geometry', () => {
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const localWin = frame.contentWindow;
+      Object.defineProperties(localWin, {
+        innerWidth: { configurable: true, value: 300 },
+        innerHeight: { configurable: true, value: 200 }
+      });
+      Object.defineProperties(frame.contentDocument.documentElement, {
+        clientWidth: { configurable: true, value: 300 },
+        clientHeight: { configurable: true, value: 200 }
+      });
+      frame.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200 });
+      Object.defineProperties(frame, {
+        clientWidth: { value: 300 }, clientHeight: { value: 200 },
+        offsetWidth: { value: 300 }, offsetHeight: { value: 200 }
+      });
+      const field = frame.contentDocument.createElement('input');
+      frame.contentDocument.body.append(field);
+      field.getBoundingClientRect = () => ({ left: 20, top: 20, right: 280, bottom: 60, width: 260, height: 40 });
+
+      expect(PositionCalculator.calculateOptimalPosition(field, null, { checkCollisions: false }))
+        .toMatchObject({ width: 28, height: 28, left: 248 });
+
+      field.getBoundingClientRect = () => ({ left: 10, top: 10, right: 35, bottom: 40, width: 25, height: 30 });
+      expect(PositionCalculator.calculateOptimalPosition(field, null, { checkCollisions: false }))
+        .toMatchObject({ width: 24, height: 24 });
+
+      field.getBoundingClientRect = () => ({ left: 20, top: 20, right: 80, bottom: 60, width: 60, height: 40 });
+      const topWindow = localWin.top;
+      const topWidth = Object.getOwnPropertyDescriptor(topWindow, 'innerWidth');
+      Object.defineProperty(topWindow, 'innerWidth', { configurable: true, value: 500 });
+      expect(PositionCalculator.getPresentationViewportWidth(localWin)).toBe(500);
+      expect(PositionCalculator.calculateOptimalPosition(field, null, { checkCollisions: false }))
+        .toMatchObject({ width: 32, height: 32 });
+      Object.defineProperty(topWindow, 'innerWidth', topWidth);
+      frame.remove();
+    });
+
+    it('falls back to the field viewport when top-level access is restricted', () => {
+      const restrictedWindow = {
+        innerWidth: 900,
+        get top() { throw new DOMException('Blocked', 'SecurityError'); }
+      };
+      expect(() => PositionCalculator.getPresentationViewportWidth(restrictedWindow)).not.toThrow();
+      expect(PositionCalculator.getPresentationViewportWidth(restrictedWindow)).toBe(900);
+    });
+
+    it('uses desktop presentation in a narrow nested same-origin frame', () => {
+      const outer = document.createElement('iframe');
+      document.body.append(outer);
+      const inner = outer.contentDocument.createElement('iframe');
+      outer.contentDocument.body.append(inner);
+      Object.defineProperties(outer.contentWindow, {
+        innerWidth: { configurable: true, value: 500 },
+        innerHeight: { configurable: true, value: 400 }
+      });
+      Object.defineProperties(outer.contentDocument.documentElement, {
+        clientWidth: { configurable: true, value: 500 },
+        clientHeight: { configurable: true, value: 400 }
+      });
+      Object.defineProperties(outer, {
+        clientWidth: { value: 500 }, clientHeight: { value: 400 },
+        offsetWidth: { value: 500 }, offsetHeight: { value: 400 }
+      });
+      outer.getBoundingClientRect = () => ({ left: 0, top: 0, right: 500, bottom: 400, width: 500, height: 400 });
+      Object.defineProperties(inner.contentWindow, {
+        innerWidth: { configurable: true, value: 400 },
+        innerHeight: { configurable: true, value: 300 }
+      });
+      Object.defineProperties(inner.contentDocument.documentElement, {
+        clientWidth: { configurable: true, value: 400 },
+        clientHeight: { configurable: true, value: 300 }
+      });
+      Object.defineProperties(inner, {
+        clientWidth: { value: 400 }, clientHeight: { value: 300 },
+        offsetWidth: { value: 400 }, offsetHeight: { value: 300 }
+      });
+      inner.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 });
+      const field = inner.contentDocument.createElement('input');
+      inner.contentDocument.body.append(field);
+      field.getBoundingClientRect = () => ({ left: 20, top: 20, right: 300, bottom: 60, width: 280, height: 40 });
+
+      expect(PositionCalculator.getPresentationViewportWidth(inner.contentWindow)).toBe(inner.contentWindow.top.innerWidth);
+      expect(inner.contentWindow.top.innerWidth).toBeGreaterThan(768);
+      expect(inner.contentWindow.innerWidth).toBeLessThan(768);
+      expect(outer.contentWindow.innerWidth).toBeLessThan(768);
+      expect(PositionCalculator.calculateOptimalPosition(field, null, { checkCollisions: false }))
+        .toMatchObject({ width: 28, height: 28 });
+      inner.remove();
+      outer.remove();
+    });
+
     it('rechecks collisions using the compact dimensions after a 28px collision', () => {
       const el = document.createElement('input');
       document.body.append(el);

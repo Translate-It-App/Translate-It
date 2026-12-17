@@ -34,6 +34,7 @@ export class PositionCalculator {
     const doc = element.ownerDocument;
     const win = doc?.defaultView;
     if (!doc || !win) return null;
+    const presentationWidth = this.getPresentationViewportWidth(win);
     const rect = element.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     const fieldStyle = win.getComputedStyle(element);
@@ -103,10 +104,10 @@ export class PositionCalculator {
     }
     this.clipToAccessibleParentFrame(element, visible);
     if (visible.right <= visible.left || visible.bottom <= visible.top) return null;
-    const baseSize = iconSize || (win.innerWidth <= textFieldIconConfig.responsive.mobileBreakpoint
+    const baseSize = iconSize || (presentationWidth <= textFieldIconConfig.responsive.mobileBreakpoint
       ? { width: 32, height: 32 }
       : this.DEFAULT_ICON_SIZE);
-    const fallback = () => !iconSize && win.innerWidth > textFieldIconConfig.responsive.mobileBreakpoint && options.allowCompactFallback !== false
+    const fallback = () => !iconSize && presentationWidth > textFieldIconConfig.responsive.mobileBreakpoint && options.allowCompactFallback !== false
       ? this.calculateOptimalPosition(element, { width: 24, height: 24 }, { ...options, allowCompactFallback: false })
       : null;
     if (visible.right - visible.left < baseSize.width || visible.bottom - visible.top < baseSize.height) return fallback();
@@ -140,6 +141,16 @@ export class PositionCalculator {
       position.left += viewport.scrollX;
     }
     return position;
+  }
+
+  static getPresentationViewportWidth(win) {
+    const width = win.innerWidth;
+    try {
+      return win.top?.innerWidth ?? width;
+    } catch {
+      // Cross-origin ancestors cannot be inspected; retain the field viewport fallback.
+      return width;
+    }
   }
 
   /**

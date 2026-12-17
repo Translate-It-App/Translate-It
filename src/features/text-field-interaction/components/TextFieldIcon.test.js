@@ -160,8 +160,26 @@ describe('TextFieldIcon.vue', () => {
     });
     const button = wrapper.find('button');
     expect(button.classes()).not.toContain('is-collapsed');
-    expect(button.classes()).toContain('size-medium');
+    expect(button.classes()).toContain('size-mobile');
     await button.trigger('blur');
     expect(wrapper.emitted('focus').at(-1)[0]).toMatchObject({ id: 'test-icon', type: 'blur' });
+  });
+
+  it('keeps desktop 28px presentation collapsed until hover or keyboard focus', async () => {
+    const wrapper = mount(TextFieldIcon, {
+      props: { ...defaultProps, position: { top: 1, left: 2, width: 28, height: 28, placement: 'inside-right' } }
+    });
+    const button = wrapper.find('button');
+    expect(button.classes()).toContain('size-medium');
+    expect(button.classes()).toContain('is-collapsed');
+
+    await button.trigger('mouseenter');
+    expect(button.classes()).not.toContain('is-collapsed');
+    await button.trigger('mouseleave');
+    expect(button.classes()).toContain('is-collapsed');
+    await button.trigger('focus');
+    expect(button.classes()).not.toContain('is-collapsed');
+    await button.trigger('blur');
+    expect(button.classes()).toContain('is-collapsed');
   });
 });
