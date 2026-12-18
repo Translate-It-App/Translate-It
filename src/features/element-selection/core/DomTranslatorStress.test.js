@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { getFeatureSemanticBlockGroupingAsync } from '@/config.js';
+import { contentScriptIntegration } from '@/shared/messaging/core/ContentScriptIntegration.js';
 import { DomTranslatorAdapter } from './DomTranslatorAdapter.js';
 import { BlockGroupReconstructor } from './BlockGroupReconstructor.js';
 import { collectBlockGroups } from './DomTranslatorUtils.js';
@@ -83,6 +85,8 @@ describe('DomTranslatorAdapter Stress and Edge-Case Testing', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    getFeatureSemanticBlockGroupingAsync.mockReset();
+    contentScriptIntegration.sendTranslationRequest.mockReset();
     adapter = new DomTranslatorAdapter();
   });
 
@@ -384,9 +388,6 @@ describe('DomTranslatorAdapter Stress and Edge-Case Testing', () => {
       container.innerHTML = 'Hello <span>world</span>!';
       document.body.appendChild(container);
 
-      const { contentScriptIntegration } = await import('@/shared/messaging/core/ContentScriptIntegration.js');
-      const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
-      
       getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
 
       let sentPayload = null;
@@ -427,9 +428,6 @@ describe('DomTranslatorAdapter Stress and Edge-Case Testing', () => {
       container.innerHTML = 'Hello <span>beautiful <b>world</b></span>!';
       document.body.appendChild(container);
 
-      const { contentScriptIntegration } = await import('@/shared/messaging/core/ContentScriptIntegration.js');
-      const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
-      
       getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
 
       // 1. Mock the background LLM returning one plain translated unit per DOM node.
