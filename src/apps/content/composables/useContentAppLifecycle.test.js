@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { defineComponent, nextTick, reactive, ref } from 'vue';
 import { mount, flushPromises } from '@vue/test-utils';
 import { useContentAppLifecycle } from './useContentAppLifecycle.js';
@@ -21,12 +21,13 @@ vi.mock('@/utils/ui/theme.js', () => ({
 }));
 
 vi.mock('@/shared/toast/ToastIntegration.js', () => ({
-  ToastIntegration: {
-    createSingleton: vi.fn(() => ({
+  ToastIntegration: (() => {
+    const integration = {
       initialize: vi.fn(),
       shutdown: vi.fn(),
-    })),
-  },
+    };
+    return { createSingleton: vi.fn(() => integration), integration };
+  })(),
 }));
 
 vi.mock('@/core/managers/core/NotificationManager.js', () => ({
@@ -57,6 +58,13 @@ vi.mock('@/apps/content/ContentApp.vue', () => ({
     render: () => null,
   },
 }));
+
+const createLifecycleHarness = options => defineComponent({
+  setup() {
+    useContentAppLifecycle(options);
+    return () => null;
+  },
+});
 
 describe('useContentAppLifecycle', () => {
   let mainHost;
@@ -112,23 +120,19 @@ describe('useContentAppLifecycle', () => {
       }),
     };
 
-    const Harness = defineComponent({
-      setup() {
-        useContentAppLifecycle({
-          settingsStore,
-          tracker,
-          updateToastRTL: vi.fn().mockResolvedValue(undefined),
-          onNavigationCleanup: vi.fn(),
-        });
-
-        return () => null;
-      },
+    const Harness = createLifecycleHarness({
+      settingsStore,
+      tracker,
+      updateToastRTL: vi.fn().mockResolvedValue(undefined),
+      onNavigationCleanup: vi.fn(),
     });
 
-    mount(Harness);
+    const wrapper = mount(Harness);
     await flushPromises();
     await nextTick();
 
+    const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
+    expect(getSelectElementNotificationManager).toHaveBeenCalledOnce();
     expect(tracker.runtimeListener).toBeTypeOf('function');
 
     tracker.runtimeListener({
@@ -153,6 +157,170 @@ describe('useContentAppLifecycle', () => {
     await nextTick();
 
     expect(applyThemeMock).toHaveBeenCalledWith('light', mainHost);
+    wrapper.unmount();
+    await flushPromises();
+  });
+
+  it('skips only Select Element notification manager initialization in iframes', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+
+    const settingsStore = reactive({
+      isInitialized: true,
+      settings: {},
+      isDarkTheme: ref(false),
+      loadSettings: vi.fn(),
+      updateSettingLocally: vi.fn(),
+    });
+    const tracker = { addEventListener: vi.fn() };
+    const updateToastRTL = vi.fn().mockResolvedValue(undefined);
+    const Harness = createLifecycleHarness({ settingsStore, tracker, updateToastRTL });
+
+    let wrapper;
+    try {
+      wrapper = mount(Harness);
+      await flushPromises();
+      const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
+      const { ToastIntegration } = await import('@/shared/toast/ToastIntegration.js');
+
+      expect(getSelectElementNotificationManager).not.toHaveBeenCalled();
+      expect(tracker.addEventListener).toHaveBeenCalled();
+      expect(updateToastRTL).toHaveBeenCalledOnce();
+      expect(ToastIntegration.createSingleton).toHaveBeenCalledOnce();
+      expect(ToastIntegration.createSingleton.mock.results[0].value.initialize).toHaveBeenCalledOnce();
+    } finally {
+      wrapper?.unmount();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('does not initialize services or register listeners when an iframe unmounts during settings load', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    let resolveSettings;
+    const settingsStore = reactive({
+      isInitialized: false,
+      settings: {},
+      isDarkTheme: ref(false),
+      loadSettings: vi.fn(() => new Promise(resolve => { resolveSettings = resolve; })),
+      updateSettingLocally: vi.fn(),
+    });
+    const tracker = { addEventListener: vi.fn() };
+    const updateToastRTL = vi.fn();
+    const Harness = createLifecycleHarness({ settingsStore, tracker, updateToastRTL });
+
+    let wrapper;
+    try {
+      wrapper = mount(Harness);
+      await nextTick();
+      expect(settingsStore.loadSettings).toHaveBeenCalledOnce();
+      wrapper.unmount();
+      wrapper = null;
+      resolveSettings();
+      await flushPromises();
+
+      const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
+      const { ToastIntegration } = await import('@/shared/toast/ToastIntegration.js');
+      expect(ToastIntegration.createSingleton).not.toHaveBeenCalled();
+      expect(getSelectElementNotificationManager).not.toHaveBeenCalled();
+      expect(updateToastRTL).not.toHaveBeenCalled();
+      expect(tracker.addEventListener).not.toHaveBeenCalled();
+    } finally {
+      wrapper?.unmount();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('does not let an older unmount shut down the replacement mount ToastIntegration', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const createSettingsStore = () => reactive({
+      isInitialized: true,
+      settings: {},
+      isDarkTheme: ref(false),
+      loadSettings: vi.fn(),
+      updateSettingLocally: vi.fn(),
+    });
+    let resolveOlderRTL;
+    const olderTracker = { addEventListener: vi.fn() };
+    const replacementTracker = { addEventListener: vi.fn() };
+    const olderHarness = createLifecycleHarness({
+      settingsStore: createSettingsStore(),
+      tracker: olderTracker,
+      updateToastRTL: vi.fn(() => new Promise(resolve => { resolveOlderRTL = resolve; })),
+    });
+    const replacementHarness = createLifecycleHarness({
+      settingsStore: createSettingsStore(),
+      tracker: replacementTracker,
+      updateToastRTL: vi.fn().mockResolvedValue(undefined),
+    });
+
+    let older;
+    let replacement;
+    try {
+      older = mount(olderHarness);
+      await nextTick();
+      expect(olderTracker.addEventListener).not.toHaveBeenCalled();
+
+      replacement = mount(replacementHarness);
+      await flushPromises();
+
+      const { ToastIntegration } = await import('@/shared/toast/ToastIntegration.js');
+      const integration = ToastIntegration.integration;
+      expect(replacementTracker.addEventListener).toHaveBeenCalled();
+
+      resolveOlderRTL();
+      await flushPromises();
+      expect(olderTracker.addEventListener).not.toHaveBeenCalled();
+
+      older.unmount();
+      older = null;
+      await flushPromises();
+      expect(integration.shutdown).not.toHaveBeenCalled();
+
+      replacement.unmount();
+      replacement = null;
+      await flushPromises();
+      expect(integration.shutdown).toHaveBeenCalledOnce();
+    } finally {
+      older?.unmount();
+      replacement?.unmount();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('shuts down and reinitializes ToastIntegration across a normal remount', async () => {
+    const settingsStore = reactive({
+      isInitialized: true,
+      settings: {},
+      isDarkTheme: ref(false),
+      loadSettings: vi.fn(),
+      updateSettingLocally: vi.fn(),
+    });
+    const tracker = { addEventListener: vi.fn() };
+    const Harness = createLifecycleHarness({
+      settingsStore,
+      tracker,
+      updateToastRTL: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const firstMount = mount(Harness);
+    await flushPromises();
+    firstMount.unmount();
+    await flushPromises();
+
+    const secondMount = mount(Harness);
+    await flushPromises();
+    const { ToastIntegration } = await import('@/shared/toast/ToastIntegration.js');
+    expect(ToastIntegration.createSingleton).toHaveBeenCalledTimes(2);
+    expect(ToastIntegration.integration.initialize).toHaveBeenCalledTimes(2);
+
+    secondMount.unmount();
+    await flushPromises();
+    expect(ToastIntegration.integration.shutdown).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -12,6 +12,8 @@ import { UI_HOST_IDS } from '@/shared/constants/ui.js';
 import { applyTheme } from '@/utils/ui/theme.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useContentAppLifecycle');
+let latestMountGeneration = 0;
+let currentToastOwner = null;
 
 /**
  * Composable for managing the lifecycle of the ContentApp.
@@ -32,6 +34,10 @@ export function useContentAppLifecycle({
 }) {
   let toastIntegration = null;
   let selectElementNotificationManager = null;
+  const toastOwner = Symbol('content-app-toast-owner');
+  let isMounted = false;
+  let mountGeneration = null;
+  const isCurrentMount = () => isMounted && mountGeneration === latestMountGeneration;
 
   const getHostElement = () => document.getElementById(UI_HOST_IDS.MAIN) || document.getElementById(UI_HOST_IDS.IFRAME);
 
@@ -57,40 +63,51 @@ export function useContentAppLifecycle({
    */
   const initializeApp = async () => {
     logger.info('ContentApp: initialization started');
+    if (!isCurrentMount()) return;
     
     // 1. Ensure settings are loaded
     if (!settingsStore.isInitialized) {
       logger.debug('ContentApp: Loading settings store...');
       await settingsStore.loadSettings();
+      if (!isCurrentMount()) return;
       logger.debug('ContentApp: Settings store loaded');
     }
 
+    if (!isCurrentMount()) return;
     const pageEventBus = window.pageEventBus;
     if (!pageEventBus) return;
 
     // 2. Initialize Toast Integration
     try {
+      if (!isCurrentMount()) return;
       logger.debug('ContentApp: Initializing ToastIntegration...');
       toastIntegration = ToastIntegration.createSingleton(pageEventBus);
       toastIntegration.initialize();
+      currentToastOwner = toastOwner;
       logger.debug('ContentApp: ToastIntegration initialized');
     } catch (error) {
       logger.warn('ToastIntegration initialization failed:', error);
     }
 
-    // 3. Initialize SelectElement Notification Manager
-    try {
-      logger.debug('ContentApp: Initializing SelectElementNotificationManager...');
-      const notificationManager = new NotificationManager();
-      selectElementNotificationManager = await getSelectElementNotificationManager(notificationManager);
-      logger.debug('ContentApp: SelectElementNotificationManager initialized');
-    } catch (error) {
-      logger.warn('Failed to initialize SelectElementNotificationManager:', error);
+    // Select Element owns this manager itself in iframes; avoid a second ContentApp owner there.
+    if (window === window.top && isCurrentMount()) {
+      try {
+        logger.debug('ContentApp: Initializing SelectElementNotificationManager...');
+        const notificationManager = new NotificationManager();
+        const manager = await getSelectElementNotificationManager(notificationManager);
+        if (!isCurrentMount()) return;
+        selectElementNotificationManager = manager;
+        logger.debug('ContentApp: SelectElementNotificationManager initialized');
+      } catch (error) {
+        logger.warn('Failed to initialize SelectElementNotificationManager:', error);
+      }
     }
 
     // 4. CRITICAL: Initialize RTL for toasts
     if (updateToastRTL) {
+      if (!isCurrentMount()) return;
       await updateToastRTL();
+      if (!isCurrentMount()) return;
       logger.debug('ContentApp: RTL initialized');
     }
   };
@@ -158,17 +175,22 @@ export function useContentAppLifecycle({
   };
 
   onMounted(async () => {
+    isMounted = true;
+    mountGeneration = ++latestMountGeneration;
     await initializeApp();
+    if (!isCurrentMount()) return;
     setupGeneralListeners();
     logger.debug('ContentApp Lifecycle: initialization complete');
   });
 
   onUnmounted(async () => {
+    isMounted = false;
     logger.info('ContentApp Lifecycle: unmounting component');
 
     // Shutdown toast integration
     try {
-      if (toastIntegration) {
+      if (toastIntegration && currentToastOwner === toastOwner) {
+        currentToastOwner = null;
         toastIntegration.shutdown();
       }
     } catch (error) {
