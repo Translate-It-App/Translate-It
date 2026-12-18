@@ -170,8 +170,8 @@ describe('TextFieldIconManager', () => {
     ExtensionContextManager.isContextError.mockReturnValue(false);
     
     // Mock location properly
-    vi.stubGlobal('location', { protocol: 'https:' });
-    vi.stubGlobal('window', { ...global.window, location: { protocol: 'https:' } });
+    vi.stubGlobal('location', { href: 'https://example.com/', protocol: 'https:' });
+    vi.stubGlobal('window', { ...global.window, location: { href: 'https://example.com/', protocol: 'https:' } });
     
     // Default mocks
     mockSettingsGet.mockImplementation((key, def) => {
@@ -261,12 +261,67 @@ describe('TextFieldIconManager', () => {
     });
 
     it('should return null if protocol is invalid', async () => {
-      vi.stubGlobal('location', { protocol: 'chrome-extension:' });
-      vi.stubGlobal('window', { location: { protocol: 'chrome-extension:' } });
+      vi.stubGlobal('location', { href: 'chrome-extension://test/page', protocol: 'chrome-extension:' });
+      vi.stubGlobal('window', { location: { href: 'chrome-extension://test/page', protocol: 'chrome-extension:' } });
       
       const el = document.createElement('textarea');
       const result = await manager.shouldProcessTextField(el);
       expect(result).toBeNull();
+    });
+
+    it.each(['about:blank', 'about:srcdoc'])('allows inherited %s URLs in nested frames', async (inheritedUrl) => {
+      const top = { location: { href: 'https://allowed.example/page' } };
+      top.parent = top;
+      top.top = top;
+      const parent = { location: { href: 'about:srcdoc' }, parent: top, top };
+      vi.stubGlobal('window', { location: { href: inheritedUrl }, parent, top });
+
+      const result = await manager.shouldProcessTextField(document.createElement('textarea'));
+
+      expect(result).toBe(true);
+    });
+
+    it.each(['http://allowed.example/page', 'file:///tmp/allowed.html'])('preserves support for %s', async (url) => {
+      vi.stubGlobal('window', { location: { href: url } });
+
+      const result = await manager.shouldProcessTextField(document.createElement('textarea'));
+
+      expect(result).toBe(true);
+    });
+
+    it('fails closed when an inherited frame URL cannot be resolved', async () => {
+      const top = { location: { href: 'about:blank' } };
+      top.parent = top;
+      top.top = top;
+      vi.stubGlobal('window', { location: { href: 'about:srcdoc' }, parent: top, top });
+
+      const result = await manager.shouldProcessTextField(document.createElement('textarea'));
+
+      expect(result).toBeNull();
+      expect(mockExclusionChecker.isFeatureAllowed).not.toHaveBeenCalled();
+    });
+
+    it.each(['chrome-extension://test/page', 'data:text/html,test'])('rejects unsupported URL %s', async (url) => {
+      vi.stubGlobal('window', { location: { href: url } });
+
+      const result = await manager.shouldProcessTextField(document.createElement('textarea'));
+
+      expect(result).toBeNull();
+      expect(mockExclusionChecker.isFeatureAllowed).not.toHaveBeenCalled();
+    });
+
+    it('respects exclusions on an inherited parent page', async () => {
+      const top = { location: { href: 'https://excluded.example/page' } };
+      top.parent = top;
+      top.top = top;
+      const parent = { location: { href: 'about:blank' }, parent: top, top };
+      vi.stubGlobal('window', { location: { href: 'about:srcdoc' }, parent, top });
+      mockExclusionChecker.isFeatureAllowed.mockResolvedValue(false);
+
+      const result = await manager.shouldProcessTextField(document.createElement('textarea'));
+
+      expect(result).toBe(false);
+      expect(mockExclusionChecker.isFeatureAllowed).toHaveBeenCalledWith('textFieldIcon');
     });
 
     it('should return false if exclusion checker denies', async () => {

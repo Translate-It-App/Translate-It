@@ -24,6 +24,7 @@ import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { isCancellationError } from '@/shared/error-management/ErrorMatcher.js';
 import { getFieldTranslationErrorPresentation } from '../utils/FieldTranslationErrorPresenter.js';
 import { isFieldTranslationRequestError } from '@/handlers/smart-translation/translationErrorOwnership.js';
+import { getPageUrlForExclusion } from '@/features/exclusion/utils/exclusion-utils.js';
 
 // Singleton instance for TextFieldIconManager
 let textFieldIconManagerInstance = null;
@@ -344,9 +345,14 @@ export class TextFieldIconManager extends ResourceTracker {
       return null;
     }
 
-    // Protocol check
-    // Local files are supported and should follow the same text-field flow as regular web pages.
-    if (typeof window === 'undefined' || !["http:", "https:", "file:"].includes(window.location.protocol)) {
+    // Resolve inherited iframe URLs before validating the page protocol.
+    let pageUrl;
+    try {
+      pageUrl = typeof window !== 'undefined' && getPageUrlForExclusion(window.location.href);
+      if (!pageUrl || !['http:', 'https:', 'file:'].includes(new URL(pageUrl).protocol)) {
+        return null;
+      }
+    } catch {
       // Skipping icon creation - Invalid protocol or no window (logged at TRACE level)
       // this.logger.trace('Skipping icon creation: Invalid protocol or no window.');
       return null;
