@@ -213,24 +213,6 @@ export function getDirectionFromLanguage(langCode) {
 }
 
 /**
- * Check if element is interactive (clickable)
- * @param {HTMLElement} element - Element to check
- * @returns {boolean} Whether element is interactive
- */
-export function isInteractiveElement(element) {
-  if (!element) return false;
-
-  const interactiveTags = ['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'];
-  return (
-    interactiveTags.includes(element.tagName.toUpperCase()) ||
-    element.getAttribute('role') === 'button' ||
-    element.getAttribute('role') === 'link' ||
-    element.onclick !== null ||
-    element.getAttribute('tabindex') === '0'
-  );
-}
-
-/**
  * Create a debounced function
  * @param {Function} func - Function to debounce
  * @param {number} wait - Wait time in milliseconds
@@ -316,7 +298,6 @@ export default {
   getImmediateTextContent,
   isRTLText,
   getDirectionFromLanguage,
-  isInteractiveElement,
   debounce,
   sanitizeHTML,
   generateElementId,

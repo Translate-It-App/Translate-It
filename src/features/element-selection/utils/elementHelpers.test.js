@@ -10,7 +10,6 @@ const {
   getImmediateTextContent,
   isRTLText,
   getDirectionFromLanguage,
-  isInteractiveElement,
   debounce,
   sanitizeHTML,
   generateElementId,
@@ -262,17 +261,6 @@ describe('elementHelpers', () => {
     it('should return ltr for others', () => {
       expect(getDirectionFromLanguage('en')).toBe('ltr');
       expect(getDirectionFromLanguage('ja')).toBe('ltr');
-    });
-  });
-
-  describe('isInteractiveElement', () => {
-    it('should identify interactive elements', () => {
-      const btn = document.createElement('button');
-      expect(isInteractiveElement(btn)).toBe(true);
-
-      const div = document.createElement('div');
-      div.setAttribute('role', 'button');
-      expect(isInteractiveElement(div)).toBe(true);
     });
   });
 
