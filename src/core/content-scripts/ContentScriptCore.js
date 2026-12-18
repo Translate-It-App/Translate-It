@@ -11,6 +11,9 @@ export function ContentScriptCore() {
 
   // Add Main-frame specific properties
   core.vueLoaded = false;
+  core._vueLoadPromise = null;
+  core._vueLoadGeneration = 0;
+  core._vueCleanupPromise = null;
   core.featuresLoaded = false;
 
   const originalInitializeMessaging = core.initializeMessaging;
@@ -29,8 +32,7 @@ export function ContentScriptCore() {
     });
 
     this.messageHandler.registerHandler('loadVueApp', async () => {
-      await this.loadVueApp();
-      return { success: true };
+      return { success: await this.loadVueApp() };
     });
 
     this.messageHandler.registerHandler('loadFeatures', async () => {
@@ -288,17 +290,52 @@ export function ContentScriptCore() {
   };
 
   // --- VUE LOADING (Heavy) ---
-  core.loadVueApp = async function() {
-    if (this.vueLoaded) return;
-    try {
-      const { loadVueApp } = await import('./chunks/lazy-vue-app.js');
-      await loadVueApp(this);
-      this.vueLoaded = true;
-      this.dispatchEvent(new CustomEvent('vue-loaded'));
-    } catch {
-      // Fallback
-      const { initializeLegacyHandlers } = await import('./legacy-handlers.js');
-      await initializeLegacyHandlers(this);
+  core.loadVueApp = function() {
+    if (this.vueLoaded) return Promise.resolve(true);
+    if (this._vueLoadPromise) return this._vueLoadPromise;
+    const generation = ++this._vueLoadGeneration;
+    const loading = (async () => {
+      try {
+        if (this._vueCleanupPromise) await this._vueCleanupPromise;
+        if (generation !== this._vueLoadGeneration) return false;
+        const { loadVueApp } = await import('./chunks/lazy-vue-app.js');
+        if (generation !== this._vueLoadGeneration) return false;
+        const loaded = await loadVueApp(this, () => generation === this._vueLoadGeneration);
+        if (generation !== this._vueLoadGeneration || !loaded) return false;
+        this.vueLoaded = true;
+        return true;
+      } catch {
+        if (generation !== this._vueLoadGeneration) return false;
+        // Fallback
+        const { initializeLegacyHandlers } = await import('./legacy-handlers.js');
+        if (generation !== this._vueLoadGeneration) return false;
+        await initializeLegacyHandlers(this);
+        return false;
+      }
+    })();
+    const ownedLoad = loading.finally(() => {
+      if (generation === this._vueLoadGeneration && this._vueLoadPromise === ownedLoad) {
+        this._vueLoadPromise = null;
+      }
+    });
+    this._vueLoadPromise = ownedLoad;
+    return ownedLoad;
+  };
+
+  core.cleanupVueApp = async function() {
+    ++this._vueLoadGeneration;
+    this._vueLoadPromise = null;
+    this.vueLoaded = false;
+    const previousCleanup = this._vueCleanupPromise;
+    const cleanup = (async () => {
+      if (previousCleanup) await previousCleanup;
+      const { cleanupVueApp } = await import('./chunks/lazy-vue-app.js');
+      await cleanupVueApp();
+    })();
+    this._vueCleanupPromise = cleanup;
+    try { await cleanup; }
+    finally {
+      if (this._vueCleanupPromise === cleanup) this._vueCleanupPromise = null;
     }
   };
 

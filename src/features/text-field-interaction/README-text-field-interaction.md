@@ -5,7 +5,7 @@
 The Text Field Interaction feature handles user interactions with text input fields, providing two main functionalities:
 
 1. **Text Field Icon**: Shows a translation icon when users focus on editable text fields
-2. **Shortcut**: `Ctrl+Shift+?` on all platforms
+2. **Shortcut**: A configurable shortcut, `Ctrl+Shift+?` by default and disabled by default
 
 ## 🏗️ Architecture
 
@@ -14,7 +14,7 @@ The Text Field Interaction feature handles user interactions with text input fie
 
 ### Managers  
 - `TextFieldIconManager.js` - Manages icon lifecycle, positioning, and events
-- `FieldShortcutManager.js` - Handles the platform-specific text-field shortcut
+- `FieldShortcutManager.js` - Handles the configured text-field shortcut
 
 ### Composables
 - `useTextFieldIcon.js` - Vue composable for icon state management
@@ -24,72 +24,55 @@ The Text Field Interaction feature handles user interactions with text input fie
 - `textFieldInteraction.js` - Pinia store for feature state management
 
 ### Handlers
-- `handleFieldFocus.js` - Processes text field focus events
-- `handleFieldBlur.js` - Processes text field blur events  
-- `handleShortcutTrigger.js` - Processes keyboard shortcut events
+- `TextFieldHandler.js` - Owns focus, blur, and input listeners for text-field icons
+- `TextFieldDoubleClickHandler.js` - Handles text-field double-click interactions
 
 ### Strategies
-- `PlatformStrategy.js` - Base class for platform-specific text field handling
-- `DefaultStrategy.js` - Default strategy for standard text fields
-- `WhatsAppStrategy.js` - WhatsApp-specific text handling
-- `InstagramStrategy.js` - Instagram-specific text handling  
-- `TwitterStrategy.js` - Twitter-specific text handling
-- `TelegramStrategy.js` - Telegram-specific text handling
-- `MediumStrategy.js` - Medium-specific text handling
-- `ChatGPTStrategy.js` - ChatGPT-specific text handling
-- `YoutubeStrategy.js` - YouTube-specific text handling
-- `DiscordStrategy.js` - Discord-specific text handling
+- `strategies/` - `PlatformStrategy.js`, `DefaultStrategy.js`, and site-specific strategies for supported editors
 
 ### Utils
-- `fieldDetection.js` - Utilities for detecting editable fields
-- `iconPositioning.js` - Utilities for calculating icon positions
-- `shortcutValidation.js` - Utilities for validating shortcut conditions
+- `TextFieldDetector.js` - Classifies text fields
+- `PositionCalculator.js` - Calculates icon placement; `ElementAttachment.js` tracks placement and visibility as the field changes
 
 ## 🎯 Features
 
 ### Text Field Icon
-- **Trigger**: Automatically appears when user focuses on editable text fields
-- **Position**: Positioned near the top-right corner of the focused field
+- **Trigger**: Focus on an eligible field schedules icon processing; stale focus work is discarded.
+- **Position**: Placed inside the usable visible field area. Multiline fields prefer the bottom inline-end; single-line or short fields prefer a vertically centered inline-end, with direction-aware alternatives. The icon hides if clipping or collisions leave no safe placement, while its attachment remains available for later repositioning.
 - **Behavior**: 
-  - Shows on focus with smooth animation
-  - Hides on blur with delay (allows interaction)
+  - Input changes reposition the icon after a short debounce.
+  - Blur cleanup runs after focus has moved; the icon is retained when focus stays on the field or moves to Translate-It UI.
   - Clickable to trigger translation
-  - Responsive to different field sizes
+  - The icon button supports Enter and Space. Enter in the focused editor does not itself remove the icon; it remains through clearing and subsequent typing while the field remains focused and eligible.
 
 ### Text-field shortcut
-- **Trigger**: Ctrl+Shift+? in an editable field
+- **Trigger**: The configured `TEXT_FIELD_SHORTCUT` (default `Ctrl+Shift+?`) in a focused, eligible field, when `ENABLE_SHORTCUT_FOR_TEXT_FIELDS` is enabled.
 - **Behavior**:
-  - Validates field has content
-  - Checks if translation is not already in progress
-  - Triggers translation of entire field content
-  - Handles errors gracefully
+  - Uses the active selection when present; otherwise uses the full field.
+  - Rejects empty or sensitive source and respects feature/exclusion policy.
+  - Shares the field translation pipeline with icon activation.
 
 ## 🧹 Memory Management
 
-This feature integrates with the **Memory Garbage Collector** system to prevent memory leaks:
+Resources are released by the component or manager that owns them:
 
 ### ResourceTracker Integration
-- **TextFieldIconManager**: Extends `ResourceTracker` for automatic cleanup of timeouts and event listeners
-- **useTextFieldIcon**: Uses `ResourceTracker` for managing page event bus listeners
-- **useFieldShortcuts**: Uses `ResourceTracker` for managing keyboard event listeners
-- **TextFieldIcon.vue**: Uses `ResourceTracker` for managing component timeouts
+- **TextFieldIconManager**: Extends `ResourceTracker`; its cleanup cancels pending icon work and removes icon attachments.
+- **TextFieldHandler**: Removes its owned DOM and open-shadow-root listeners and pending timers on deactivation.
+- **Icon and shortcut composables/components**: Use `ResourceTracker` for owned event listeners and component timeouts.
 
 ### Automatic Cleanup
-- **Event Listeners**: All DOM and custom event listeners are automatically tracked and cleaned up
-- **Timeouts**: All `setTimeout` calls are tracked and cleared on component destruction
-- **Lifecycle Management**: Resources are cleaned up when components unmount or features are disabled
-
-### Supported Event Systems
-- **DOM EventTargets**: Standard browser event listeners
-- **Custom Event Systems**: Page event bus with `on`/`off` methods
-- **Browser APIs**: Extension-specific APIs with `addListener`/`removeListener`
+- **Handler deactivation**: Removes the handler's listeners and pending timers and cancels pending icon operations.
+- **Manager cleanup**: Cancels pending operations, detaches icon attachments, and removes active icons. Disabling the text-field setting invokes this cleanup.
+- **Component teardown**: Tracked component resources are released when the component unmounts. This is not a blanket guarantee for resources owned by other subsystems.
 
 ## 🔧 Configuration
 
 The feature respects these configuration flags:
 - `EXTENSION_ENABLED` - Overall extension enable/disable
-- `TEXT_FIELDS` - Text field icon feature toggle
-- `ENABLE_SHORTCUT_FOR_TEXT_FIELDS` - shortcut feature toggle (disabled by default)
+- `TRANSLATE_ON_TEXT_FIELDS` - Text Field Icon feature toggle
+- `ENABLE_SHORTCUT_FOR_TEXT_FIELDS` - Shortcut enablement (disabled by default)
+- `TEXT_FIELD_SHORTCUT` - Configured shortcut (default `Ctrl+Shift+?`)
 
 ## 🚀 Integration
 

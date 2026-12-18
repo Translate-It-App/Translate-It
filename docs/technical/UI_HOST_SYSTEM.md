@@ -2,9 +2,11 @@
 
 ## Overview
 
-The UI Host system is a centralized Vue.js application that manages all in-page user interface elements for the Translate It extension. It runs within an open Shadow DOM to limit style leakage; this does not provide complete JavaScript isolation or protection from page-level layout and stacking contexts.
+The shared top-frame UI Host runs the `ContentApp` Vue application for in-page UI such as notifications, toolbars, and top-frame icons. Eligible iframe text-field icons use a separate, lazy, frame-local icon-only Vue app. Each host runs in an open Shadow DOM to limit style leakage; this does not provide complete JavaScript isolation or protection from page-level layout and stacking contexts.
 
 The shared host is appended to the current document's `documentElement` (with distinct top-frame and iframe IDs). If root CSS establishes a fixed-position containing block—through layout/paint/strict/content containment, transforms, perspective, individual transforms, or matching `will-change`—supported browsers promote the host as a manual popover so fixed descendants remain viewport-positioned. The promoted host resets page-authored popover-state effects on its transform, opacity, containment, filters, and clipping; its backdrop is hidden, transparent, and pointer-inert. Unsupported or failing popover APIs fall back to the regular host; this cannot defeat root styles that establish a containing block there. Normal pages do not enter the top layer. The host remains pointer-transparent, and its shadow root stops extension-originated `focusin` propagation.
+
+Eligible iframe text-field icons use this document-local host for a minimal icon-only app, mounted on demand only after its icon listeners are ready. The normal `ContentApp` and its unrelated global UI remain top-frame-only; the iframe mount does not emit `vue-loaded`.
 
 The root is checked when the host is created. If it does not initially need promotion, a bounded monitor watches root `style`/`class` changes; stylesheet insertion, removal, text edits, and `href`/`rel`/`media`/`disabled` attribute changes in the current head; stylesheet-link load events; and viewport resize (including width-driven media-query changes). A later qualifying change promotes the existing host once; it does not remount the Vue app, and the host is not demoted if the root style later changes. Monitoring ends on promotion, load failure, or cleanup. A missing Popover API is not monitored; a failed promotion can retry on a later watched change. CSSOM-only rule edits, adopted or imported stylesheet changes after insertion, preference-only media changes, and replacement of the observed `head` without a watched stylesheet event are not detected.
 
@@ -12,7 +14,7 @@ The root is checked when the host is created. If it does not initially need prom
 
 ### Components
 
-1. **ContentApp.vue** - The root Vue component that hosts all in-page UI elements.
+1. **ContentApp.vue** - The root Vue component for the shared top-frame in-page UI.
 2. **Selection Coordinator** - Pub/Sub system that broadcasts text selection events to all UI modules.
 3. **PageEventBus.js** - Lightweight event bus for communication between vanilla JS and Vue components.
 4. **NotificationManager.js** - Clean API wrapper for showing notifications via the event bus.
@@ -22,7 +24,7 @@ The root is checked when the host is created. If it does not initially need prom
 - **Shadow DOM styling boundary**: UI component styles are scoped within an open Shadow DOM, limiting CSS leakage without claiming complete CSS or JavaScript isolation.
 - **Selection Coordinator Integration**: Decoupled selection awareness for FAB, Windows, and TTS.
 - **Event-Based Communication**: Uses a custom event bus for seamless communication between vanilla JS and Vue.
-- **Centralized Management**: All in-page UI (notifications, toolbars, icons) is managed by a single Vue app.
+- **Top-frame management**: Shared page-level UI (including notifications and toolbars) is managed by `ContentApp`; eligible iframe text-field icons use their own lazy, frame-local icon-only app.
 - **Performance Optimized**: Minimizes DOM manipulation and leverages Vue's reactivity system.
 
 ## Communication Pattern

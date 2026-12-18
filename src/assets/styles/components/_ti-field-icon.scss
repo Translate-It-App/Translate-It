@@ -94,6 +94,16 @@
     }
   }
 
+  &.size-mobile {
+    width: 32px !important;
+    height: 32px !important;
+
+    .ti-field-icon__svg {
+      width: 18px !important;
+      height: 18px !important;
+    }
+  }
+
   &.size-large {
     width: 32px !important;
     height: 32px !important;
@@ -227,42 +237,6 @@
 .icon-leave-to {
   opacity: 0;
   transform: scale(0.8);
-}
-
-// Responsive design
-@media (width <= 768px) {
-  .ti-field-icon {
-    // Slightly larger on mobile for easier touch interaction
-    &.size-small {
-      width: 28px !important;
-      height: 28px !important;
-
-      .ti-field-icon__svg {
-        width: 16px !important;
-        height: 16px !important;
-      }
-    }
-
-    &.size-medium {
-      width: 32px !important;
-      height: 32px !important;
-
-      .ti-field-icon__svg {
-        width: 18px !important;
-        height: 18px !important;
-      }
-    }
-
-    &.size-large {
-      width: 36px !important;
-      height: 36px !important;
-
-      .ti-field-icon__svg {
-        width: 20px !important;
-        height: 20px !important;
-      }
-    }
-  }
 }
 
 // High contrast mode support

@@ -17,4 +17,10 @@ describe('TextFieldIcon motion styles', () => {
     expect(source).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.ti-field-icon__svg\s*\{[^}]*transition:\s*none/);
     expect(source).not.toMatch(/@media \(prefers-reduced-motion: no-preference\)[\s\S]*?width 150ms ease, height 150ms ease/);
   });
+
+  it('uses explicit presentation dimensions instead of iframe-local media queries', () => {
+    expect(source).toMatch(/&\.size-medium\s*\{[^}]*width:\s*28px[^}]*height:\s*28px/);
+    expect(source).toMatch(/&\.size-mobile\s*\{[^}]*width:\s*32px[^}]*height:\s*32px/);
+    expect(source).not.toMatch(/@media\s*\(width\s*<=\s*768px\)/);
+  });
 });
