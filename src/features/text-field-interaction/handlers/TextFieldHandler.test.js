@@ -151,6 +151,21 @@ describe('TextFieldHandler', () => {
       host.remove();
     });
 
+    it('does not process a stale pending focus after focus moves to another field', async () => {
+      const first = document.body.appendChild(document.createElement('textarea'));
+      const second = document.body.appendChild(document.createElement('textarea'));
+      first.focus();
+      second.focus();
+
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(handler.textFieldIconManager.processEditableElement).toHaveBeenCalledTimes(1);
+      expect(handler.textFieldIconManager.processEditableElement.mock.calls[0][0]).toBe(second);
+      expect(handler.textFieldIconManager.processEditableElement.mock.calls.some(([field]) => field === first)).toBe(false);
+      first.remove();
+      second.remove();
+    });
+
     it('does not process extension-owned shadow UI', async () => {
       const host = document.createElement('div');
       host.id = 'translate-it-host-main';
@@ -164,7 +179,7 @@ describe('TextFieldHandler', () => {
       host.remove();
     });
 
-    it('repositions on shadow-root input and limits delayed Enter cleanup to its focus owner', async () => {
+    it('repositions on shadow-root input without removing the icon after Enter', async () => {
       const host = document.body.appendChild(document.createElement('div'));
       const root = host.attachShadow({ mode: 'open' });
       const field = root.appendChild(document.createElement('textarea'));
@@ -177,14 +192,43 @@ describe('TextFieldHandler', () => {
       expect(handler.textFieldIconManager.forceUpdateAllPositions).toHaveBeenCalledTimes(1);
 
       field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
-      const other = root.appendChild(document.createElement('textarea'));
-      other.focus();
-      await Promise.resolve();
-      const blurCleanupCount = handler.textFieldIconManager.cleanupElement.mock.calls.length;
       field.value = '';
-      await vi.advanceTimersByTimeAsync(150);
-      expect(handler.textFieldIconManager.cleanupElement).toHaveBeenCalledTimes(blurCleanupCount);
+      field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(handler.textFieldIconManager.cleanupElement).not.toHaveBeenCalledWith(field);
+      expect(handler.textFieldIconManager.forceUpdateAllPositions).toHaveBeenCalledTimes(2);
       host.remove();
+    });
+
+    it('keeps a focused contenteditable icon through Enter, clearing, and subsequent typing', async () => {
+      const field = document.body.appendChild(document.createElement('div'));
+      field.setAttribute('contenteditable', 'true');
+      field.textContent = 'hello';
+      field.focus();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(handler.textFieldIconManager.processEditableElement).toHaveBeenCalledWith(field);
+
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      field.textContent = '';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(200);
+      field.textContent = 'typed again';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(handler.textFieldIconManager.cleanupElement).not.toHaveBeenCalledWith(field);
+      expect(handler.textFieldIconManager.forceUpdateAllPositions).toHaveBeenCalledTimes(2);
+      field.remove();
+    });
+
+    it('does not process a field detached before its pending focus operation', async () => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      field.focus();
+      field.remove();
+
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(handler.textFieldIconManager.processEditableElement).not.toHaveBeenCalled();
     });
 
     it('debounces input position updates into one trailing update', async () => {
