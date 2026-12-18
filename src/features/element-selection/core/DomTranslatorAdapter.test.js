@@ -183,9 +183,10 @@ describe('DomTranslatorAdapter', () => {
   let testElement;
 
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     ExtensionContextManager.isValidSync.mockReturnValue(true);
     globalSelectElementState.translationHistory = [];
+    globalSelectElementState.snapshots = new Map();
     globalSelectElementState.auxiliaryOwnership = new Map();
     globalSelectElementState.auxiliaryInvalidations = new Map();
     adapter = new DomTranslatorAdapter();
@@ -195,7 +196,7 @@ describe('DomTranslatorAdapter', () => {
 
   afterEach(() => {
     shadowDomGate.enabled = true;
-    fontPolicyComputedStyleSpy?.mockRestore();
+    vi.restoreAllMocks();
     fontPolicyComputedStyleSpy = null;
   });
 
@@ -2904,14 +2905,9 @@ describe('DomTranslatorAdapter', () => {
     });
 
     describe('mode capability preflight', () => {
-      // Deterministically fix the block-grouping flag. mockReset also clears any
-      // once-implementation leaked by earlier tests that short-circuit the
-      // block-grouping read, so each preflight test observes the mode it requests.
       async function configureBlockGrouping(enabled) {
         const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
-        getFeatureSemanticBlockGroupingAsync.mockReset();
-        getFeatureSemanticBlockGroupingAsync.mockResolvedValue(false);
-        if (enabled) getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(true);
+        getFeatureSemanticBlockGroupingAsync.mockResolvedValueOnce(enabled);
       }
 
       async function expectUnsupportedModePreflight(tag, html) {
@@ -3819,6 +3815,9 @@ describe('DomTranslatorAdapter', () => {
     it('should send AI context when enabled', async () => {
       const { getAIContextTranslationEnabledAsync } = await import('@/config.js');
       getAIContextTranslationEnabledAsync.mockResolvedValue(true);
+      contentScriptIntegration.sendTranslationRequest.mockResolvedValueOnce({
+        success: true, streaming: false, translatedText: [{ t: 'سلام', i: 'n1' }],
+      });
 
       await adapter.translateElement(testElement);
 
@@ -7412,19 +7411,13 @@ describe('DomTranslatorAdapter', () => {
     });
   });
 
-  describe('isolated gate-on rendered-placement validation', () => {
+  describe('gate-on rendered-placement validation', () => {
     it.each(['V2 direct', 'V3 grouped'])('%s rejects same-text sibling-slot placement before writes', async mode => {
       const { getSelectRenderedPath } = await import('../utils/shadowDom.js');
-      vi.resetModules();
-      vi.doMock('../utils/shadowDom.js', async importOriginal => ({
-        ...(await importOriginal()),
-        SELECT_ELEMENT_SHADOW_DOM_ENABLED: true,
-      }));
+      const host = document.createElement('div');
       try {
-        const { DomTranslatorAdapter: GateAdapter } = await import('./DomTranslatorAdapter.js');
         const { collectTextNodes, collectBlockGroups } = await import('./DomTranslatorUtils.js');
         const { getFeatureSemanticBlockGroupingAsync } = await import('@/config.js');
-        const host = document.createElement('div');
         const shadow = host.attachShadow({ mode: 'open' });
         shadow.innerHTML = '<slot name="first"></slot><slot name="second"></slot>';
         const wrapper = document.createElement('span');
@@ -7452,28 +7445,21 @@ describe('DomTranslatorAdapter', () => {
           return { success: true, streaming: false, translatedText: [{ t: 'translated', i: 'n1' }] };
         });
 
-        await new GateAdapter().translateElement(host);
+        await adapter.translateElement(host);
         expect(source.nodeValue).toBe('same source');
         expect(wrapper.hasAttribute('data-has-original')).toBe(false);
         expect(host.hasAttribute('data-translate-dir')).toBe(false);
         expect(host.classList.contains('ti-translating')).toBe(false);
-        host.remove();
       } finally {
-        vi.doUnmock('../utils/shadowDom.js');
+        host.remove();
       }
     });
 
     it('rejects a captured fallback source when assigned content arrives while translation is pending', async () => {
       const { getSelectRenderedPath } = await import('../utils/shadowDom.js');
-      vi.resetModules();
-      vi.doMock('../utils/shadowDom.js', async importOriginal => ({
-        ...(await importOriginal()),
-        SELECT_ELEMENT_SHADOW_DOM_ENABLED: true,
-      }));
+      const host = document.createElement('div');
       try {
-        const { DomTranslatorAdapter: GateAdapter } = await import('./DomTranslatorAdapter.js');
         const { collectTextNodes } = await import('./DomTranslatorUtils.js');
-        const host = document.createElement('div');
         const shadow = host.attachShadow({ mode: 'open' });
         shadow.innerHTML = '<slot><span id="fallback">Fallback source text</span></slot>';
         const fallback = shadow.querySelector('#fallback');
@@ -7491,16 +7477,15 @@ describe('DomTranslatorAdapter', () => {
           return { success: true, streaming: false, translatedText: [{ t: 'Translated fallback', i: 'n1' }] };
         });
 
-        await new GateAdapter().translateElement(fallback);
+        await adapter.translateElement(fallback);
 
         expect(source.nodeValue).toBe('Fallback source text');
         expect(fallback.hasAttribute('data-has-original')).toBe(false);
         expect(host.querySelector('span')?.textContent).toBe('Newly assigned text');
         expect(host.hasAttribute('data-translate-dir')).toBe(false);
         expect(host.classList.contains('ti-translating')).toBe(false);
-        host.remove();
       } finally {
-        vi.doUnmock('../utils/shadowDom.js');
+        host.remove();
       }
     });
 
