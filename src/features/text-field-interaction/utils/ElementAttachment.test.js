@@ -229,6 +229,81 @@ describe('ElementAttachment shadow-root scroll dismissal', () => {
     }));
   });
 
+  it('updates presentation on top-level resize with unchanged iframe dimensions and cleans up on detach', async () => {
+    const { PositionCalculator: ActualPositionCalculator } = await vi.importActual('./PositionCalculator.js');
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    const target = frame.contentDocument.createElement('input');
+    frame.contentDocument.body.append(target);
+    Object.defineProperties(frame.contentWindow, {
+      innerWidth: { configurable: true, value: 400 },
+      innerHeight: { configurable: true, value: 200 }
+    });
+    Object.defineProperties(frame.contentDocument.documentElement, {
+      clientWidth: { configurable: true, value: 400 },
+      clientHeight: { configurable: true, value: 200 }
+    });
+    frame.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 200, width: 400, height: 200 });
+    Object.defineProperties(frame, {
+      clientWidth: { value: 400 }, clientHeight: { value: 200 },
+      offsetWidth: { value: 400 }, offsetHeight: { value: 200 }
+    });
+    target.getBoundingClientRect = () => ({ left: 20, top: 20, right: 380, bottom: 60, width: 360, height: 40 });
+    const localWidth = frame.contentWindow.innerWidth;
+    const topWindow = frame.contentWindow.top;
+    const topWidth = Object.getOwnPropertyDescriptor(topWindow, 'innerWidth');
+    Object.defineProperty(topWindow, 'innerWidth', { configurable: true, value: 900 });
+    PositionCalculator.calculateOptimalPosition.mockImplementation((...args) =>
+      ActualPositionCalculator.calculateOptimalPosition(...args));
+
+    const frames = new Map();
+    let nextId = 0;
+    frame.contentWindow.requestAnimationFrame = (callback) => {
+      const id = ++nextId;
+      frames.set(id, callback);
+      return id;
+    };
+    frame.contentWindow.cancelAnimationFrame = (id) => frames.delete(id);
+    const flush = () => {
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach(callback => callback());
+    };
+    const updates = vi.fn();
+    const attachment = new ElementAttachment('iframe-responsive', target, updates);
+    attachments.push(attachment);
+    attachment.attach();
+    expect(updates).toHaveBeenCalledWith(expect.objectContaining({
+      position: expect.objectContaining({ width: 28, height: 28 }),
+      visible: true
+    }));
+    updates.mockClear();
+    PositionCalculator.calculateOptimalPosition.mockClear();
+
+    Object.defineProperty(topWindow, 'innerWidth', { configurable: true, value: 700 });
+    topWindow.dispatchEvent(new Event('resize'));
+    expect(frames.size).toBe(1);
+    flush();
+
+    expect(frame.contentWindow.innerWidth).toBe(localWidth);
+    expect(PositionCalculator.calculateOptimalPosition).toHaveBeenCalledOnce();
+    expect(updates).toHaveBeenCalledOnce();
+    expect(updates).toHaveBeenCalledWith(expect.objectContaining({
+      position: expect.objectContaining({ width: 32, height: 32 }),
+      visible: true
+    }));
+
+    attachment.detach();
+    const callsAfterDetach = updates.mock.calls.length;
+    const calculationsAfterDetach = PositionCalculator.calculateOptimalPosition.mock.calls.length;
+    topWindow.dispatchEvent(new Event('resize'));
+    flush();
+    expect(updates).toHaveBeenCalledTimes(callsAfterDetach);
+    expect(PositionCalculator.calculateOptimalPosition).toHaveBeenCalledTimes(calculationsAfterDetach);
+    Object.defineProperty(topWindow, 'innerWidth', topWidth);
+    frame.remove();
+  });
+
   it('reads layout-shift entries through PerformanceObserverEntryList', () => {
     let callback;
     class Observer {
