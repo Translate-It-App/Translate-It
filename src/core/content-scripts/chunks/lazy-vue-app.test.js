@@ -9,6 +9,7 @@ vi.mock('pinia', () => ({
 }));
 
 vi.mock('@/apps/content/ContentApp.vue', () => ({ default: {} }));
+vi.mock('@/apps/content/TextFieldIconApp.vue', () => ({ default: {} }));
 
 vi.mock('@/shared/vue/vue-utils.js', () => ({
   setupTrustedTypesCompatibility: vi.fn()
@@ -29,6 +30,7 @@ vi.mock('@/core/extensionContext.js', () => ({
 }));
 
 const HOST_ID = 'translate-it-host-main';
+const IFRAME_HOST_ID = 'translate-it-host-iframe';
 const showPopoverDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'showPopover');
 let frameCallbacks;
 let frameId = 0;
@@ -39,6 +41,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   document.getElementById(HOST_ID)?.remove();
+  document.getElementById(IFRAME_HOST_ID)?.remove();
   document.head.querySelectorAll('[data-test-root-promotion]').forEach(style => style.remove());
   document.documentElement.style.cssText = '';
   frameCallbacks = null;
@@ -47,7 +50,9 @@ beforeEach(() => {
 
 afterEach(async () => {
   const { cleanupVueApp } = await import('./lazy-vue-app.js');
+  const { createApp } = await import('vue');
   cleanupVueApp();
+  createApp.mockReset().mockImplementation(() => ({ use: vi.fn(), mount: vi.fn(), unmount: vi.fn() }));
   if (showPopoverDescriptor) {
     Object.defineProperty(HTMLElement.prototype, 'showPopover', showPopoverDescriptor);
   } else {
@@ -75,9 +80,89 @@ async function flushPromotionFrame() {
 }
 
 describe('loadVueApp idempotence', () => {
-  it('loads and mounts once; second call is a no-op', async () => {
+  it('deduplicates iframe icon mounts and reports readiness without vue-loaded', async () => {
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI, cleanupVueApp } = await import('./lazy-vue-app.js');
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const mount = vi.fn();
+    createApp.mockImplementation((_component, props) => ({
+      use: vi.fn(),
+      mount: (...args) => {
+        mount(...args);
+        props.onTextFieldIconsReady(true);
+      },
+      unmount: vi.fn(),
+    }));
+    try {
+      const results = await Promise.all([loadTextFieldIconUI(), loadTextFieldIconUI()]);
+      expect(results).toEqual([true, true]);
+      expect(createApp).toHaveBeenCalledTimes(1);
+      expect(mount).toHaveBeenCalledTimes(1);
+      expect(document.getElementById(IFRAME_HOST_ID)).not.toBeNull();
+      expect(document.getElementById(HOST_ID)).toBeNull();
+      cleanupVueApp();
+      expect(document.getElementById(IFRAME_HOST_ID)).toBeNull();
+      expect(await loadTextFieldIconUI()).toBe(true);
+      expect(createApp).toHaveBeenCalledTimes(2);
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('rejects no-op iframe readiness and permits retry', async () => {
+    const { createApp } = await import('vue');
+    const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    createApp
+      .mockImplementationOnce(() => ({ use: vi.fn(), mount: vi.fn(), unmount: vi.fn() }))
+      .mockImplementationOnce((_component, props) => ({
+        use: vi.fn(),
+        mount: vi.fn(() => props.onTextFieldIconsReady(true)),
+        unmount: vi.fn(),
+      }));
+    try {
+      await expect(loadTextFieldIconUI()).rejects.toThrow('listeners not ready');
+      expect(await loadTextFieldIconUI()).toBe(true);
+      expect(createApp).toHaveBeenCalledTimes(2);
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('deduplicates concurrent initialization', async () => {
     const { createApp } = await import('vue');
     const { loadVueApp } = await import('./lazy-vue-app.js');
+    const core = makeCore();
+
+    const results = await Promise.all([loadVueApp(core), loadVueApp(core)]);
+    expect(results).toEqual([true, true]);
+    expect(createApp).toHaveBeenCalledTimes(1);
+    expect(core.dispatchEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a stale async initialization and permits a clean retry', async () => {
+    const { utilsFactory } = await import('@/utils/UtilsFactory.js');
+    const { createApp } = await import('vue');
+    let resolveI18n;
+    utilsFactory.getI18nUtils.mockReturnValueOnce(new Promise(resolve => { resolveI18n = resolve; }));
+    const { loadVueApp, cleanupVueApp } = await import('./lazy-vue-app.js');
+    const staleLoad = loadVueApp(makeCore());
+
+    cleanupVueApp();
+    resolveI18n({ i18nPlugin: {} });
+    expect(await staleLoad).toBe(false);
+    expect(createApp.mock.results[0].value.mount).not.toHaveBeenCalled();
+    expect(await loadVueApp(makeCore())).toBe(true);
+    expect(createApp).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads and mounts once; second call is a no-op', async () => {
+    const { createApp } = await import('vue');
+    const { loadVueApp, cleanupVueApp } = await import('./lazy-vue-app.js');
     const core = makeCore();
 
     await loadVueApp(core);
@@ -88,6 +173,11 @@ describe('loadVueApp idempotence', () => {
     await loadVueApp(core);
     expect(createApp).toHaveBeenCalledTimes(1);
     expect(core.dispatchEvent).toHaveBeenCalledTimes(1);
+    cleanupVueApp();
+    core.vueLoaded = false;
+    expect(await loadVueApp(core)).toBe(true);
+    expect(createApp).toHaveBeenCalledTimes(2);
+    expect(core.dispatchEvent).toHaveBeenCalledTimes(2);
   });
 
   it.each(['layout', 'layout style', 'paint', 'content', 'strict'])(

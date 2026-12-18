@@ -60,6 +60,15 @@ export class TextFieldHandler extends ResourceTracker {
     try {
       logger.debug('Activating TextFieldHandler');
 
+      const activationRevision = this.featureManager?._getFeatureRevision?.('textFieldIcon');
+      const core = window.translateItContentCore;
+      if (window !== window.top) {
+        if (typeof core?.ensureTextFieldIconUI !== 'function'
+            || !await core.ensureTextFieldIconUI()
+            || (activationRevision !== undefined
+              && this.featureManager?._isActivationStale?.('textFieldIcon', activationRevision))) return false;
+      }
+
       // Initialize text field icon manager
       this.textFieldIconManager = TextFieldIconManager.getInstance();
       await this.initializeIconManager();

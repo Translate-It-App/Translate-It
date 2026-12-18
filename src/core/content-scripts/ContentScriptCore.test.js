@@ -12,6 +12,19 @@ vi.mock('@/core/managers/content/FeatureManager.js', () => ({
 const isUrlAllowedAsync = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock('@/features/exclusion/utils/exclusion-utils.js', () => ({ isUrlAllowedAsync }));
 
+const vueMock = vi.hoisted(() => ({
+  loadVueApp: vi.fn().mockResolvedValue(true),
+  cleanupVueApp: vi.fn(),
+  initializeLegacyHandlers: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('./chunks/lazy-vue-app.js', () => ({
+  loadVueApp: vueMock.loadVueApp,
+  cleanupVueApp: vueMock.cleanupVueApp,
+}));
+vi.mock('./legacy-handlers.js', () => ({
+  initializeLegacyHandlers: vueMock.initializeLegacyHandlers,
+}));
+
 import { ContentScriptCore } from './ContentScriptCore.js';
 import { IFrameContentScriptCore } from './IFrameContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
@@ -19,6 +32,9 @@ import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 describe('Vue infrastructure frame contract', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vueMock.loadVueApp.mockReset().mockResolvedValue(true);
+    vueMock.cleanupVueApp.mockReset();
+    vueMock.initializeLegacyHandlers.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -29,6 +45,120 @@ describe('Vue infrastructure frame contract', () => {
   it('main content core exposes Vue infrastructure loading', () => {
     const core = ContentScriptCore();
     expect(typeof core.loadVueApp).toBe('function');
+    expect(core.vueLoaded).toBe(false);
+  });
+
+  it('clears Vue readiness and in-flight ownership during explicit UI cleanup', async () => {
+    const core = ContentScriptCore();
+    core.vueLoaded = true;
+    core._vueLoadPromise = Promise.resolve(true);
+    await core.cleanupVueApp();
+    expect(core.vueLoaded).toBe(false);
+    expect(core._vueLoadPromise).toBeNull();
+  });
+
+  it('coalesces overlapping Vue loads and reports no-op loads as not ready', async () => {
+    const core = ContentScriptCore();
+    let resolveLoad;
+    vueMock.loadVueApp.mockReturnValueOnce(new Promise(resolve => { resolveLoad = resolve; }));
+
+    const first = core.loadVueApp();
+    const second = core.loadVueApp();
+    expect(second).toBe(first);
+    resolveLoad(true);
+    await expect(first).resolves.toBe(true);
+    expect(core.vueLoaded).toBe(true);
+
+    await core.cleanupVueApp();
+    vueMock.loadVueApp.mockResolvedValueOnce(false);
+    await expect(core.loadVueApp()).resolves.toBe(false);
+    expect(core.vueLoaded).toBe(false);
+  });
+
+  it('does not invoke a lazy loader whose dynamic import resolves after cleanup', async () => {
+    const core = ContentScriptCore();
+    const stale = core.loadVueApp();
+    await core.cleanupVueApp();
+
+    await expect(stale).resolves.toBe(false);
+    expect(vueMock.loadVueApp).not.toHaveBeenCalled();
+    expect(vueMock.initializeLegacyHandlers).not.toHaveBeenCalled();
+
+    await expect(core.loadVueApp()).resolves.toBe(true);
+    expect(vueMock.loadVueApp).toHaveBeenCalledOnce();
+    expect(core.vueLoaded).toBe(true);
+  });
+
+  it('fences an in-flight loader across cleanup and replacement load', async () => {
+    const core = ContentScriptCore();
+    // The chunk's loader is deferred, modeling completion after cleanup.
+    let resolveOldLoad;
+    vueMock.loadVueApp
+      .mockReturnValueOnce(new Promise(resolve => { resolveOldLoad = resolve; }))
+      .mockResolvedValueOnce(true);
+
+    const old = core.loadVueApp();
+    await vi.waitFor(() => expect(vueMock.loadVueApp).toHaveBeenCalledOnce());
+    await core.cleanupVueApp();
+    const replacement = core.loadVueApp();
+    resolveOldLoad(true);
+    await expect(old).resolves.toBe(false);
+    await expect(replacement).resolves.toBe(true);
+    expect(core.vueLoaded).toBe(true);
+    expect(vueMock.initializeLegacyHandlers).not.toHaveBeenCalled();
+  });
+
+  it('does not run legacy fallback or disturb a replacement when an old load rejects', async () => {
+    const core = ContentScriptCore();
+    let rejectOldLoad;
+    vueMock.loadVueApp
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectOldLoad = reject; }))
+      .mockResolvedValueOnce(true);
+
+    const old = core.loadVueApp();
+    await vi.waitFor(() => expect(vueMock.loadVueApp).toHaveBeenCalledOnce());
+    await core.cleanupVueApp();
+    const replacement = core.loadVueApp();
+    rejectOldLoad(new Error('stale load'));
+    await expect(old).resolves.toBe(false);
+    expect(core._vueLoadPromise).toBe(replacement);
+    await expect(replacement).resolves.toBe(true);
+    expect(core.vueLoaded).toBe(true);
+    expect(vueMock.initializeLegacyHandlers).not.toHaveBeenCalled();
+    expect(core._vueLoadPromise).toBeNull();
+  });
+
+  it('waits for asynchronous lazy cleanup before invoking a replacement loader', async () => {
+    const core = ContentScriptCore();
+    let finishCleanup;
+    vueMock.cleanupVueApp.mockImplementationOnce(() => new Promise(resolve => { finishCleanup = resolve; }));
+    let resolveLoad;
+    vueMock.loadVueApp.mockReturnValueOnce(new Promise(resolve => { resolveLoad = resolve; }));
+
+    const cleanup = core.cleanupVueApp();
+    await vi.waitFor(() => expect(vueMock.cleanupVueApp).toHaveBeenCalledOnce());
+    const replacement = core.loadVueApp();
+    await Promise.resolve();
+    expect(vueMock.loadVueApp).not.toHaveBeenCalled();
+
+    finishCleanup();
+    await cleanup;
+    await vi.waitFor(() => expect(vueMock.loadVueApp).toHaveBeenCalledOnce());
+    resolveLoad(true);
+    await expect(replacement).resolves.toBe(true);
+    expect(core.vueLoaded).toBe(true);
+  });
+
+  it('does not invoke legacy fallback when a stale lazy loader rejects', async () => {
+    const core = ContentScriptCore();
+    let rejectLoad;
+    vueMock.loadVueApp.mockReturnValueOnce(new Promise((_, reject) => { rejectLoad = reject; }));
+    const staleLoad = core.loadVueApp();
+    await vi.waitFor(() => expect(vueMock.loadVueApp).toHaveBeenCalledOnce());
+    await core.cleanupVueApp();
+    rejectLoad(new Error('stale failure'));
+    await expect(staleLoad).resolves.toBe(false);
+    expect(vueMock.initializeLegacyHandlers).not.toHaveBeenCalled();
     expect(core.vueLoaded).toBe(false);
   });
 

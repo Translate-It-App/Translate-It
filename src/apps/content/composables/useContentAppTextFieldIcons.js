@@ -12,7 +12,7 @@ const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useContentAppTextFie
  * @param {Object} tracker - Resource tracker for event listeners
  * @returns {Object} State and methods for icon management
  */
-export function useContentAppTextFieldIcons(tracker) {
+export function useContentAppTextFieldIcons(tracker, { onReady } = {}) {
   const activeIcons = ref([]); // Stores { id, position, visible, targetElement, attachmentMode } for each icon
   const iconRefs = ref(new Map()); // Stores Vue component references
 
@@ -63,10 +63,19 @@ export function useContentAppTextFieldIcons(tracker) {
 
   onMounted(() => {
     const pageEventBus = window.pageEventBus;
-    if (!pageEventBus) return;
+    if (!pageEventBus) {
+      onReady?.(false);
+      return;
+    }
+    const listeners = [];
+    const listen = (event, handler) => {
+      tracker.addEventListener(pageEventBus, event, handler);
+      listeners.push([event, handler]);
+    };
+    try {
 
     // Listen for TextFieldIcon registration
-    tracker.addEventListener(pageEventBus, 'add-field-icon', (detail) => {
+    listen('add-field-icon', (detail) => {
       // SECURITY/DUPLICATION FIX: Only handle the icon if it's meant for this specific frame.
       const isForThisFrame = detail.targetElement?.ownerDocument === document && detail.targetElement.isConnected;
       
@@ -89,7 +98,7 @@ export function useContentAppTextFieldIcons(tracker) {
     });
 
     // Listen for icon removal
-    tracker.addEventListener(pageEventBus, 'remove-field-icon', (detail) => {
+    listen('remove-field-icon', (detail) => {
       logger.info('Event: remove-field-icon', detail);
       const iconIndex = activeIcons.value.findIndex(icon => icon.id === detail.id);
       if (iconIndex !== -1) {
@@ -99,14 +108,14 @@ export function useContentAppTextFieldIcons(tracker) {
     });
 
     // Listen for batch removal
-    tracker.addEventListener(pageEventBus, 'remove-all-field-icons', () => {
+    listen('remove-all-field-icons', () => {
       logger.info('Event: remove-all-field-icons');
       iconRefs.value.clear();
       activeIcons.value = [];
     });
 
     // Listen for position updates
-    tracker.addEventListener(pageEventBus, 'update-field-icon-position', (detail) => {
+    listen('update-field-icon-position', (detail) => {
       logger.debug('Event: update-field-icon-position', detail);
       const icon = activeIcons.value.find(icon => icon.id === detail.id);
       if (icon) {
@@ -129,7 +138,7 @@ export function useContentAppTextFieldIcons(tracker) {
     });
 
     // Listen for visibility updates
-    tracker.addEventListener(pageEventBus, 'update-field-icon-visibility', (detail) => {
+    listen('update-field-icon-visibility', (detail) => {
       const icon = activeIcons.value.find(icon => icon.id === detail.id);
       if (icon) {
         icon.visible = detail.visible;
@@ -144,6 +153,12 @@ export function useContentAppTextFieldIcons(tracker) {
         }
       }
     });
+      onReady?.(true);
+    } catch (error) {
+      for (const [event, handler] of listeners) pageEventBus.off(event, handler);
+      onReady?.(false);
+      throw error;
+    }
   });
 
   return {

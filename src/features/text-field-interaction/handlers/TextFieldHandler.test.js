@@ -78,6 +78,53 @@ describe('TextFieldHandler', () => {
     expect(handler.doubleClickHandler).toBeNull();
   });
 
+  it('waits for iframe UI before initialization and reconciles the already-focused editor', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const previousCore = window.translateItContentCore;
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const field = document.body.appendChild(document.createElement('textarea'));
+    field.focus();
+    let finishReadiness;
+    window.translateItContentCore = {
+      ensureTextFieldIconUI: vi.fn(() => new Promise(resolve => { finishReadiness = resolve; })),
+    };
+    const activating = handler.activate();
+    try {
+      await Promise.resolve();
+      expect(handler.textFieldIconManager).toBeNull();
+      finishReadiness(true);
+      expect(await activating).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(handler.textFieldIconManager.processEditableElement).toHaveBeenCalledWith(field);
+    } finally {
+      field.remove();
+      if (previousCore === undefined) delete window.translateItContentCore;
+      else window.translateItContentCore = previousCore;
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('fails closed on missing or failed iframe readiness and permits retry', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const previousCore = window.translateItContentCore;
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    try {
+      expect(await handler.activate()).toBe(false);
+      expect(handler.textFieldIconManager).toBeNull();
+      window.translateItContentCore = { ensureTextFieldIconUI: vi.fn().mockResolvedValue(false) };
+      expect(await handler.activate()).toBe(false);
+      expect(handler.textFieldIconManager).toBeNull();
+      window.translateItContentCore.ensureTextFieldIconUI.mockResolvedValue(true);
+      expect(await handler.activate()).toBe(true);
+    } finally {
+      if (previousCore === undefined) delete window.translateItContentCore;
+      else window.translateItContentCore = previousCore;
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
   describe('Event Handling', () => {
     beforeEach(async () => {
       await handler.activate();

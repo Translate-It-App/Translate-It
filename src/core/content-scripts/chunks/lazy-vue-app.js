@@ -13,6 +13,7 @@ import { createPinia } from 'pinia';
 
 // Import the main Vue app component
 import ContentApp from '@/apps/content/ContentApp.vue';
+import TextFieldIconApp from '@/apps/content/TextFieldIconApp.vue';
 
 // Import UI utilities
 import { setupTrustedTypesCompatibility } from '@/shared/vue/vue-utils.js';
@@ -29,9 +30,13 @@ const allComponentStyles = Object.values(sharedStyles).join('\n');
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT, 'LazyVueApp');
 
 let vueApp = null;
-let pinia = null;
+let vueAppCore = null;
 let rootHostPromotionWatch = null;
 let promotedRootHost = null;
+let vueAppLoadPromise = null;
+let activeMountHost = null;
+let mountGeneration = 0;
+const ownedMountHosts = new WeakSet();
 
 function stopFocusInPropagation(event) {
   event.stopPropagation();
@@ -172,19 +177,41 @@ function isSuitableEnvironmentForVue() {
   return true;
 }
 
-export async function loadVueApp(contentCore) {
-  if (vueApp) return;
+export async function loadVueApp(contentCore, isCurrent = () => true) {
+  if (vueApp) return true;
+  const generation = mountGeneration;
+  const isLoadCurrent = () => generation === mountGeneration && isCurrent();
+  const loading = vueAppLoadPromise || mountVueApp(ContentApp, contentCore, false, isLoadCurrent);
+  if (!vueAppLoadPromise) vueAppLoadPromise = loading;
+  try { return await loading && isLoadCurrent() && vueApp !== null; }
+  finally { if (vueAppLoadPromise === loading) vueAppLoadPromise = null; }
+}
+
+export async function loadTextFieldIconUI() {
+  if (vueApp) return true;
+  const generation = mountGeneration;
+  const loading = vueAppLoadPromise || mountVueApp(TextFieldIconApp, null, true);
+  if (!vueAppLoadPromise) vueAppLoadPromise = loading;
+  try { return await loading && generation === mountGeneration && vueApp !== null; }
+  finally { if (vueAppLoadPromise === loading) vueAppLoadPromise = null; }
+}
+
+async function mountVueApp(component, contentCore, iframeIconOnly, isCurrent = () => true) {
+  const generation = mountGeneration;
 
   let app;
   let mountHost;
+  let mountPoint;
+  let readinessResult = false;
   try {
-    if (!ExtensionContextManager.isValidSync()) return;
-    if (!isSuitableEnvironmentForVue()) return;
+    if (!ExtensionContextManager.isValidSync()) return false;
+    if (!isSuitableEnvironmentForVue()) return false;
 
     setupTrustedTypesCompatibility();
-    app = createApp(ContentApp);
-    pinia = createPinia();
-    app.use(pinia);
+    app = iframeIconOnly
+      ? createApp(component, { onTextFieldIconsReady: ready => { readinessResult = ready === true; } })
+      : createApp(component);
+    app.use(createPinia());
 
     try {
       const { i18nPlugin } = await utilsFactory.getI18nUtils();
@@ -193,20 +220,43 @@ export async function loadVueApp(contentCore) {
       logger.warn('Failed to load i18n plugin:', error);
     }
 
-    const mountPoint = await createMountPoint();
+    if (generation !== mountGeneration || !isCurrent()) return false;
+    mountPoint = await createMountPoint();
     mountHost = mountPoint.getRootNode().host;
-    app.mount(mountPoint);
+    activeMountHost = mountHost;
+    if (generation !== mountGeneration || !isCurrent()) {
+      stopRootHostPromotionWatch(mountHost);
+      if (ownedMountHosts.has(mountHost)) mountHost.remove();
+      if (activeMountHost === mountHost) activeMountHost = null;
+      return false;
+    }
+    if (iframeIconOnly) {
+      app.mount(mountPoint);
+      if (!readinessResult) throw new Error('Text field icon listeners not ready');
+    } else {
+      app.mount(mountPoint);
+    }
+    if (generation !== mountGeneration || !isCurrent()) {
+      app.unmount();
+      stopRootHostPromotionWatch(mountHost);
+      if (ownedMountHosts.has(mountHost)) mountHost.remove();
+      if (activeMountHost === mountHost) activeMountHost = null;
+      return false;
+    }
     vueApp = app;
-
-    if (contentCore) {
+    vueAppCore = iframeIconOnly ? null : contentCore;
+    if (!iframeIconOnly && contentCore) {
       contentCore.vueLoaded = true;
       contentCore.dispatchEvent(new CustomEvent('vue-loaded'));
     }
+
+    return true;
   } catch (error) {
     stopRootHostPromotionWatch(mountHost);
     try { app?.unmount(); } catch { /* ignore partial mount cleanup errors */ }
     if (vueApp === app) vueApp = null;
-    pinia = null;
+    if (vueAppCore === contentCore) vueAppCore = null;
+    if (!iframeIconOnly && contentCore) contentCore.vueLoaded = false;
     logger.error('Failed to load Vue app:', error);
     throw error;
   }
@@ -218,6 +268,7 @@ async function createMountPoint() {
   if (!hostElement) {
     hostElement = document.createElement('div');
     hostElement.id = hostId;
+    ownedMountHosts.add(hostElement);
     hostElement.classList.add('notranslate');
 
     // Apply layout-neutral inline styles before appending
@@ -321,18 +372,22 @@ async function createMountPoint() {
 }
 
 export function cleanupVueApp() {
-  const hostElement = document.getElementById(UI_HOST_IDS.MAIN) || document.getElementById(UI_HOST_IDS.IFRAME);
-  stopRootHostPromotionWatch();
+  mountGeneration += 1;
+  vueAppLoadPromise = null;
+  const hostElement = activeMountHost || vueApp?._container?.getRootNode?.().host || null;
+  stopRootHostPromotionWatch(hostElement);
   try {
     vueApp?.unmount();
   } catch (error) {
     logger.error('Error cleaning up Vue app:', error);
   } finally {
     vueApp = null;
-    pinia = null;
+    if (vueAppCore) vueAppCore.vueLoaded = false;
+    vueAppCore = null;
     promotedRootHost = null;
-    hostElement?.remove();
+    if (hostElement && ownedMountHosts.has(hostElement)) hostElement.remove();
+    activeMountHost = null;
   }
 }
 
-export default { loadVueApp, cleanupVueApp };
+export default { loadVueApp, loadTextFieldIconUI, cleanupVueApp };
