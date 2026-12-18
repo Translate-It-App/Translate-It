@@ -73,6 +73,8 @@ import {
   clearTabParticipants,
   getParticipants,
   getProvisionalCleanupFrames,
+  getRecoveryCleanupDebt,
+  clearRecoveryCleanupDebt,
   isDeactivationPending,
   discoverAndReconcileActiveFrames,
   isNoReceiverSafeForFrame,
@@ -90,6 +92,7 @@ const CHROME_FRAME = { frameId: 200, url: 'chrome://extensions', documentId: 'do
 
 /** A frame that hosts the Select Element content script. */
 const eligibleResponder = (msg) => {
+  if (msg.action === 'getSelectElementFrameState') return { active: false, documentToken: 'token-current' };
   if (msg.action === 'activateSelectElementMode') {
     return {
       success: true,
@@ -108,7 +111,7 @@ const eligibleResponder = (msg) => {
  * A frame that has a listener which never answers Select Element actions
  * (for example a content script that only registers runtime.onMessage).
  */
-const silentResponder = () => undefined;
+const silentResponder = msg => (msg.action === 'getSelectElementFrameState' ? { active: false, hasManager: false, documentToken: 'token-current' } : undefined);
 
 function installFrames(frames, respondersByFrameId) {
   browser.webNavigation.getAllFrames.mockImplementation(async () => frames);
@@ -129,6 +132,7 @@ describe('activation dispatch only targets structurally eligible frames', () => 
   beforeEach(() => {
     vi.clearAllMocks();
     clearStateForTab(TAB_ID);
+    clearRecoveryCleanupDebt(TAB_ID);
     clearTabParticipants(TAB_ID);
     clearDeactivationPending(TAB_ID);
   });
@@ -200,6 +204,190 @@ describe('activation dispatch only targets structurally eligible frames', () => 
       { frameId: 138, documentId: 'doc-blank' },
       { frameId: 139, documentId: 'doc-srcdoc' },
     ]);
+  });
+
+  it('probes a frame added to the dispatch inventory and targets it with its returned token', async () => {
+    let inventoryCalls = 0;
+    const inventories = [];
+    browser.webNavigation.getAllFrames.mockImplementation(async () => {
+      inventoryCalls += 1;
+      const frames = inventoryCalls === 1 ? [TOP_FRAME] : [TOP_FRAME, IFRAME_FRAME];
+      inventories.push(frames);
+      return frames;
+    });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, msg, target) => {
+      const responder = { 0: eligibleResponder, 7: eligibleResponder }[target?.frameId ?? 0];
+      return responder?.(msg);
+    });
+
+    const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+
+    expect(activation.success).toBe(true);
+    expect(inventoryCalls).toBe(2);
+    expect(inventories).toEqual([[TOP_FRAME], [TOP_FRAME, IFRAME_FRAME]]);
+    expect(activationCalls().map(([, message, target]) => [target.frameId, message.data.expectedDocumentToken]))
+      .toEqual([[0, 'token-current'], [7, 'token-current']]);
+  });
+
+  it('runs a recovery barrier and does not activate when the final inventory reveals cleanup debt', async () => {
+    let inventoryCalls = 0;
+    const actions = [];
+    browser.webNavigation.getAllFrames.mockImplementation(async () => {
+      inventoryCalls += 1;
+      return [{ ...TOP_FRAME, documentId: inventoryCalls === 1 ? 'doc-original' : 'doc-new' }];
+    });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      actions.push(message.action);
+      if (message.action === 'getSelectElementFrameState') {
+        return {
+          active: false,
+          documentToken: 'token-new',
+          globalDeactivationUnconfirmed: inventoryCalls > 1,
+          managerId: 'manager-1',
+          globalDeactivationRequestSequence: inventoryCalls > 1 ? 2 : 1,
+        };
+      }
+      if (message.action === 'deactivateSelectElementMode') {
+        return { success: true, cleanupCompleted: true, activated: false };
+      }
+      return eligibleResponder(message);
+    });
+
+    const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+
+    expect(activation).toMatchObject({ success: false, activated: false });
+    expect(actions.indexOf('deactivateSelectElementMode')).toBeGreaterThan(actions.lastIndexOf('getSelectElementFrameState'));
+    expect(activationCalls()).toHaveLength(0);
+  });
+
+  it('retains failed token-only final-probe cleanup and blocks reads and later activation', async () => {
+    let inventoryCalls = 0;
+    let cleanupCalls = 0;
+    browser.webNavigation.getAllFrames.mockImplementation(async () => {
+      inventoryCalls += 1;
+      return [{ frameId: 0, url: TOP_FRAME.url }];
+    });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') {
+        return {
+          active: false,
+          documentToken: 'token-debt',
+          globalDeactivationUnconfirmed: inventoryCalls > 1,
+          managerId: 'manager-debt',
+          globalDeactivationRequestSequence: inventoryCalls > 1 ? 9 : 8,
+        };
+      }
+      if (message.action === 'deactivateSelectElementMode') {
+        cleanupCalls += 1;
+        return { success: false, cleanupCompleted: false, activated: false };
+      }
+      return eligibleResponder(message);
+    });
+
+    const first = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+    expect(first).toMatchObject({ success: false, activated: false });
+    expect(getRecoveryCleanupDebt(TAB_ID)).toMatchObject([{
+      frameId: 0, documentToken: 'token-debt',
+      recoveryState: { managerId: 'manager-debt', globalDeactivationRequestSequence: 9 },
+    }]);
+    expect(activationCalls()).toHaveLength(0);
+
+    const { handleGetSelectElementState } = await import('./handleGetSelectElementState.js');
+    const cleanupsBeforeRead = cleanupCalls;
+    await expect(handleGetSelectElementState({ data: { tabId: TAB_ID } }, {}))
+      .resolves.toMatchObject({ cleanupPending: true });
+    expect(cleanupCalls).toBe(cleanupsBeforeRead);
+    const second = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+    expect(second).toMatchObject({ success: false, activated: false });
+    expect(cleanupCalls).toBeGreaterThan(1);
+    expect(getRecoveryCleanupDebt(TAB_ID)).toHaveLength(1);
+    expect(activationCalls()).toHaveLength(0);
+  });
+
+  it('probes a replacement document by its new native documentId before dispatch', async () => {
+    let inventoryCalls = 0;
+    browser.webNavigation.getAllFrames.mockImplementation(async () => {
+      inventoryCalls += 1;
+      return inventoryCalls === 1 ? [TOP_FRAME] : [{ ...TOP_FRAME, documentId: 'doc-replacement' }];
+    });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => eligibleResponder(message));
+
+    const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+
+    expect(activation.success).toBe(true);
+    expect(browser.tabs.sendMessage.mock.calls.some(([, message, target]) => (
+      message.action === 'getSelectElementFrameState'
+      && target?.documentId === 'doc-replacement'
+    ))).toBe(true);
+    expect(activationCalls()[0][2]).toEqual({ frameId: 0, documentId: 'doc-replacement' });
+  });
+
+  it('uses the final same-frame token when native documentId is unavailable', async () => {
+    let inventoryCalls = 0;
+    let stateCalls = 0;
+    browser.webNavigation.getAllFrames.mockImplementation(async () => {
+      inventoryCalls += 1;
+      return [{ frameId: 0, url: TOP_FRAME.url }];
+    });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') {
+        stateCalls += 1;
+        return { active: false, documentToken: stateCalls <= 1 ? 'token-old' : 'token-replacement' };
+      }
+      return {
+        success: true,
+        activated: true,
+        activationGeneration: message.data.activationGeneration,
+        activationEpoch: message.data.activationEpoch,
+      };
+    });
+
+    await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+
+    expect(activationCalls()[0][1].data.expectedDocumentToken).toBe('token-replacement');
+    expect(inventoryCalls).toBe(2);
+  });
+
+  it('does not accept activation when the document changes after the final token probe', async () => {
+    let stateCalls = 0;
+    browser.webNavigation.getAllFrames.mockResolvedValue([{ frameId: 0, url: TOP_FRAME.url }]);
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') {
+        stateCalls += 1;
+        return { active: false, documentToken: stateCalls === 1 ? 'token-inventory' : 'token-probed' };
+      }
+      if (message.action === 'activateSelectElementMode') {
+        expect(message.data.expectedDocumentToken).toBe('token-probed');
+        return { success: false, activated: false, documentIdentityMismatch: true };
+      }
+      return undefined;
+    });
+
+    const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+
+    expect(activation).toMatchObject({ success: false, activated: false });
+    expect(getParticipants(TAB_ID).size).toBe(0);
+  });
+
+  it('fails closed when a changed dispatch target has an unknown document-token probe', async () => {
+    let inventoryCalls = 0;
+    browser.webNavigation.getAllFrames.mockImplementation(async () => {
+      inventoryCalls += 1;
+      return inventoryCalls === 1 ? [TOP_FRAME] : [TOP_FRAME, IFRAME_FRAME];
+    });
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message, target) => {
+      if (message.action === 'getSelectElementFrameState') {
+        if (target.frameId === IFRAME_FRAME.frameId) throw new Error('probe timed out');
+        return { active: false, documentToken: 'token-current' };
+      }
+      return eligibleResponder(message);
+    });
+
+    const activation = await handleActivateSelectElementMode({ data: { tabId: TAB_ID, active: true } }, {});
+
+    expect(activation).toMatchObject({ success: false, activated: false });
+    expect(activationCalls()).toHaveLength(0);
+    expect(getProvisionalCleanupFrames(TAB_ID)).toEqual([]);
   });
 
   it('keeps supported-about receivers unresolved but preserves ordinary exclusion safety', async () => {

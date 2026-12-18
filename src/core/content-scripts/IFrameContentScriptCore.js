@@ -58,6 +58,7 @@ export function createSelectElementFallbackResponders() {
         activationEpoch: null,
         activationGeneration: null,
         hasManager,
+        documentToken: window.__translateItPageDocumentToken ?? null,
       };
     },
   };
@@ -202,7 +203,10 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
         const browserAPI = (typeof browser !== 'undefined' ? browser : (typeof chrome !== 'undefined' ? chrome : null));
         if (browserAPI?.runtime?.sendMessage) {
           const documentToken = installPageTranslationDocumentProbe(browserAPI);
-          void browserAPI.runtime.sendMessage({ action: MessageActions.SELECT_ELEMENT_FRAME_READY, data: {} }).catch(() => {});
+          void browserAPI.runtime.sendMessage({
+            action: MessageActions.SELECT_ELEMENT_FRAME_READY,
+            data: { documentToken },
+          }).catch(() => {});
           void (async () => {
             for (let attempt = 0; attempt < 2; attempt += 1) {
               if (window.__translateItPageDocumentToken !== documentToken

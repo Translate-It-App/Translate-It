@@ -15,12 +15,15 @@ import {
   getCompatibilityFrames,
   getParticipants,
   getProvisionalCleanupFrames,
+  getRecoveryCleanupDebt,
+  retainRecoveryCleanupDebt,
   getActivationEpoch,
   getActivationAttemptToken,
   getActiveSessionRevision,
   getCurrentGeneration,
   getStateForTab,
   invalidateOlderActivationAttempts,
+  invalidateActivationAttempt,
   invalidateRetainedSessionRecovery,
   isActivationAttemptCurrent,
   isDeactivationPending,
@@ -37,6 +40,8 @@ import { handleDeactivateSelectElementMode } from './handleDeactivateSelectEleme
 import { getSelectElementActivationErrorMessage } from '../utils/activationError.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'handleActivateSelectElementMode');
+const FRAME_STATE_PROBE_TIMEOUT_MS = 2000;
+const ACTIVATION_CALLER_DEADLINE_MS = 2500;
 
 const errorHandler = new ErrorHandler();
 
@@ -49,6 +54,12 @@ function isProvenNoSelectElementReceiver(error) {
     || message.includes('no receiver');
 }
 
+function hasRecoveryDebt(state) {
+  return state?.globalDeactivationUnconfirmed === true
+    || state?.retirement?.authorityPending === true
+    || state?.retirement?.retirementRevision != null;
+}
+
 /**
  * Handles the 'activateSelectElementMode' message action.
  * This activates element selection mode in each reachable frame of a specific tab.
@@ -58,6 +69,15 @@ function isProvenNoSelectElementReceiver(error) {
  * @returns {Promise<Object>} - Promise that resolves with the response object.
  */
 export async function handleActivateSelectElementMode(message, sender, internalOptions = {}) {
+  const handlerStartedAt = Date.now();
+  const requestStartedAt = Number.isFinite(message?.timestamp) && message.timestamp <= handlerStartedAt
+    ? message.timestamp
+    : handlerStartedAt;
+  const callerDeadlineAt = Math.min(
+    handlerStartedAt + ACTIVATION_CALLER_DEADLINE_MS,
+    requestStartedAt + ACTIVATION_CALLER_DEADLINE_MS,
+  );
+  const callerDeadlinePassed = () => Date.now() >= callerDeadlineAt;
   const recoveryToken = Number.isInteger(internalOptions?.recoveryToken) ? internalOptions.recoveryToken : null;
   const expectedRevision = internalOptions?.expectedRevision;
   const expectedGeneration = internalOptions?.expectedGeneration;
@@ -153,40 +173,88 @@ export async function handleActivateSelectElementMode(message, sender, internalO
     const lifecycleIntent = getSelectElementLifecycleIntent(targetTabId);
     let expectedLifecycleIntent = lifecycleIntent;
     const debtFrames = [];
+    const retainedDebt = getRecoveryCleanupDebt(targetTabId);
+    if (retainedDebt.length && !isRecoveryActivation) {
+      const cleanupResult = await handleDeactivateSelectElementMode({ data: { tabId: targetTabId } }, sender);
+      return { success: false, activated: false, message: cleanupResult.success
+        ? 'Select Element frame cleanup completed; retry activation'
+        : 'Select Element previous session cleanup pending' };
+    }
     if (!isRecoveryActivation) {
-      const frames = await browser.webNavigation?.getAllFrames?.({ tabId: targetTabId }).catch(() => []) || [];
-      for (const frame of frames) {
-        if (!Number.isInteger(frame?.frameId) || isStructurallyNonInjectableFrame(frame)) continue;
-        const documentId = typeof frame.documentId === 'string' ? frame.documentId : null;
-        const target = documentId ? { frameId: frame.frameId, documentId } : { frameId: frame.frameId };
-        const state = await browser.tabs.sendMessage(
-          targetTabId,
-          MessageFormat.create(MessageActions.GET_SELECT_ELEMENT_FRAME_STATE, {}, MessagingContexts.CONTENT),
-          target,
-        ).catch(() => null);
-        if (state?.globalDeactivationUnconfirmed === true
-            || state?.retirement?.authorityPending === true
-            || state?.retirement?.retirementRevision != null) {
+      if (typeof browser.webNavigation?.getAllFrames !== 'function') {
+        return { success: false, activated: false, message: 'Select Element frame list is unknown' };
+      }
+      let frames;
+      try {
+        frames = await browser.webNavigation.getAllFrames({ tabId: targetTabId });
+      } catch {
+        return { success: false, activated: false, message: 'Select Element frame list is unknown' };
+      }
+      if (!Array.isArray(frames) || callerDeadlinePassed()) {
+        return { success: false, activated: false, message: 'Select Element frame list is unknown' };
+      }
+      const eligibleFrames = frames.filter(frame => Number.isInteger(frame?.frameId)
+        && !isStructurallyNonInjectableFrame(frame));
+      let probeTimer;
+      const probeResult = await Promise.race([
+        Promise.all(eligibleFrames.map(async frame => {
+          const documentId = typeof frame.documentId === 'string' ? frame.documentId : null;
+          const target = documentId ? { frameId: frame.frameId, documentId } : { frameId: frame.frameId };
+          try {
+            const state = await browser.tabs.sendMessage(
+              targetTabId,
+              MessageFormat.create(MessageActions.GET_SELECT_ELEMENT_FRAME_STATE, {}, MessagingContexts.CONTENT),
+              target,
+            );
+            const value = state?.data && typeof state.data === 'object' ? state.data : state;
+            return value && typeof value === 'object' && typeof value.active === 'boolean'
+              ? { frame, documentId, state: value }
+              : null;
+          } catch (error) {
+            if (isProvenNoSelectElementReceiver(error)) {
+              return { frame, documentId, noReceiver: true };
+            }
+            return null;
+          }
+        })).then(results => ({ results })),
+        new Promise(resolve => {
+          probeTimer = setTimeout(() => resolve({ timedOut: true }), FRAME_STATE_PROBE_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(probeTimer);
+      if (probeResult.timedOut || probeResult.results?.some(result => result === null)) {
+        return { success: false, activated: false, message: 'Select Element frame state is unknown' };
+      }
+      const noReceiverFrames = [];
+      for (const { frame, documentId, state, noReceiver } of probeResult.results) {
+        if (noReceiver) {
+          noReceiverFrames.push(frame.frameId);
+          continue;
+        }
+        if (hasRecoveryDebt(state)) {
           debtFrames.push({ frameId: frame.frameId, documentId, state });
         }
       }
       if (getSelectElementLifecycleIntent(targetTabId) !== lifecycleIntent) {
         return { success: false, activated: false, message: 'Select Element activation superseded' };
       }
-      if (isDeactivationPending(targetTabId) || debtFrames.length > 0) {
-        const coveredFrames = new Set([
-          ...getParticipants(targetTabId).keys(),
-          ...getCompatibilityFrames(targetTabId).keys(),
-          ...getProvisionalCleanupFrames(targetTabId).map(debt => debt.frameId),
-        ]);
+      const participants = getParticipants(targetTabId);
+      const compatibilityFrames = getCompatibilityFrames(targetTabId);
+      const provisionalFrames = getProvisionalCleanupFrames(targetTabId);
+      const hasKnownOwnership = participants.size > 0
+        || compatibilityFrames.size > 0
+        || provisionalFrames.length > 0
+        || isDeactivationPending(targetTabId);
+      if (debtFrames.length > 0 || (noReceiverFrames.length > 0 && hasKnownOwnership)) {
         const cleanupResult = await handleDeactivateSelectElementMode({
           data: { tabId: targetTabId },
         }, sender, {
           recoveryDebtFrames: debtFrames
-            .filter(({ frameId }) => !coveredFrames.has(frameId))
             .map(({ frameId, documentId, state }) => ({
               frameId,
               documentId,
+              expectedDocumentToken: state.documentToken,
+              recoveryState: state,
               activationEpoch: state.activationEpoch,
               activationGeneration: state.activationGeneration,
             })),
@@ -204,6 +272,9 @@ export async function handleActivateSelectElementMode(message, sender, internalO
     // Check tab permissions before proceeding
     logger.debug('Checking tab access for:', targetTabId);
     const access = await tabPermissionChecker.checkTabAccess(targetTabId);
+    if (callerDeadlinePassed()) {
+      return { success: false, activated: false, message: 'Select Element activation deadline exceeded' };
+    }
     if (!isRecoveryActivation && getSelectElementLifecycleIntent(targetTabId) !== expectedLifecycleIntent) {
       return { success: false, activated: false, message: 'Select Element activation superseded' };
     }
@@ -231,6 +302,9 @@ export async function handleActivateSelectElementMode(message, sender, internalO
     if (isDeactivationPending(targetTabId) || getProvisionalCleanupFrames(targetTabId).length > 0) {
       logger.debug('Deactivation pending, attempting cleanup before fresh activation for tab', targetTabId);
       const cleanupResult = await handleDeactivateSelectElementMode({ data: { tabId: targetTabId } }, sender);
+      if (callerDeadlinePassed()) {
+        return { success: false, activated: false, message: 'Select Element activation deadline exceeded' };
+      }
       if (!cleanupResult.success) {
         return {
           success: false,
@@ -256,6 +330,10 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       };
     }
 
+    if (callerDeadlinePassed()) {
+      return { success: false, activated: false, message: 'Select Element activation deadline exceeded' };
+    }
+
     const action = MessageActions.ACTIVATE_SELECT_ELEMENT_MODE;
     
     logger.debug(`Sending ${action} to tab ${targetTabId} with mode: ${modeForContentScript}`);
@@ -277,6 +355,9 @@ export async function handleActivateSelectElementMode(message, sender, internalO
     if (!isRecoveryActivation && getSelectElementLifecycleIntent(targetTabId) !== expectedLifecycleIntent) {
       return { success: false, activated: false, message: 'Select Element activation superseded' };
     }
+    if (callerDeadlinePassed()) {
+      return { success: false, activated: false, message: 'Select Element activation deadline exceeded' };
+    }
     const activationGeneration = createActivationGeneration(targetTabId);
     if (debtFrames.length) {
       contentData.recoveryReceipt = debtFrames.map(({ frameId, documentId, state }) => ({
@@ -296,8 +377,14 @@ export async function handleActivateSelectElementMode(message, sender, internalO
     const activationAttemptToken = getActivationAttemptToken(targetTabId);
 
     try {
+      if (callerDeadlinePassed()) {
+        return { success: false, activated: false, message: 'Select Element activation deadline exceeded' };
+      }
       const supersededAttempts = invalidateOlderActivationAttempts(targetTabId, activationGeneration);
       await compensateInvalidatedActivationAttempts(targetTabId, supersededAttempts);
+      if (callerDeadlinePassed()) {
+        return { success: false, activated: false, message: 'Select Element activation deadline exceeded' };
+      }
       if (!isActivationAttemptCurrent(targetTabId, activationGeneration, activationAttemptToken)
         || (isRecoveryActivation && !isRecoveryValidForTab(targetTabId, activationAttemptToken))) {
         return {
@@ -308,24 +395,19 @@ export async function handleActivateSelectElementMode(message, sender, internalO
         };
       }
 
-      const contentMessage = MessageFormat.create(
-        action,
-        {
-          ...contentData,
-          mode: modeForContentScript,
-          active: isActivating,
-          activationEpoch,
-          activationGeneration,
-        },
-        MessagingContexts.CONTENT // Context for content script
-      );
-
       // Send activation explicitly so each reachable frame can establish its own ACK.
       const statusText = 'activated';
       let response;
-      const rawFrames = browser.webNavigation?.getAllFrames
-        ? await browser.webNavigation.getAllFrames({ tabId: targetTabId }).catch(() => [{ frameId: 0 }])
-        : [{ frameId: 0 }];
+      let rawFrames;
+      try {
+        if (typeof browser.webNavigation?.getAllFrames !== 'function') throw new Error('Frame enumeration unavailable');
+        rawFrames = await browser.webNavigation.getAllFrames({ tabId: targetTabId });
+      } catch {
+        return { success: false, activated: false, message: 'Select Element frame list is unknown' };
+      }
+      if (!Array.isArray(rawFrames) || callerDeadlinePassed()) {
+        return { success: false, activated: false, message: 'Select Element frame list is unknown' };
+      }
       const frameDetails = new Map();
       for (const f of Array.isArray(rawFrames) ? rawFrames : []) {
         if (!Number.isInteger(f?.frameId) || f.frameId < 0) continue;
@@ -336,6 +418,67 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       }
       if (!frameDetails.has(0)) frameDetails.set(0, null);
       const frameIds = [...frameDetails.keys()];
+      let identityTimer;
+      const identityDeadline = new Promise(resolve => {
+        identityTimer = setTimeout(() => resolve(null), Math.max(0, callerDeadlineAt - Date.now()));
+      });
+      const identityResults = await Promise.race([
+        Promise.all(frameIds.map(async frameId => {
+          const documentId = frameDetails.get(frameId) || null;
+          const target = documentId ? { frameId, documentId } : { frameId };
+          try {
+            const reply = await browser.tabs.sendMessage(
+              targetTabId,
+              MessageFormat.create(MessageActions.GET_SELECT_ELEMENT_FRAME_STATE, {}, MessagingContexts.CONTENT),
+              target,
+            );
+            const state = reply?.data && typeof reply.data === 'object' ? reply.data : reply;
+            return typeof state?.documentToken === 'string' && state.documentToken
+              ? { frameId, documentId, state, documentToken: state.documentToken }
+              : null;
+          } catch (error) {
+            if (isProvenNoSelectElementReceiver(error)) return { frameId, noReceiver: true };
+            return null;
+          }
+        })),
+        identityDeadline,
+      ]);
+      clearTimeout(identityTimer);
+      if (!identityResults || identityResults.some(result => result === null)) {
+        return { success: false, activated: false, message: 'Select Element document identity is unknown' };
+      }
+      const documentTokens = new Map(identityResults
+        .filter(result => !result.noReceiver)
+        .map(({ frameId, documentToken }) => [frameId, documentToken]));
+      const finalDebtFrames = identityResults.filter(result => !result.noReceiver && hasRecoveryDebt(result.state));
+      if (finalDebtFrames.length) {
+        if (isRecoveryActivation) {
+          finalDebtFrames.forEach(({ frameId, documentId, documentToken, state }) => retainRecoveryCleanupDebt(targetTabId, {
+            frameId, documentId, documentToken, recoveryState: state,
+          }));
+          return { success: false, activated: false, message: 'Select Element recovery cleanup is pending' };
+        }
+        finalDebtFrames.forEach(({ frameId, documentId, documentToken, state }) => retainRecoveryCleanupDebt(targetTabId, {
+          frameId, documentId, documentToken, recoveryState: state,
+        }));
+        const cleanupResult = await handleDeactivateSelectElementMode({ data: { tabId: targetTabId } }, sender, {
+          recoveryDebtFrames: finalDebtFrames.map(({ frameId, documentId, documentToken, state }) => ({
+            frameId, documentId, expectedDocumentToken: documentToken, recoveryState: state,
+            activationEpoch: state.activationEpoch, activationGeneration: state.activationGeneration,
+          })),
+        });
+        return {
+          success: false,
+          activated: false,
+          message: cleanupResult.success === true
+            ? 'Select Element frame cleanup completed; retry activation'
+            : 'Select Element previous session cleanup pending',
+        };
+      }
+      for (const result of identityResults) {
+        if (result.noReceiver) frameDetails.delete(result.frameId);
+      }
+      const dispatchFrameIds = [...frameDetails.keys()];
       if (!isActivationAttemptCurrent(targetTabId, activationGeneration, activationAttemptToken)
         || (isRecoveryActivation && !isRecoveryValidForTab(targetTabId, activationAttemptToken))) {
         return {
@@ -348,6 +491,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
 
       const { revokeManualPageAuthority } = await import('@/core/background/handlers/page-translation/handlePageTranslation.js');
       if (!await revokeManualPageAuthority(targetTabId)
+          || callerDeadlinePassed()
           || !isActivationAttemptCurrent(targetTabId, activationGeneration, activationAttemptToken)
           || (isRecoveryActivation && !isRecoveryValidForTab(targetTabId, activationAttemptToken))) {
         return {
@@ -358,10 +502,22 @@ export async function handleActivateSelectElementMode(message, sender, internalO
         };
       }
 
-      const frameResults = await Promise.all(frameIds.map(async frameId => {
+      const frameResultsPromise = Promise.all(dispatchFrameIds.map(async frameId => {
         try {
           const documentId = frameDetails.get(frameId) || null;
           const target = documentId ? { frameId, documentId } : { frameId };
+          const contentMessage = MessageFormat.create(
+            action,
+            {
+              ...contentData,
+              mode: modeForContentScript,
+              active: isActivating,
+              expectedDocumentToken: documentTokens.get(frameId),
+              activationEpoch,
+              activationGeneration,
+            },
+            MessagingContexts.CONTENT,
+          );
           // Only a dispatched request can leave cleanup ownership behind.
           if (documentId) {
             recordActivationAttemptFrames(targetTabId, activationGeneration, [frameId], new Map([[frameId, documentId]]));
@@ -387,6 +543,29 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           return { frameId, documentId: frameDetails.get(frameId) || null, error };
         }
       }));
+      let deadlineTimer;
+      const deadlineResult = new Promise(resolve => {
+        deadlineTimer = setTimeout(() => {
+          // Caller timeout does not cancel browser messaging; revoke this exact
+          // attempt before its ACK can establish authority, then compensate only
+          // the frames it dispatched to.
+          if (isActivationAttemptCurrent(targetTabId, activationGeneration, activationAttemptToken)) {
+            invalidateRetainedSessionRecovery(targetTabId);
+            const invalidated = invalidateActivationAttempt(
+              targetTabId,
+              activationGeneration,
+              activationAttemptToken,
+            );
+            void compensateInvalidatedActivationAttempts(targetTabId, invalidated);
+          }
+          resolve(null);
+        }, Math.max(0, callerDeadlineAt - Date.now()));
+      });
+      const frameResults = await Promise.race([frameResultsPromise, deadlineResult]);
+      clearTimeout(deadlineTimer);
+      if (frameResults === null) {
+        return { success: false, activated: false, message: 'Select Element activation deadline exceeded' };
+      }
 
       const hasGenerationEcho = frameResponse => (
         frameResponse
@@ -429,7 +608,8 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       }
 
       if (strictResults.length > 0) {
-        if (!isActivationAttemptCurrent(targetTabId, activationGeneration, activationAttemptToken)
+        if (callerDeadlinePassed()
+          || !isActivationAttemptCurrent(targetTabId, activationGeneration, activationAttemptToken)
           || (isRecoveryActivation && !isRecoveryValidForTab(targetTabId, activationAttemptToken))) {
           return {
             success: false,
@@ -471,6 +651,10 @@ export async function handleActivateSelectElementMode(message, sender, internalO
 
       const compatibilityResult = frameResults.find(({ response: frameResponse }) => isCompatibilityResponse(frameResponse));
       if (compatibilityResult) {
+        if (callerDeadlinePassed()
+          || !isActivationAttemptCurrent(targetTabId, activationGeneration, activationAttemptToken)) {
+          return { success: false, activated: false, message: 'Select Element activation was superseded' };
+        }
         retainCompatibilityFrames(
           targetTabId,
           activationGeneration,

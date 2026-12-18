@@ -12,7 +12,8 @@ vi.mock('webextension-polyfill', () => ({
 }));
 
 vi.mock('./selectElementStateManager.js', () => ({
-  getStateForTab: vi.fn(() => ({ active: false }))
+  getStateForTab: vi.fn(() => ({ active: false })),
+  getRecoveryCleanupDebt: vi.fn(() => []),
 }));
 
 import { handleGetSelectElementState } from './handleGetSelectElementState.js';

@@ -5,6 +5,8 @@ import {
   getParticipants,
   getParticipantsWithDocuments,
   getProvisionalCleanupFrames,
+  getRecoveryCleanupDebt,
+  settleRecoveryCleanupDebt,
   invalidateActivationAttempts,
   invalidateRetainedSessionRecovery,
   removeCompatibilityFrame,
@@ -78,6 +80,10 @@ export async function handleDeactivateSelectElementMode(message, sender, interna
     const recoveryDebtFrames = Array.isArray(internalOptions.recoveryDebtFrames)
       ? internalOptions.recoveryDebtFrames
       : [];
+    const allRecoveryDebtFrames = [...new Map([
+      ...getRecoveryCleanupDebt(tabId),
+      ...recoveryDebtFrames,
+    ].map(debt => [`${debt.frameId}:${debt.documentId || ''}:${debt.documentToken || debt.expectedDocumentToken || ''}`, debt])).values()];
     const participantFrameIds = [...participantSnapshot.entries()];
     let staleGenerationDetected = false;
     const removeSnapshotParticipant = (frameId, generation) => {
@@ -120,10 +126,24 @@ export async function handleDeactivateSelectElementMode(message, sender, interna
         return true;
       }
     };
+    const isRecoveryDebtDocumentLive = async (frameId, documentId) => {
+      try {
+        const frames = await browser.webNavigation.getAllFrames({ tabId });
+        if (!Array.isArray(frames)) return true;
+        const sameFrame = frames.filter(frame => frame?.frameId === frameId);
+        if (!sameFrame.length) return false;
+        if (typeof documentId !== 'string' || !documentId.trim()) return true;
+        if (sameFrame.some(frame => frame?.documentId === documentId)) return true;
+        // A live frame without identity cannot prove that the debt's document is gone.
+        return sameFrame.some(frame => typeof frame?.documentId !== 'string' || !frame.documentId.trim());
+      } catch {
+        return true;
+      }
+    };
 
     // P1: if no reliable ownership, discover retained active Content via frame-state query
     const hasOwnedState = participantSnapshot.size > 0 || compatibilitySnapshot.size > 0
-      || provisionalSnapshot.length > 0 || invalidatedAttempts.length > 0 || recoveryDebtFrames.length > 0;
+      || provisionalSnapshot.length > 0 || invalidatedAttempts.length > 0 || allRecoveryDebtFrames.length > 0;
     if (!hasOwnedState) {
       const discovered = await discoverAndCleanupRetainedFrames(tabId);
       if (discovered.status === 'unknown' || !discovered.fullyCleaned) {
@@ -211,14 +231,32 @@ export async function handleDeactivateSelectElementMode(message, sender, interna
         removeCompatibilityFrame(tabId, frameId);
       }
     }));
-    const recoveryCleanup = Promise.all(recoveryDebtFrames.map(async ({
+    const recoveryCleanup = Promise.all(allRecoveryDebtFrames.map(async ({
       frameId,
       documentId,
-      activationEpoch,
-      activationGeneration,
+      documentToken,
+      expectedDocumentToken = documentToken,
+      recoveryState,
+      activationEpoch = recoveryState?.activationEpoch,
+      activationGeneration = recoveryState?.activationGeneration,
     }) => {
       const target = typeof documentId === 'string' && documentId ? { frameId, documentId } : { frameId };
+      const debtToken = documentToken || expectedDocumentToken;
       try {
+        if (!documentId && typeof expectedDocumentToken === 'string' && expectedDocumentToken) {
+          const current = await browser.tabs.sendMessage(
+            tabId,
+            MessageFormat.create(MessageActions.GET_SELECT_ELEMENT_FRAME_STATE, {}, MessagingContexts.CONTENT),
+            { frameId },
+          );
+          const state = current?.data && typeof current.data === 'object' ? current.data : current;
+          const currentDocumentToken = state?.documentToken;
+          if (typeof currentDocumentToken === 'string' && currentDocumentToken.trim()
+              && currentDocumentToken !== expectedDocumentToken) {
+            if (debtToken) settleRecoveryCleanupDebt(tabId, { frameId, documentId, documentToken: debtToken });
+            return true;
+          }
+        }
         const response = await browser.tabs.sendMessage(
           tabId,
           MessageFormat.create(
@@ -229,18 +267,24 @@ export async function handleDeactivateSelectElementMode(message, sender, interna
               fromBackground: true,
               ...(typeof activationEpoch === 'string' ? { activationEpoch } : {}),
               ...(Number.isInteger(activationGeneration) ? { activationGeneration } : {}),
+              ...(typeof expectedDocumentToken === 'string' ? { expectedDocumentToken } : {}),
               isExplicitDeactivation: true,
             },
             MessagingContexts.CONTENT,
           ),
           target,
         );
-        if (!(response?.success === true && response?.cleanupCompleted === true && response?.activated === false)) {
-          return false;
+        if (response?.success === true && response?.cleanupCompleted === true && response?.activated === false) {
+          if (debtToken) settleRecoveryCleanupDebt(tabId, { frameId, documentId, documentToken: debtToken });
+          return true;
         }
-        return true;
+        const gone = !(await isRecoveryDebtDocumentLive(frameId, documentId));
+        if (gone && debtToken) settleRecoveryCleanupDebt(tabId, { frameId, documentId, documentToken: debtToken });
+        return gone;
       } catch {
-        return false;
+        const gone = !(await isRecoveryDebtDocumentLive(frameId, documentId));
+        if (gone && debtToken) settleRecoveryCleanupDebt(tabId, { frameId, documentId, documentToken: debtToken });
+        return gone;
       }
     }));
     const provisionalAttempts = [

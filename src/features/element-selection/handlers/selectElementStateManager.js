@@ -28,6 +28,7 @@ const currentActivationAttemptByTab = new Map();
 const compatibilityFramesByTab = new Map();
 // Sent activation requests without conclusive settlement remain cleanup debt.
 const provisionalCleanupFramesByTab = new Map(); // tabId -> Map<frameId, Map<generation, documentId>>
+const recoveryCleanupDebtByTab = new Map(); // tabId -> Map<identityKey, exact frame recovery snapshot>
 let nextRetainedRecoveryToken = 1;
 const retainedSessionRecoveryByTab = new Map(); // tabId -> { token, promise }
 const RECONCILE_LIVENESS_TIMEOUT_MS = 350;
@@ -35,6 +36,7 @@ const RETAINED_SESSION_DISCOVERY_TIMEOUT_MS = 150;
 
 function beginRetainedSessionRecovery(tabId) {
   if (!Number.isInteger(tabId)) return null;
+  if (getProvisionalCleanupFrames(tabId).length > 0) return null;
   if (retainedSessionRecoveryByTab.has(tabId)) return null;
   const token = nextRetainedRecoveryToken++;
   retainedSessionRecoveryByTab.set(tabId, { token, promise: null });
@@ -310,6 +312,30 @@ function clearProvisionalCleanupFrames(tabId) {
   bumpOwnershipRevision(tabId);
 }
 
+function getRecoveryCleanupDebt(tabId) {
+  return [...(recoveryCleanupDebtByTab.get(tabId)?.values() || [])];
+}
+
+function retainRecoveryCleanupDebt(tabId, debt) {
+  if (!Number.isInteger(debt?.frameId) || typeof debt.documentToken !== 'string' || !debt.documentToken) return;
+  let debts = recoveryCleanupDebtByTab.get(tabId);
+  if (!debts) recoveryCleanupDebtByTab.set(tabId, debts = new Map());
+  const key = `${debt.frameId}:${debt.documentId || ''}:${debt.documentToken}`;
+  debts.set(key, { ...debt, recoveryState: { ...debt.recoveryState } });
+}
+
+function settleRecoveryCleanupDebt(tabId, debt) {
+  const debts = recoveryCleanupDebtByTab.get(tabId);
+  const key = `${debt.frameId}:${debt.documentId || ''}:${debt.documentToken}`;
+  if (!debts?.delete(key)) return false;
+  if (!debts.size) recoveryCleanupDebtByTab.delete(tabId);
+  return true;
+}
+
+function clearRecoveryCleanupDebt(tabId) {
+  recoveryCleanupDebtByTab.delete(tabId);
+}
+
 function invalidateOlderActivationAttempts(tabId, generation) {
   const attempts = activationAttemptsByTab.get(tabId);
   if (!attempts) return [];
@@ -335,6 +361,17 @@ function invalidateActivationAttempts(tabId) {
   activationAttemptsByTab.delete(tabId);
   currentActivationAttemptByTab.delete(tabId);
   return invalidated;
+}
+
+function invalidateActivationAttempt(tabId, generation, token) {
+  const attempts = activationAttemptsByTab.get(tabId);
+  const attempt = attempts?.get(generation);
+  if (!attempt || attempt.token !== token || currentActivationAttemptByTab.get(tabId) !== attempt) return [];
+  retainAttemptProvisionalFrames(tabId, attempt);
+  attempts.delete(generation);
+  currentActivationAttemptByTab.delete(tabId);
+  if (attempts.size === 0) activationAttemptsByTab.delete(tabId);
+  return [toInvalidatedAttempt(attempt)];
 }
 
 function completeActivationAttempt(tabId, generation, token) {
@@ -807,13 +844,27 @@ async function discoverAndReconcileActiveFrames(tabId, { deadlineAt = null } = {
   };
 }
 
-async function reconcileNewFrameIfActive(tabId, frameId, documentId) {
+async function reconcileNewFrameIfActive(tabId, frameId, documentId, expectedDocumentToken = null) {
   const capturedRevision = getActiveSessionRevision(tabId);
   const capturedGen = getCurrentGeneration(tabId);
   const state = getStateForTab(tabId);
   if (!state.active || !Number.isInteger(capturedGen)) return false;
   if (isDeactivationPending(tabId)) return false;
   if (!Number.isInteger(frameId) || frameId < 0) return false;
+  try {
+    const state = await browser.tabs.sendMessage(
+      tabId,
+      MessageFormat.create(MessageActions.GET_SELECT_ELEMENT_FRAME_STATE, {}, MessagingContexts.CONTENT),
+      buildDocumentAwareMessageTarget(frameId, documentId),
+    );
+    const frameState = state?.data && typeof state.data === 'object' ? state.data : state;
+    if (!frameState || typeof frameState.documentToken !== 'string'
+        || !frameState.documentToken
+        || (expectedDocumentToken && expectedDocumentToken !== frameState.documentToken)) return false;
+    expectedDocumentToken = frameState.documentToken;
+  } catch {
+    return false;
+  }
   // Do not re-activate if already participant for this document
   const existing = getParticipantInfo(tabId, frameId);
   if (existing && isValidDocumentId(documentId) && isValidDocumentId(existing.documentId) && existing.documentId === documentId) {
@@ -829,8 +880,9 @@ async function reconcileNewFrameIfActive(tabId, frameId, documentId) {
       {
         mode: 'select',
         active: true,
-        activationEpoch: backgroundActivationEpoch,
-        activationGeneration: capturedGen,
+          activationEpoch: backgroundActivationEpoch,
+          activationGeneration: capturedGen,
+          expectedDocumentToken,
       },
       MessagingContexts.CONTENT,
     );
@@ -1066,6 +1118,7 @@ try {
       browser.tabs.onRemoved.addListener((tabId) => {
         clearStateForTab(tabId);
         clearTabParticipants(tabId);
+        clearRecoveryCleanupDebt(tabId);
         invalidateRetainedSessionRecovery(tabId);
         if (_lastActiveTabId === tabId) _lastActiveTabId = null;
       });
@@ -1171,6 +1224,7 @@ export {
   recordActivationAttemptFrames,
   invalidateOlderActivationAttempts,
   invalidateActivationAttempts,
+  invalidateActivationAttempt,
   completeActivationAttempt,
   compensateInvalidatedActivationAttempts,
   retainCompatibilityFrames,
@@ -1205,6 +1259,10 @@ export {
   markDeactivationPending,
   isDeactivationPending,
   clearDeactivationPending,
+  getRecoveryCleanupDebt,
+  retainRecoveryCleanupDebt,
+  settleRecoveryCleanupDebt,
+  clearRecoveryCleanupDebt,
   getSelectElementLifecycleIntent,
   advanceSelectElementLifecycleIntent,
   beginRetainedSessionRecovery,

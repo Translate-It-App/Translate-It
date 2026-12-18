@@ -32,7 +32,9 @@ const registry = vi.hoisted(() => {
       getProvisionalCleanupFrames: vi.fn(tabId => [...(provisionalFrames.get(tabId) || [])]),
       getParticipants,
       getCurrentGeneration,
-    invalidateActivationAttempts: vi.fn(() => []),
+      getRecoveryCleanupDebt: vi.fn(() => []),
+      settleRecoveryCleanupDebt: vi.fn(),
+      invalidateActivationAttempts: vi.fn(() => []),
       removeCompatibilityFrame: vi.fn((tabId, frameId) => compatibilityFrames.get(tabId)?.delete(frameId) || false),
       removeProvisionalCleanupFrame: vi.fn((tabId, frameId, generation) => {
         const frames = provisionalFrames.get(tabId) || [];
@@ -41,7 +43,7 @@ const registry = vi.hoisted(() => {
         )));
         return true;
       }),
-    removeParticipant,
+      removeParticipant,
     setStateForTab: vi.fn(),
     invalidateJoinAuthority: vi.fn(),
     isFrameDocumentLive: vi.fn(async (tabId, frameId, documentId) => {
@@ -89,6 +91,8 @@ vi.mock('./selectElementStateManager.js', () => ({
   setStateForTab: registry.setStateForTab,
   getParticipants: registry.getParticipants,
   getParticipantsWithDocuments: registry.getParticipantsWithDocuments,
+  getRecoveryCleanupDebt: registry.getRecoveryCleanupDebt,
+  settleRecoveryCleanupDebt: registry.settleRecoveryCleanupDebt,
   getCurrentGeneration: registry.getCurrentGeneration,
   invalidateActivationAttempts: registry.invalidateActivationAttempts,
   removeCompatibilityFrame: registry.removeCompatibilityFrame,

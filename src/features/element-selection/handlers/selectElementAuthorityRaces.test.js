@@ -251,6 +251,7 @@ describe('Select Element authority races', () => {
       { frameId: 5, documentId: 'doc-real-114', url: 'https://example.com/frame' },
     ]);
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, target) => {
+      if (message.action === 'getSelectElementFrameState') return { active: false, documentToken: 'ready-token' };
       expect(target).toEqual({ frameId: 5, documentId: 'doc-real-114' });
       expect(message.data.activationGeneration).toBe(generation);
       return {
@@ -277,6 +278,7 @@ describe('Select Element authority races', () => {
     const tabId = 107;
     const generation = establishActiveSession(tabId, 0, 'doc-top-106');
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, target) => {
+      if (message.action === 'getSelectElementFrameState') return { active: false, documentToken: 'ready-token' };
       expect(message.action).toBe('activateSelectElementMode');
       expect(target).toEqual({ frameId: 5, documentId: 'doc-5-106' });
       expect(message.data.activationGeneration).toBe(generation);
@@ -295,7 +297,7 @@ describe('Select Element authority races', () => {
     );
 
     expect(result).toMatchObject({ success: true, joined: true });
-    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(2);
     expect(getCurrentGeneration(tabId)).toBe(generation);
     expect(getParticipants(tabId).get(5)).toBe(generation);
     expect(getParticipantsWithDocuments(tabId).get(5)).toEqual({
@@ -304,12 +306,28 @@ describe('Select Element authority races', () => {
     });
   });
 
+  it('does not let a stale FRAME_READY document token join a replacement frame', async () => {
+    const tabId = 122;
+    establishActiveSession(tabId, 0, 'doc-top-122');
+    browser.tabs.sendMessage.mockResolvedValue({ active: false, documentToken: 'replacement-token' });
+
+    const result = await handleSelectElementFrameReady(
+      { data: { documentToken: 'old-document-token' } },
+      { tab: { id: tabId }, frameId: 5 },
+    );
+
+    expect(result).toMatchObject({ success: true, joined: false });
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    expect(getParticipants(tabId).has(5)).toBe(false);
+  });
+
   it('rejects a late iframe ACK after canonical join invalidation', async () => {
     const tabId = 108;
     const generation = establishActiveSession(tabId, 0, 'doc-top-107');
     let resolveActivation;
     let activationSent = false;
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') return { active: false, documentToken: 'ready-token' };
       if (message.action === 'activateSelectElementMode') {
         activationSent = true;
         return new Promise(resolve => { resolveActivation = resolve; });
@@ -353,6 +371,7 @@ describe('Select Element authority races', () => {
     const generation = establishActiveSession(tabId, 0, 'doc-top-119');
     let resolveActivation;
     browser.tabs.sendMessage.mockImplementation((_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') return Promise.resolve({ active: false, documentToken: 'ready-token' });
       if (message.action === 'activateSelectElementMode') {
         return new Promise(resolve => { resolveActivation = resolve; });
       }
@@ -373,13 +392,14 @@ describe('Select Element authority races', () => {
     await expect(joinPromise).resolves.toBe(true);
     expect(getParticipants(tabId).get(5)).toBe(generation);
     expect(getProvisionalCleanupFrames(tabId)).toEqual([]);
-    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    expect(browser.tabs.sendMessage).toHaveBeenCalledTimes(2);
   });
 
   it('retains join cleanup debt for a mismatched activation ACK until cleanup is confirmed', async () => {
     const tabId = 120;
     const generation = establishActiveSession(tabId, 0, 'doc-top-120');
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') return { active: false, documentToken: 'ready-token' };
       if (message.action === 'activateSelectElementMode') {
         return {
           success: true,
@@ -456,6 +476,7 @@ describe('Select Element authority races', () => {
       { frameId: 0, documentId: 'doc-109', url: 'https://example.com' },
     ]);
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.action === 'getSelectElementFrameState') return { active: false, hasManager: false, documentToken: 'ready-token' };
       activationGeneration = message.data.activationGeneration;
       return { success: true, activated: true, activationGeneration };
     });
@@ -471,7 +492,9 @@ describe('Select Element authority races', () => {
     const tabId = 120;
     let finishRevocation;
     revokeManualPageAuthority.mockImplementation(() => new Promise(resolve => { finishRevocation = resolve; }));
-    browser.tabs.sendMessage.mockImplementation(async (_id, message) => ({
+    browser.tabs.sendMessage.mockImplementation(async (_id, message) => message.action === 'getSelectElementFrameState'
+      ? { active: false, documentToken: 'ready-token' }
+      : ({
       success: true,
       activated: true,
       activationGeneration: message.data.activationGeneration,
@@ -479,7 +502,7 @@ describe('Select Element authority races', () => {
     }));
     const activation = handleActivateSelectElementMode({ data: { tabId, active: true } }, {});
     await vi.waitFor(() => expect(finishRevocation).toBeTypeOf('function'));
-    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(browser.tabs.sendMessage.mock.calls.some(([, message]) => message.action === 'activateSelectElementMode')).toBe(false);
     finishRevocation(true);
     await expect(activation).resolves.toMatchObject({ success: true, activated: true });
     expect(revokeManualPageAuthority).toHaveBeenCalledWith(tabId);
@@ -491,13 +514,15 @@ describe('Select Element authority races', () => {
     revokeManualPageAuthority.mockResolvedValue(false);
     const result = await handleActivateSelectElementMode({ data: { tabId, active: true } }, {});
     expect(result).toMatchObject({ success: false, activated: false });
-    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(browser.tabs.sendMessage.mock.calls.some(([, message]) => message.action === 'activateSelectElementMode')).toBe(false);
   });
 
   it('reuses authoritative generation for ready iframe without allocating another generation', async () => {
     const tabId = 111;
     const generation = establishActiveSession(tabId, 0, 'doc-top-110');
-    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => ({
+    browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => message.action === 'getSelectElementFrameState'
+      ? { active: false, documentToken: 'ready-token' }
+      : ({
       success: true,
       activated: true,
       activationGeneration: message.data.activationGeneration,

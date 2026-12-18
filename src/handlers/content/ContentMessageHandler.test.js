@@ -6,6 +6,7 @@ import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { ActionReasons } from '@/shared/messaging/core/MessagingConstants.js';
 import { applyTranslationToTextField } from '../smartTranslationIntegration.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { MessagingContexts } from '@/shared/messaging/core/MessagingCore.js';
 import browser from 'webextension-polyfill';
 import { loadFeature } from '@/core/content-scripts/chunks/lazy-features.js';
 import { FeatureManager } from '@/core/managers/content/FeatureManager.js';
@@ -363,6 +364,26 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       activationGeneration: 7,
     });
     expect(handler.acceptedSelectElementGeneration).toBe(7);
+  });
+
+  it('rejects a stale Background document token before loading or mutating Select Element', async () => {
+    window.__translateItPageDocumentToken = 'replacement-document';
+    const activateSelectElementMode = vi.fn();
+    handler.setSelectElementManager({ isInitialized: true, activateSelectElementMode });
+
+    const response = await handler.handleActivateSelectElementMode({
+      context: MessagingContexts.CONTENT,
+      data: {
+        activationEpoch: 'epoch-stale',
+        activationGeneration: 99,
+        expectedDocumentToken: 'old-document',
+      },
+    });
+
+    expect(response).toMatchObject({ success: false, documentIdentityMismatch: true });
+    expect(activateSelectElementMode).not.toHaveBeenCalled();
+    expect(handler.acceptedSelectElementEpoch).toBeNull();
+    expect(handler.acceptedSelectElementGeneration).toBeNull();
   });
 
   it('clears only the expected SelectElementManager pointer', () => {

@@ -6,6 +6,7 @@ import {
   getActiveSessionRevision,
   getCurrentGeneration,
   getRetainedSessionRecoveryRecord,
+  getRecoveryCleanupDebt,
   getStateForTab,
   isDeactivationPending,
   isRetainedSessionRecoveryCurrent,
@@ -65,6 +66,9 @@ export async function handleGetSelectElementState(message, sender) {
   }
 
   let state = getStateForTab(tabId);
+  if (getRecoveryCleanupDebt(tabId).length > 0) {
+    return { success: true, ...state, active: false, cleanupPending: true };
+  }
   if (state.active) {
     try {
       await reconcileStaleOwnershipForRead(tabId);

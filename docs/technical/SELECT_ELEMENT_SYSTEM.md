@@ -176,9 +176,20 @@ Three outcomes stay distinct for dispatched frames:
 - **Negative or state-bearing response** — an explicit `activated: true` refusal
   keeps the ownership for the same reason.
 
-The top frame stays a dispatch target even when frame enumeration is
-unavailable, and document identity, epoch, generation and activation-attempt
-ownership semantics are unchanged by this filtering.
+Activation requires successful initial and final frame enumeration. If frame
+enumeration is unavailable, fails, or returns an invalid or late result,
+activation fails closed instead of falling back to a top-frame-only dispatch.
+With a valid inventory, the top frame remains a dispatch target even when it
+is absent from the returned frame list.
+
+Before activation dispatch, Background re-enumerates frames and probes the
+current dispatch targets for their per-document token. Added frames and
+replacement documents must pass that probe; unknown or timed-out identity
+fails closed. ACTIVATE carries the probed token, which Content checks before
+loading or mutating Select Element state. This token fence also protects
+Firefox versions without native `documentId` targeting. A caller deadline
+invalidates only its exact activation attempt; dispatched frames remain
+provisional cleanup ownership until exact-generation cleanup is confirmed.
 
 Cleanup is only acknowledged when it is confirmed. The manager clears its
 active flag before its cleanup work completes, so an inactive manager is not

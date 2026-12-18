@@ -36,7 +36,10 @@ export async function handleSelectElementFrameReady(message, sender) {
   }
 
   try {
-    const joined = await reconcileNewFrameIfActive(tabId, frameId, documentId);
+    const documentToken = typeof message?.data?.documentToken === 'string'
+      ? message.data.documentToken
+      : null;
+    const joined = await reconcileNewFrameIfActive(tabId, frameId, documentId, documentToken);
     return { success: true, joined: !!joined, tabId, frameId, documentId };
   } catch (error) {
     logger.warn('Frame-ready reconciliation failed', { tabId, frameId, error });

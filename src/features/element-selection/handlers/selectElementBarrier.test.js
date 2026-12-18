@@ -241,6 +241,7 @@ describe('Background deactivation barrier', () => {
         deactivateCallCount++;
         return { success: true, cleanupCompleted: true, activated: false };
       }
+      if (msg.action === 'getSelectElementFrameState') return { active: false, documentToken: 'doc-token' };
       if (msg.action === 'activateSelectElementMode') {
         return { success: true, activated: true, activationGeneration: oldGen + 1, activationEpoch: getActivationEpoch() };
       }

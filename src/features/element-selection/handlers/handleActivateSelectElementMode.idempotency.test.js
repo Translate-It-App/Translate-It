@@ -89,7 +89,7 @@ describe('handleActivateSelectElementMode state publication', () => {
 
   it('publishes current-version activation once after response confirmation', async () => {
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
-      if (message.action === 'getSelectElementFrameState') return undefined;
+      if (message.action === 'getSelectElementFrameState') return { active: false };
       setStateForTab(701, true);
       return {
         success: true,
@@ -115,7 +115,7 @@ describe('handleActivateSelectElementMode state publication', () => {
 
   it('does not publish authoritative state for legacy response fallback', async () => {
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => (
-      message.action === 'getSelectElementFrameState' ? undefined : true
+      message.action === 'getSelectElementFrameState' ? { active: false } : true
     ));
 
     const response = await handleActivateSelectElementMode(

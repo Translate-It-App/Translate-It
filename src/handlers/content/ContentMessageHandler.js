@@ -467,6 +467,17 @@ export class ContentMessageHandler extends ResourceTracker {
     this.logger.info("ContentMessageHandler: ACTIVATE_SELECT_ELEMENT_MODE received!");
 
     try {
+      const expectedDocumentToken = message?.data?.expectedDocumentToken;
+      if (message?.context === MessagingContexts.CONTENT && Number.isInteger(message?.data?.activationGeneration)
+          && (typeof expectedDocumentToken !== 'string'
+            || !expectedDocumentToken
+            || window.__translateItPageDocumentToken !== expectedDocumentToken)) {
+        return {
+          success: false,
+          activated: getSelectElementRefusalState(this.selectElementManager),
+          documentIdentityMismatch: true,
+        };
+      }
       // 1. Explicitly check if allowed NOW (in case settings changed after load)
       const { ExclusionChecker } = await import('@/features/exclusion/core/ExclusionChecker.js');
       const exclusionChecker = ExclusionChecker.getInstance();
@@ -737,6 +748,12 @@ export class ContentMessageHandler extends ResourceTracker {
   }
 
   async _handleDeactivateSelectElementMode(message, lifecycle) {
+    const expectedDocumentToken = message?.data?.expectedDocumentToken;
+    if (typeof expectedDocumentToken === 'string'
+        && expectedDocumentToken
+        && window.__translateItPageDocumentToken !== expectedDocumentToken) {
+      return { success: false, cleanupCompleted: false, activated: false, documentIdentityMismatch: true };
+    }
     if (this.selectElementManager) {
       const requestedEpoch = message?.data?.activationEpoch;
       const currentGenerationBefore = this.acceptedSelectElementGeneration;
@@ -876,6 +893,7 @@ export class ContentMessageHandler extends ResourceTracker {
       globalDeactivationUnconfirmed: this.selectElementManager?._globalDeactivationUnconfirmed === true,
       globalDeactivationRequestSequence: this.selectElementManager?._globalDeactivationRequestSequence ?? 0,
       managerId: this.selectElementManager?.instanceId ?? null,
+      documentToken: window.__translateItPageDocumentToken ?? null,
       retirement: window.featureManager?.getSelectElementActivationRecoveryState?.() || null,
     };
   }
