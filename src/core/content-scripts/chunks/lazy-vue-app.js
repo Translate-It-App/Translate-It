@@ -7,6 +7,7 @@ import ExtensionContextManager from '@/core/extensionContext.js';
 import { utilsFactory } from '@/utils/UtilsFactory.js';
 import { UI_HOST_IDS } from '@/shared/constants/ui.js';
 import { setUiHostElement, isModalDialog } from '@/utils/ui/uiHost.js';
+import { getDeepActiveElement } from '@/utils/dom/textFieldSelection.js';
 
 // Import Vue and dependencies
 import { createApp } from 'vue';
@@ -162,9 +163,13 @@ function ensureRootHostPromotion(host) {
 // A modal dialog makes everything outside its subtree inert, so the host must
 // live inside the active modal dialog while the user interacts with it.
 function syncHostPlacement(event) {
+  syncHostPlacementForPath(event.composedPath());
+}
+
+function syncHostPlacementForPath(path) {
   const host = activeMountHost;
   if (!host) return;
-  const dialog = event.composedPath().find(isModalDialog);
+  const dialog = path.find(isModalDialog);
   if (dialog) {
     if (host.parentNode !== dialog) placeHostInDialog(host, dialog);
   } else if (placedDialog && (!placedDialog.isConnected || !isModalDialog(placedDialog))) {
@@ -203,10 +208,23 @@ function restoreHostPlacement() {
   ensureRootHostPromotion(host);
 }
 
+// Flat-tree ancestors of a node, matching what composedPath() reports for an event dispatched on it.
+function getComposedAncestors(node) {
+  const path = [];
+  for (let current = node; current; current = current.assignedSlot || (current instanceof ShadowRoot ? current.host : current.parentNode)) {
+    path.push(current);
+  }
+  return path;
+}
+
 function setHostPlacementTracking(enabled) {
   const method = enabled ? 'addEventListener' : 'removeEventListener';
   PLACEMENT_EVENTS.forEach(type => document[method](type, syncHostPlacement, true));
-  if (enabled) return;
+  if (enabled) {
+    // The interaction that triggered a lazy mount has already been dispatched, so place from current focus.
+    syncHostPlacementForPath(getComposedAncestors(getDeepActiveElement()));
+    return;
+  }
   placedDialog?.removeEventListener('close', restoreHostPlacement);
   placedDialog = null;
 }

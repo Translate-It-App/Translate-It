@@ -831,6 +831,62 @@ describe('native modal dialog placement', () => {
     expect(showPopover).toHaveBeenCalledOnce();
   });
 
+  it('places an iframe text-field icon host from a field already focused in a modal before mount', async () => {
+    const { createApp } = await import('vue');
+    createApp.mockImplementation((_component, props) => ({
+      use: vi.fn(),
+      mount: () => props.onTextFieldIconsReady(true),
+      unmount: vi.fn(),
+    }));
+    const { dialog } = createModalDialog();
+    dialog.setAttribute('open', ''); // Focus only lands inside a rendered (open) dialog.
+    const input = document.createElement('input');
+    dialog.appendChild(input);
+    input.focus();
+    HTMLElement.prototype.showPopover = vi.fn();
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    try {
+      // The focusin that triggered the lazy mount happened before placement listeners existed.
+      const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+      expect(await loadTextFieldIconUI()).toBe(true);
+      const host = dialog.querySelector(`#${IFRAME_HOST_ID}`);
+      expect(host?.parentNode).toBe(dialog);
+      expect(host.getAttribute('popover')).toBe('manual');
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('places the host from focus inside an open shadow root modal, including slotted content', async () => {
+    const pageHost = document.createElement('div');
+    document.body.appendChild(pageHost);
+    const shadow = pageHost.attachShadow({ mode: 'open' });
+    const { dialog } = createModalDialog(shadow);
+    dialog.setAttribute('open', '');
+    dialog.appendChild(document.createElement('slot'));
+    const input = document.createElement('input');
+    pageHost.appendChild(input); // Light DOM child rendered through the dialog's slot.
+    input.focus();
+
+    await mountHost();
+    const { getUiHostElement } = await import('@/utils/ui/uiHost.js');
+    expect(getUiHostElement()?.parentNode).toBe(dialog);
+  });
+
+  it('keeps the host at the root when focus is outside any modal dialog at mount', async () => {
+    createModalDialog().state.modal = false;
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+
+    const { host, showPopover } = await mountHost();
+    expect(host.parentNode).toBe(document.documentElement);
+    expect(host.hasAttribute('popover')).toBe(false);
+    expect(showPopover).not.toHaveBeenCalled();
+  });
+
   it('supports a modal dialog inside an open shadow root', async () => {
     const { host } = await mountHost();
     const { getUiHostElement } = await import('@/utils/ui/uiHost.js');
