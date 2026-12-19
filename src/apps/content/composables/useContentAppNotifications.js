@@ -26,6 +26,11 @@ const FIELD_NOTIFICATION_ATTEMPT_MAX_MS = 8_000;
  */
 export function useContentAppNotifications({ shouldShowGlobalUI, toastRTL, tracker }) {
   const fieldNotificationHost = Symbol('field-notification-host');
+  const topDocumentWindow = window.top || window;
+  const hostGeneration = (topDocumentWindow.__translateItFieldNotificationHostGeneration || 0) + 1;
+  topDocumentWindow.__translateItFieldNotificationHostGeneration = hostGeneration;
+  const readyHostId = globalThis.crypto?.randomUUID?.()
+    ?? `host-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let stopReadyRetry = null;
   const toastMap = {
     error: toast.error,
@@ -335,7 +340,12 @@ export function useContentAppNotifications({ shouldShowGlobalUI, toastRTL, track
     if (shouldShowGlobalUI.value) {
       const readyMessage = {
         action: MessageActions.FIELD_NOTIFICATION_RELAY,
-        data: { kind: 'ready' },
+        data: {
+          kind: 'ready',
+          hostId: readyHostId,
+          hostGeneration,
+          hostDocumentToken: window.__translateItPageDocumentToken,
+        },
       };
       let mounted = true;
       const deadline = Date.now() + FIELD_NOTIFICATION_MAX_AGE_MS;

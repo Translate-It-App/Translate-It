@@ -45,6 +45,8 @@ describe('useContentAppNotifications presentation', () => {
     window.translateItDismissedNotifications = new Set();
     window.translateItToastStates = new Map();
     window.translateItFieldNotifications = new Map();
+    window.__translateItPageDocumentToken = 'test-page-document';
+    delete window.__translateItFieldNotificationHostGeneration;
     delete window.pageEventBus;
   });
   afterEach(() => unmountedCallbacks.forEach(callback => callback()));
@@ -248,10 +250,15 @@ describe('useContentAppNotifications presentation', () => {
     expect(tracker.addEventListener).toHaveBeenCalledTimes(3);
     expect(window.__translateItFieldNotificationHostReady).toBe(true);
     expect(toast.dismiss).toHaveBeenCalledWith(shown.id);
-    expect(sendMessage).toHaveBeenCalledWith({
+    const readyMessage = sendMessage.mock.calls[0][0];
+    expect(readyMessage).toMatchObject({
       action: 'FIELD_NOTIFICATION_RELAY',
-      data: { kind: 'ready' },
+      data: {
+        kind: 'ready', hostId: expect.any(String),
+        hostGeneration: 1, hostDocumentToken: 'test-page-document',
+      },
     });
+    expect(readyMessage.data.hostId).not.toHaveLength(0);
   });
 
   it('retries rejected and negatively acknowledged readiness until replay succeeds', async () => {
@@ -272,18 +279,19 @@ describe('useContentAppNotifications presentation', () => {
         });
       route(detail);
       createHandlers();
-      const readyMessage = {
-        action: 'FIELD_NOTIFICATION_RELAY',
-        data: { kind: 'ready' },
-      };
       expect(sendMessage).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(250);
       expect(sendMessage).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(500);
       expect(sendMessage).toHaveBeenCalledTimes(3);
-      expect(sendMessage).toHaveBeenNthCalledWith(1, readyMessage);
-      expect(sendMessage).toHaveBeenNthCalledWith(2, readyMessage);
-      expect(sendMessage).toHaveBeenNthCalledWith(3, readyMessage);
+      const readyMessage = sendMessage.mock.calls[0][0];
+      expect(readyMessage.data.hostId).toEqual(expect.any(String));
+      expect(readyMessage.data).toMatchObject({
+        hostGeneration: 1, hostDocumentToken: 'test-page-document',
+      });
+      expect(sendMessage.mock.calls.map(([message]) => message)).toEqual([
+        readyMessage, readyMessage, readyMessage,
+      ]);
       expect(toast.success).toHaveBeenCalledTimes(1);
       expect(toast.success.mock.calls[0][1].duration).toBe(3250);
       await vi.advanceTimersByTimeAsync(3250);
@@ -293,6 +301,43 @@ describe('useContentAppNotifications presentation', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('gives a delayed old-host ready request an older generation after remount', async () => {
+    let resolveOldReady;
+    sendMessage.mockImplementationOnce(() => new Promise(resolve => { resolveOldReady = resolve; }));
+    createHandlers();
+    const firstReadyMessage = sendMessage.mock.calls[0][0];
+    const detail = {
+      kind: 'show', sourceFrameId: 89, documentToken: 'remount-host-doc',
+      operationId: 'remount-host-op', revision: 1, id: 'remount-host-toast',
+      message: 'Working', type: 'success', duration: 4000,
+      expiresAt: Date.now() + 4000,
+    };
+    route(detail);
+    unmountedCallbacks.at(-1)();
+    route({ ...detail, kind: 'update', revision: 2, message: 'Still working' });
+    sendMessage.mockImplementationOnce(() => {
+      route({ ...detail, kind: 'update', revision: 2, message: 'Still working' });
+      return Promise.resolve({ success: true });
+    });
+
+    createHandlers();
+    const secondReadyMessage = sendMessage.mock.calls[1][0];
+    expect(firstReadyMessage.data.hostId).toEqual(expect.any(String));
+    expect(secondReadyMessage.data.hostId).toEqual(expect.any(String));
+    expect(secondReadyMessage.data.hostId).not.toBe(firstReadyMessage.data.hostId);
+    expect(firstReadyMessage.data).toMatchObject({
+      hostGeneration: 1, hostDocumentToken: 'test-page-document',
+    });
+    expect(secondReadyMessage.data).toMatchObject({
+      hostGeneration: 2, hostDocumentToken: 'test-page-document',
+    });
+    expect(toast.success).toHaveBeenCalledTimes(2);
+    expect(toast.success.mock.calls[1][0]).toBe('Still working');
+
+    resolveOldReady({ success: true });
+    await Promise.resolve();
   });
 
   it('stops readiness retries on unmount, including a pending failed response', async () => {

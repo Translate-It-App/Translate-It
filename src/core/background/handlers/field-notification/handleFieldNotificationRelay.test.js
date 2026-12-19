@@ -38,7 +38,10 @@ describe('Field notification trusted relay', () => {
   });
 
   afterEach(() => vi.useRealTimers());
-  const sender = (tab, frameId) => ({ tab: { id: tab }, frameId });
+  const sender = (tab, frameId, documentId) => ({
+    tab: { id: tab }, frameId,
+    ...(documentId === null ? {} : { documentId: documentId ?? `document-${tab}-${frameId}` }),
+  });
   const event = (kind, revision, extra = {}) => ({
     kind, documentToken: 'doc-a', operationId: 'op-a', id: 'field-op-a',
     revision, message: 'Translating', type: 'status', persistent: true, ...extra,
@@ -57,6 +60,8 @@ describe('Field notification trusted relay', () => {
       await handleFieldNotificationRelay({ data: event('show', 1, {
         documentToken: 'replacement', operationId: 'new-doc', id: 'replacement-toast',
       }) }, sender(tabId, 78));
+      probe.mockImplementation(async (_id, _message, { frameId }) => frameId === 76
+        ? {} : { documentToken: frameId === 77 ? 'doc-b' : 'replacement' });
       getAllFrames.mockResolvedValueOnce([{ frameId: 0 }, { frameId: 77 }, { frameId: 78 }]);
 
       await vi.advanceTimersByTimeAsync(5_000);
@@ -295,6 +300,7 @@ describe('Field notification trusted relay', () => {
   it('bounds a stalled frame inventory and continues reconciliation on the next interval', async () => {
     const tabId = 8440;
     await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 76));
+    probe.mockImplementation(async () => ({}));
     getAllFrames.mockImplementationOnce(() => new Promise(() => {}));
 
     await vi.advanceTimersByTimeAsync(10_000);
@@ -357,6 +363,123 @@ describe('Field notification trusted relay', () => {
       .toHaveLength(probesBeforeRetry + 1);
   });
 
+  it('starts a fresh replay for a remounted host and fences the older snapshot', async () => {
+    const tabId = 8444;
+    const route = sender(tabId, 76);
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'unsafe host id' },
+    }, sender(tabId, 0))).resolves.toEqual({ success: false });
+    await handleFieldNotificationRelay({ data: event('show', 1) }, route);
+    let finishOldProbe;
+    probe.mockImplementationOnce(() => new Promise(resolve => { finishOldProbe = resolve; }));
+
+    const oldReady = handleFieldNotificationRelay({ data: { kind: 'ready', hostId: 'mount-old' } }, sender(tabId, 0));
+    await Promise.resolve();
+    await handleFieldNotificationRelay({ data: event('update', 2, { message: 'Queued between mounts' }) }, route);
+    const newReady = handleFieldNotificationRelay({ data: { kind: 'ready', hostId: 'mount-new' } }, sender(tabId, 0));
+    await expect(newReady).resolves.toEqual({ success: true });
+    const countAfterNewHost = forward.mock.calls.length;
+    finishOldProbe({ documentToken: 'doc-a' });
+    await expect(oldReady).resolves.toEqual({ success: true });
+    expect(forward).toHaveBeenCalledTimes(countAfterNewHost);
+
+    const replayed = forward.mock.calls
+      .map(([, { data }]) => data)
+      .filter(data => data.sourceFrameId === 76 && data.kind === 'update');
+    expect(replayed).toHaveLength(2); // Direct update plus the new host's snapshot replay.
+    expect(replayed[0]).toMatchObject({ message: 'Queued between mounts', revision: 2 });
+  });
+
+  it('rejects a delayed older-generation ready and coalesces retries for the current host', async () => {
+    const tabId = 8446;
+    await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 76));
+    forward.mockRejectedValueOnce(new Error('host listener not registered'));
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'same-host', hostDocumentToken: 'top-doc', hostGeneration: 2 },
+    }, sender(tabId, 0))).resolves.toEqual({ success: false, retryable: true });
+    const attemptsAfterNewHost = forward.mock.calls.length;
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'same-host', hostDocumentToken: 'top-doc', hostGeneration: 1 },
+    }, sender(tabId, 0))).resolves.toEqual({ success: true, stale: true });
+    expect(forward).toHaveBeenCalledTimes(attemptsAfterNewHost);
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'same-host', hostDocumentToken: 'top-doc', hostGeneration: 2 },
+    }, sender(tabId, 0))).resolves.toEqual({ success: true });
+    expect(forward).toHaveBeenCalledTimes(attemptsAfterNewHost + 1);
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'different-host', hostDocumentToken: 'other-doc', hostGeneration: 1 },
+    }, sender(tabId, 0))).resolves.toEqual({ success: true, stale: true });
+  });
+
+  it('fences no-documentId readiness across top navigation before claiming host ownership', async () => {
+    const tabId = 8447;
+    let releaseOldProbe;
+    let topProbeCount = 0;
+    probe.mockImplementation((_id, message, { frameId }) => {
+      if (frameId !== 0 || message.data.fieldNotification !== false) {
+        return Promise.resolve({ documentToken: 'doc-a' });
+      }
+      topProbeCount += 1;
+      if (topProbeCount === 1) {
+        return new Promise(resolve => { releaseOldProbe = resolve; });
+      }
+      return Promise.resolve({ documentToken: 'top-token-new' });
+    });
+    const oldReady = handleFieldNotificationRelay({
+      data: {
+        kind: 'ready', hostId: 'old-host', hostDocumentToken: 'top-token-old', hostGeneration: 1,
+      },
+    }, sender(tabId, 0, null));
+    await vi.waitFor(() => expect(releaseOldProbe).toBeTypeOf('function'));
+
+    commit({ tabId, frameId: 0, url: 'https://example.test/next' });
+    releaseOldProbe({ documentToken: 'top-token-old' });
+    await expect(oldReady).resolves.toEqual({ success: true, stale: true });
+
+    await expect(handleFieldNotificationRelay({
+      data: {
+        kind: 'ready', hostId: 'new-host', hostDocumentToken: 'top-token-new', hostGeneration: 1,
+      },
+    }, sender(tabId, 0, null))).resolves.toEqual({ success: true });
+  });
+
+  it('keeps no-documentId readiness retryable when the top identity probe is inconclusive', async () => {
+    probe.mockResolvedValueOnce({});
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'host', hostDocumentToken: 'top-token', hostGeneration: 1 },
+    }, sender(8448, 0, null))).resolves.toEqual({ success: false, retryable: true });
+  });
+
+  it('rejects an old documentId after main-frame commit before accepting the new ready', async () => {
+    const tabId = 8447;
+    commit({ tabId, frameId: 0, documentId: 'top-doc-new' });
+
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'old-host', hostDocumentToken: 'top-token-old', hostGeneration: 9 },
+    }, sender(tabId, 0, 'top-doc-old'))).resolves.toEqual({ success: true, stale: true });
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'new-host', hostDocumentToken: 'top-token-new', hostGeneration: 1 },
+    }, sender(tabId, 0, 'top-doc-new'))).resolves.toEqual({ success: true });
+  });
+
+  it('delivers a finite-duration notice without waiting for slow frame inventory', async () => {
+    const tabId = 8445;
+    const expiresAt = Date.now() + 800;
+    await handleFieldNotificationRelay({
+      data: event('show', 1, { persistent: false, duration: 800, expiresAt }),
+    }, sender(tabId, 76));
+    getAllFrames.mockImplementation(() => new Promise(() => {}));
+
+    await expect(handleFieldNotificationRelay({
+      data: { kind: 'ready', hostId: 'finite-notice-host' },
+    }, sender(tabId, 0))).resolves.toEqual({ success: true });
+
+    expect(getAllFrames).not.toHaveBeenCalled();
+    expect(forward.mock.calls.at(-1)[1].data).toMatchObject({
+      kind: 'show', sourceFrameId: 76, expiresAt,
+    });
+  });
+
   it('bounds readiness delivery and ignores its late acknowledgement after a newer revision', async () => {
     const tabId = 8442;
     const route = sender(tabId, 78);
@@ -406,16 +529,13 @@ describe('Field notification trusted relay', () => {
     expect(forward.mock.calls.at(-1)[1].data).toMatchObject({ kind: 'show', sourceFrameId: 75 });
   });
 
-  it('ignores an absent inventory captured before BFCache suspend and resume', async () => {
-    let resolveInventory;
+  it('preserves a BFCache source across suspend and resume during readiness replay', async () => {
     const tabId = 844;
     const route = sender(tabId, 76);
     await handleFieldNotificationRelay({ data: event('show', 1) }, route);
-    getAllFrames.mockImplementationOnce(() => new Promise(resolve => { resolveInventory = resolve; }));
     const ready = handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0));
     await handleFieldNotificationRelay({ data: { kind: 'suspend', documentToken: 'doc-a' } }, route);
     await handleFieldNotificationRelay({ data: { kind: 'resume', documentToken: 'doc-a' } }, route);
-    resolveInventory([{ frameId: 0 }]);
     await expect(ready).resolves.toEqual({ success: true });
     expect(forward.mock.calls.at(-1)[1].data.kind).toBe('show');
   });
