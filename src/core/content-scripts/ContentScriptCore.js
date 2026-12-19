@@ -2,6 +2,8 @@
 // Main Frame Content Script Core - Includes Vue and full feature set
 
 import { BaseContentScriptCore } from './BaseContentScriptCore.js';
+import browser from 'webextension-polyfill';
+import ExtensionContextManager from '@/core/extensionContext.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { isSensitiveTextSelection } from '@/utils/dom/textFieldSelection.js';
 import { publishFieldNotification } from './fieldNotificationChannel.js';
@@ -16,6 +18,12 @@ export function ContentScriptCore() {
   core._vueLoadGeneration = 0;
   core._vueCleanupPromise = null;
   core.featuresLoaded = false;
+  core._systemThemeRevision = 0;
+  core._systemThemeMediaQuery = null;
+  core._systemThemeChangeHandler = null;
+  core._systemThemePageHideHandler = null;
+  core._systemThemePageShowHandler = null;
+  core._systemPrefersDark = false;
 
   const originalInitializeMessaging = core.initializeMessaging;
   
@@ -28,6 +36,14 @@ export function ContentScriptCore() {
   };
 
   core.registerCoreHandlers = async function() {
+    this.messageHandler.registerHandler(MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME, async (message) => {
+      if (message?.data?.type !== 'snapshot-request' || !this._systemThemeMediaQuery) return { available: false };
+      return {
+        available: true,
+        prefersDark: this._systemPrefersDark,
+        revision: this._systemThemeRevision,
+      };
+    });
     this.messageHandler.registerHandler(MessageActions.FIELD_NOTIFICATION_RELAY, async (message, sender) => {
       const data = message?.data;
       if (!data || window !== window.top || !['show', 'update', 'dismiss'].includes(data.kind)
@@ -97,6 +113,73 @@ export function ContentScriptCore() {
       });
       return { success: true };
     });
+  };
+
+  core.startSystemThemeObserver = function() {
+    if (this._systemThemeMediaQuery || typeof window.matchMedia !== 'function') return;
+    if (!this._systemThemePageHideHandler) {
+      this._systemThemePageHideHandler = event => {
+        stopSystemThemeMediaQuery();
+        if (!event.persisted) this.cleanupSystemThemeObserver();
+      };
+      this._systemThemePageShowHandler = event => {
+        if (event.persisted) this.startSystemThemeObserver();
+      };
+      window.addEventListener('pagehide', this._systemThemePageHideHandler);
+      window.addEventListener('pageshow', this._systemThemePageShowHandler);
+    }
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    this._systemThemeMediaQuery = mediaQuery;
+    this._systemPrefersDark = mediaQuery.matches;
+    const handlePublishError = error => {
+      if (ExtensionContextManager.isPermanentContextInvalidation(error)) {
+        ExtensionContextManager.handleContextError(error, 'system-theme-publish');
+        this.cleanupSystemThemeObserver();
+      }
+    };
+    const publish = () => {
+      const revision = ++this._systemThemeRevision;
+      try {
+        Promise.resolve(browser.runtime.sendMessage({
+          action: MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME,
+          data: { type: 'publish', prefersDark: this._systemPrefersDark, revision },
+        })).catch(handlePublishError);
+      } catch (error) {
+        handlePublishError(error);
+      }
+    };
+    this._systemThemeChangeHandler = event => {
+      this._systemPrefersDark = !!event?.matches;
+      publish();
+    };
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', this._systemThemeChangeHandler);
+    } else if (typeof mediaQuery.addListener === 'function') {
+      mediaQuery.addListener(this._systemThemeChangeHandler);
+    }
+    publish();
+  };
+
+  const stopSystemThemeMediaQuery = () => {
+    const mediaQuery = core._systemThemeMediaQuery;
+    if (!mediaQuery) return;
+    if (typeof mediaQuery.removeEventListener === 'function') {
+      mediaQuery.removeEventListener('change', core._systemThemeChangeHandler);
+    } else if (typeof mediaQuery.removeListener === 'function') {
+      mediaQuery.removeListener(core._systemThemeChangeHandler);
+    }
+    core._systemThemeMediaQuery = null;
+    core._systemThemeChangeHandler = null;
+  };
+
+  core.cleanupSystemThemeObserver = function() {
+    stopSystemThemeMediaQuery();
+    if (this._systemThemePageHideHandler) {
+      window.removeEventListener('pagehide', this._systemThemePageHideHandler);
+      window.removeEventListener('pageshow', this._systemThemePageShowHandler);
+    }
+    this._systemThemePageHideHandler = null;
+    this._systemThemePageShowHandler = null;
   };
 
   core.getUnavailableDesktopFabStatus = function(reason) {
@@ -267,6 +350,7 @@ export function ContentScriptCore() {
     const initialization = (async () => {
       const success = await this.initializeBase();
       if (!success) return false;
+      this.startSystemThemeObserver();
 
       // Pre-warm settings and DebugMode (Main frame specific)
       const { default: SettingsManager } = await import('@/shared/managers/SettingsManager.js');

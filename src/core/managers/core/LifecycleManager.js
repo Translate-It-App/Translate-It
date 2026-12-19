@@ -236,6 +236,7 @@ class LifecycleManager {
       'REFRESH_CONTEXT_MENUS': Handlers.handleRefreshContextMenusLazy,
       'contentScriptWillReload': Handlers.handleContentScriptWillReload,
       [MessageActions.SETTINGS_UPDATED]: Handlers.handleSettingsUpdatedLazy,
+      [MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME]: Handlers.handleTextFieldIconSystemTheme,
       [MessageActions.SET_PROVIDER_CATEGORY_COLLAPSED]: Handlers.handleSetProviderCategoryCollapsedLazy,
       [MessageActions.OFFSCREEN_LOGGING_SETTINGS_GET]: (...args) =>
         handleDebugBridgeActionLazy(MessageActions.OFFSCREEN_LOGGING_SETTINGS_GET, ...args),

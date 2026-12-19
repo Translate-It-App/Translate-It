@@ -23,4 +23,13 @@ describe('TextFieldIcon motion styles', () => {
     expect(source).toMatch(/&\.size-mobile\s*\{[^}]*width:\s*32px[^}]*height:\s*32px/);
     expect(source).not.toMatch(/@media\s*\(width\s*<=\s*768px\)/);
   });
+
+  it('has dark-theme base, interaction, focus, and attachment overrides', () => {
+    expect(source).toMatch(/&\.dark:not\(\.is-collapsed\)\s*\{[\s\S]*?background-color:\s*#2d2d2d\s*!important/);
+    expect(source).toMatch(/&\.is-hovering\s*\{[\s\S]*?background-color:\s*#424242\s*!important/);
+    expect(source).toMatch(/&\.is-active\s*\{[\s\S]*?background-color:\s*#1e3a8a\s*!important/);
+    expect(source).toMatch(/&:focus-visible,[\s\S]*?&\.is-focused\s*\{[\s\S]*?box-shadow:[\s\S]*?!important/);
+    expect(source).toMatch(/&\.smart-attached:not\(\[class\*="inside"\]\)\s*\{[\s\S]*?box-shadow:[\s\S]*?!important/);
+    expect(source).toMatch(/&\.smart-attached\[class\*="inside"\]\s*\{[\s\S]*?box-shadow:[\s\S]*?!important/);
+  });
 });

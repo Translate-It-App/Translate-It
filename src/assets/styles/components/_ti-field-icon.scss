@@ -185,12 +185,57 @@
         inset 0 0 0 1px rgb(255 255 255 / 90%);
     }
   }
+
+  // Theme is applied as a modifier so changing it never remounts the icon.
+  &.dark:not(.is-collapsed) {
+    background-color: #2d2d2d !important;
+    border-color: #424242 !important;
+    box-shadow: 0 4px 12px rgb(0 0 0 / 30%), 0 2px 4px rgb(0 0 0 / 20%) !important;
+
+    &.is-hovering {
+      background-color: #424242 !important;
+      border-color: #64b5f6 !important;
+      box-shadow: 0 4px 12px rgb(0 0 0 / 40%), 0 2px 6px rgb(0 0 0 / 25%) !important;
+    }
+
+    &.is-active {
+      background-color: #1e3a8a !important;
+      border-color: #64b5f6 !important;
+    }
+
+    &:focus-visible,
+    &.is-focused {
+      border-color: #64b5f6 !important;
+      box-shadow: 0 0 0 2px rgb(100 181 246 / 30%), 0 2px 8px rgb(0 0 0 / 30%) !important;
+    }
+
+    &.smart-attached:not([class*="inside"]) {
+      box-shadow: 0 2px 8px rgb(100 181 246 / 15%), 0 1px 3px rgb(100 181 246 / 10%), inset 0 0 0 1px rgb(100 181 246 / 12%) !important;
+    }
+
+    &.smart-attached[class*="inside"] {
+      box-shadow: 0 1px 4px rgb(100 181 246 / 20%), 0 0 0 1px rgb(100 181 246 / 25%), inset 0 0 0 1px rgb(255 255 255 / 12%) !important;
+    }
+
+    &.smart-attached:not([class*="inside"]).is-hovering,
+    &.smart-attached[class*="inside"].is-hovering {
+      box-shadow: 0 4px 12px rgb(0 0 0 / 40%), 0 2px 6px rgb(0 0 0 / 25%) !important;
+    }
+
+    &.smart-attached:not([class*="inside"]).is-focused,
+    &.smart-attached:not([class*="inside"]):focus-visible,
+    &.smart-attached[class*="inside"].is-focused,
+    &.smart-attached[class*="inside"]:focus-visible {
+      box-shadow: 0 0 0 2px rgb(100 181 246 / 30%), 0 2px 8px rgb(0 0 0 / 30%) !important;
+    }
+  }
 }
 
 .ti-field-icon.is-collapsed {
   background: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
+  backdrop-filter: none !important;
 }
 
 .ti-field-icon__dot {

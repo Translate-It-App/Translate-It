@@ -7,6 +7,7 @@ export class MessageActions {
   static GET_INFO = 'getInfo';
   static HANDLE_ERROR = 'handleError';
   static OPEN_OPTIONS_PAGE = 'openOptionsPage';
+  static TEXT_FIELD_ICON_SYSTEM_THEME = 'TEXT_FIELD_ICON_SYSTEM_THEME';
   static LAUNCH_EXTENSION_APP = 'launchExtensionApp';
   
   // Translation actions

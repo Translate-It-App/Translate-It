@@ -81,10 +81,12 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useResourceTracker } from '@/composables/core/useResourceTracker.js';
 import { useUnifiedI18n } from '@/composables/shared/useUnifiedI18n.js';
 import { useMobileStore } from '@/store/modules/mobile.js';
+import { useSettingsStore } from '@/features/settings/stores/settings.js';
 
 // Use the new Vue composable for automatic cleanup
 const tracker = useResourceTracker('text-field-icon-component')
 const mobileStore = useMobileStore();
+const settingsStore = useSettingsStore();
 
 // i18n
 const { t } = useUnifiedI18n();
@@ -97,7 +99,8 @@ const props = defineProps({
   size: { type: String, default: 'medium', validator: (value) => ['small', 'medium', 'large'].includes(value) },
   targetElement: { type: Object, default: null }, 
   attachmentMode: { type: String, default: 'smart' },
-  positioningMode: { type: String, default: 'absolute', validator: (value) => ['fixed', 'absolute'].includes(value) }
+  positioningMode: { type: String, default: 'absolute', validator: (value) => ['fixed', 'absolute'].includes(value) },
+  darkThemeOverride: { type: Boolean, default: undefined }
 });
 
 const emit = defineEmits(['click', 'hover', 'focus', 'position-updated']);
@@ -106,6 +109,7 @@ const isHovering = ref(false);
 const isActive = ref(false);
 const isFocused = ref(false);
 const isFullscreen = computed(() => mobileStore.isFullscreen);
+const isDarkTheme = computed(() => props.darkThemeOverride ?? settingsStore.isDarkTheme);
 const collapsed = computed(() => !isHovering.value && !isFocused.value && (props.position.width || 28) !== 32);
 
 // Internal position state for smooth updates
@@ -138,6 +142,7 @@ const computedClasses = computed(() => ({
   'is-focused': isFocused.value,
   'is-collapsed': collapsed.value,
   'is-disabled': props.disabled,
+  dark: isDarkTheme.value,
   [`placement-${props.position.placement}`]: props.position.placement,
   [`size-${internalPosition.value.width === 24 ? 'small' : internalPosition.value.width === 32 ? 'mobile' : props.size}`]: true,
   'smart-attached': props.attachmentMode === 'smart'

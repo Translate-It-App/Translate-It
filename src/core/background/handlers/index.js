@@ -5,6 +5,7 @@
 export * from "./lazy/handleCommonLazy.js";
 export * from "./common/handleShowOSNotification.js";
 export * from "./common/handleContentScriptWillReload.js";
+export * from "./common/handleTextFieldIconSystemTheme.js";
 
 // Lifecycle handlers
 export * from "./lifecycle/handleContextInvalid.js";

@@ -203,13 +203,19 @@ async function mountVueApp(component, contentCore, iframeIconOnly, isCurrent = (
   let mountHost;
   let mountPoint;
   let readinessResult = false;
+  let readinessNotified = false;
   try {
     if (!ExtensionContextManager.isValidSync()) return false;
     if (!isSuitableEnvironmentForVue()) return false;
 
     setupTrustedTypesCompatibility();
     app = iframeIconOnly
-      ? createApp(component, { onTextFieldIconsReady: ready => { readinessResult = ready === true; } })
+      ? createApp(component, {
+        onTextFieldIconsReady: ready => {
+          readinessNotified = true;
+          readinessResult = ready === true;
+        },
+      })
       : createApp(component);
     app.use(createPinia());
 
@@ -232,7 +238,9 @@ async function mountVueApp(component, contentCore, iframeIconOnly, isCurrent = (
     }
     if (iframeIconOnly) {
       app.mount(mountPoint);
-      if (!readinessResult) throw new Error('Text field icon listeners not ready');
+      if (!readinessNotified || !readinessResult) {
+        throw new Error('Text field icon listeners not ready');
+      }
     } else {
       app.mount(mountPoint);
     }
@@ -257,6 +265,10 @@ async function mountVueApp(component, contentCore, iframeIconOnly, isCurrent = (
     if (vueApp === app) vueApp = null;
     if (vueAppCore === contentCore) vueAppCore = null;
     if (!iframeIconOnly && contentCore) contentCore.vueLoaded = false;
+    if (iframeIconOnly) {
+      if (mountHost && ownedMountHosts.has(mountHost)) mountHost.remove();
+      if (activeMountHost === mountHost) activeMountHost = null;
+    }
     logger.error('Failed to load Vue app:', error);
     throw error;
   }

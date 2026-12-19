@@ -116,8 +116,9 @@ describe('loadVueApp idempotence', () => {
     const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
     const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
     Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const failedApp = { use: vi.fn(), mount: vi.fn(), unmount: vi.fn() };
     createApp
-      .mockImplementationOnce(() => ({ use: vi.fn(), mount: vi.fn(), unmount: vi.fn() }))
+      .mockImplementationOnce(() => failedApp)
       .mockImplementationOnce((_component, props) => ({
         use: vi.fn(),
         mount: vi.fn(() => props.onTextFieldIconsReady(true)),
@@ -125,6 +126,8 @@ describe('loadVueApp idempotence', () => {
       }));
     try {
       await expect(loadTextFieldIconUI()).rejects.toThrow('listeners not ready');
+      expect(failedApp.unmount).toHaveBeenCalledOnce();
+      expect(document.getElementById(IFRAME_HOST_ID)).toBeNull();
       expect(await loadTextFieldIconUI()).toBe(true);
       expect(createApp).toHaveBeenCalledTimes(2);
     } finally {
