@@ -3,7 +3,7 @@ import { LOG_COMPONENTS } from "@/shared/logging/logConstants.js";
 import { WindowsManagerEvents, pageEventBus } from '@/core/PageEventBus.js';
 import { SELECTION_EVENTS } from '@/features/text-selection/events/SelectionEvents.js';
 import ExtensionContextManager from "@/core/extensionContext.js";
-import { isEventInsideUiHost, isUiHostInModalDialog } from '@/utils/ui/uiHost.js';
+import { isEventInsideUiHost } from '@/utils/ui/uiHost.js';
 import { TRANSLATION_HTML } from '@/shared/constants/translation.js';
 import { state as globalState } from "@/shared/config/config.js";
 
@@ -330,8 +330,6 @@ export class DismissalManager {
 
     this.facade._escapeKeyHandler = (event) => {
       if (event.key === 'Escape' && (this.state.isIconMode || this.state.isVisible)) {
-        // Let this Escape dismiss only our UI; the next one closes the native modal dialog.
-        if (isUiHostInModalDialog()) event.preventDefault();
         this.dismiss();
       }
     };

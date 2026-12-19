@@ -818,7 +818,7 @@ describe('native modal dialog placement', () => {
 
   it('moves the host into a modal dialog on interaction and shows it as a manual popover', async () => {
     const { host, showPopover } = await mountHost();
-    const { getUiHostElement, isUiHostInModalDialog } = await import('@/utils/ui/uiHost.js');
+    const { getUiHostElement } = await import('@/utils/ui/uiHost.js');
     const { dialog, text } = createModalDialog();
 
     pointerDown(text);
@@ -826,7 +826,6 @@ describe('native modal dialog placement', () => {
     expect(host.getAttribute('popover')).toBe('manual');
     expect(showPopover).toHaveBeenCalledOnce();
     expect(getUiHostElement()).toBe(host);
-    expect(isUiHostInModalDialog()).toBe(true);
 
     pointerDown(text);
     expect(showPopover).toHaveBeenCalledOnce();
@@ -847,7 +846,6 @@ describe('native modal dialog placement', () => {
 
   it('restores the ordinary root host when the dialog closes', async () => {
     const { host, hidePopover } = await mountHost();
-    const { isUiHostInModalDialog } = await import('@/utils/ui/uiHost.js');
     const { dialog, text, state } = createModalDialog();
     pointerDown(text);
 
@@ -856,7 +854,6 @@ describe('native modal dialog placement', () => {
     expect(host.parentNode).toBe(document.documentElement);
     expect(host.hasAttribute('popover')).toBe(false);
     expect(hidePopover).toHaveBeenCalledOnce();
-    expect(isUiHostInModalDialog()).toBe(false);
   });
 
   it('re-applies root promotion after restore when root CSS still needs it', async () => {

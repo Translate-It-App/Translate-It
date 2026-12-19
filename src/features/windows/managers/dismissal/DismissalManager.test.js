@@ -89,25 +89,6 @@ describe("DismissalManager listeners inside native modal dialogs", () => {
     return host;
   }
 
-  it("prevents the dialog's Escape default only while the UI host is inside a modal dialog", () => {
-    const dialog = document.createElement("dialog");
-    dialog.matches = vi.fn((selector) => selector === ":modal");
-    document.body.appendChild(dialog);
-    placeHost(dialog);
-
-    const inDialog = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
-    facade._escapeKeyHandler(inDialog);
-    expect(inDialog.defaultPrevented).toBe(true);
-    expect(dismiss).toHaveBeenCalledOnce();
-
-    const rootHost = placeHost(document.documentElement);
-    const ordinary = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
-    facade._escapeKeyHandler(ordinary);
-    expect(ordinary.defaultPrevented).toBe(false);
-    expect(dismiss).toHaveBeenCalledTimes(2);
-    rootHost.remove();
-  });
-
   it("treats clicks retargeted from a UI host inside a page shadow root as inside clicks", () => {
     const pageHost = document.createElement("div");
     document.body.appendChild(pageHost);

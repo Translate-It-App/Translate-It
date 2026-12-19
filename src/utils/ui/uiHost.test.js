@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { UI_HOST_IDS } from '@/shared/constants/ui.js';
-import { getUiHostElement, isEventInsideUiHost, isUiHostInModalDialog, setUiHostElement } from './uiHost.js';
+import { getUiHostElement, isEventInsideUiHost, setUiHostElement } from './uiHost.js';
 
 afterEach(() => {
   setUiHostElement(null);
@@ -41,17 +41,5 @@ describe('uiHost', () => {
 
     expect(isEventInsideUiHost({ target: pageHost })).toBe(false);
     expect(isEventInsideUiHost({ target: inner }, null)).toBe(false);
-  });
-
-  it('reports whether the host sits directly in a modal dialog', () => {
-    const dialog = document.createElement('dialog');
-    dialog.matches = vi.fn(selector => selector === ':modal');
-    const host = document.createElement('div');
-    dialog.appendChild(host);
-    expect(isUiHostInModalDialog(host)).toBe(true);
-
-    dialog.matches = vi.fn(() => { throw new SyntaxError('unsupported'); });
-    expect(isUiHostInModalDialog(host)).toBe(false);
-    expect(isUiHostInModalDialog(null)).toBe(false);
   });
 });

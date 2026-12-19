@@ -29,7 +29,3 @@ export function isModalDialog(element) {
     return false;
   }
 }
-
-export function isUiHostInModalDialog(host = getUiHostElement()) {
-  return isModalDialog(host?.parentElement);
-}
