@@ -23,7 +23,6 @@ export function ContentScriptCore() {
   core._systemThemeChangeHandler = null;
   core._systemThemePageHideHandler = null;
   core._systemThemePageShowHandler = null;
-  core._systemThemeContextInvalidatedHandler = null;
   core._systemPrefersDark = false;
 
   const originalInitializeMessaging = core.initializeMessaging;
@@ -126,10 +125,8 @@ export function ContentScriptCore() {
       this._systemThemePageShowHandler = event => {
         if (event.persisted) this.startSystemThemeObserver();
       };
-      this._systemThemeContextInvalidatedHandler = () => this.cleanupSystemThemeObserver();
       window.addEventListener('pagehide', this._systemThemePageHideHandler);
       window.addEventListener('pageshow', this._systemThemePageShowHandler);
-      window.addEventListener('translate-it-context-invalidated', this._systemThemeContextInvalidatedHandler);
     }
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     this._systemThemeMediaQuery = mediaQuery;
@@ -137,6 +134,7 @@ export function ContentScriptCore() {
     const handlePublishError = error => {
       if (ExtensionContextManager.isPermanentContextInvalidation(error)) {
         ExtensionContextManager.handleContextError(error, 'system-theme-publish');
+        this.cleanupSystemThemeObserver();
       }
     };
     const publish = () => {
@@ -179,11 +177,9 @@ export function ContentScriptCore() {
     if (this._systemThemePageHideHandler) {
       window.removeEventListener('pagehide', this._systemThemePageHideHandler);
       window.removeEventListener('pageshow', this._systemThemePageShowHandler);
-      window.removeEventListener('translate-it-context-invalidated', this._systemThemeContextInvalidatedHandler);
     }
     this._systemThemePageHideHandler = null;
     this._systemThemePageShowHandler = null;
-    this._systemThemeContextInvalidatedHandler = null;
   };
 
   core.getUnavailableDesktopFabStatus = function(reason) {

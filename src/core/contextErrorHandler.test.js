@@ -25,7 +25,6 @@ vi.mock('@/shared/logging/logger.js', () => ({
 
 import { contextState } from './contextCore.js';
 import { handleContextError } from './contextErrorHandler.js';
-import ExtensionContextManager from './extensionContext.js';
 
 describe('contextErrorHandler', () => {
   beforeEach(() => {
@@ -45,17 +44,6 @@ describe('contextErrorHandler', () => {
     expect(contextState.isInvalidated).toBe(true);
     expect(contextState.notificationShown).toBe(false);
     expect(notificationShow).not.toHaveBeenCalled();
-  });
-
-  it('signals permanent context invalidation to active content lifecycles', () => {
-    expect(ExtensionContextManager.isPermanentContextInvalidation(new Error('Extension context invalidated'))).toBe(true);
-    const listener = vi.fn();
-    window.addEventListener('translate-it-context-invalidated', listener);
-
-    handleContextError(new Error('Extension context invalidated'), 'test');
-
-    expect(listener).toHaveBeenCalledOnce();
-    window.removeEventListener('translate-it-context-invalidated', listener);
   });
 
   it('notifies only on opt-in, with stable notification ID for host deduplication', () => {
@@ -82,14 +70,10 @@ describe('contextErrorHandler', () => {
   });
 
   it('does not notify for transient messaging failures even on opt-in paths', () => {
-    const invalidationSignal = vi.fn();
-    window.addEventListener('translate-it-context-invalidated', invalidationSignal);
     const result = handleContextError(new Error('Receiving end does not exist'), 'test', { notifyUser: true });
 
     expect(result).toEqual({ handled: true, silent: true });
     expect(contextState.isInvalidated).toBe(false);
-    expect(invalidationSignal).not.toHaveBeenCalled();
-    window.removeEventListener('translate-it-context-invalidated', invalidationSignal);
     expect(notificationShow).not.toHaveBeenCalled();
   });
 

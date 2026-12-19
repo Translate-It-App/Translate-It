@@ -90,13 +90,6 @@ describe('Vue infrastructure frame contract', () => {
       action: MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME,
       data: { type: 'publish', prefersDark: true, revision: 2 },
     });
-    sendMessage.mockImplementationOnce(() => { throw new Error('Extension context invalidated'); });
-    expect(ExtensionContextManager.isPermanentContextInvalidation(new Error('Extension context invalidated'))).toBe(true);
-    expect(() => changeListener({ matches: false })).not.toThrow();
-    expect(sendMessage).toHaveBeenCalledTimes(3);
-    expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
-    expect(core._systemThemePageHideHandler).toBeNull();
-
     core.cleanupSystemThemeObserver();
     core.cleanupSystemThemeObserver();
     expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
@@ -175,30 +168,6 @@ describe('Vue infrastructure frame contract', () => {
     else delete window.matchMedia;
   });
 
-  it('cleans on permanent context invalidation but not transient messaging failures', () => {
-    const previousMatchMedia = window.matchMedia;
-    const mediaQuery = {
-      matches: false,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    };
-    window.matchMedia = vi.fn().mockReturnValue(mediaQuery);
-    const core = ContentScriptCore();
-    core.startSystemThemeObserver();
-    expect(core._systemThemeContextInvalidatedHandler).toBeTypeOf('function');
-    const dispatchEvent = vi.spyOn(window, 'dispatchEvent');
-
-    window.dispatchEvent(new window.Event('unrelated-message-error'));
-    expect(mediaQuery.removeEventListener).not.toHaveBeenCalled();
-
-    window.dispatchEvent(new window.Event('translate-it-context-invalidated'));
-    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'translate-it-context-invalidated' }));
-    expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
-    expect(core._systemThemePageHideHandler).toBeNull();
-    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
-    else delete window.matchMedia;
-  });
-
   it('cleans after an asynchronous permanent theme-publish failure', async () => {
     const previousMatchMedia = window.matchMedia;
     const mediaQuery = {
@@ -214,6 +183,30 @@ describe('Vue infrastructure frame contract', () => {
     core.startSystemThemeObserver();
     await vi.waitFor(() => expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce());
     expect(core._systemThemePageHideHandler).toBeNull();
+
+    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
+    else delete window.matchMedia;
+    sendMessage.mockRestore();
+  });
+
+  it('cleans locally after a synchronous permanent theme-publish failure', () => {
+    const previousMatchMedia = window.matchMedia;
+    const mediaQuery = {
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    window.matchMedia = vi.fn().mockReturnValue(mediaQuery);
+    const sendMessage = vi.spyOn(browser.runtime, 'sendMessage')
+      .mockImplementation(() => { throw new Error('Extension context invalidated'); });
+    const core = ContentScriptCore();
+
+    core.startSystemThemeObserver();
+
+    expect(ExtensionContextManager.isPermanentContextInvalidation(new Error('Extension context invalidated'))).toBe(true);
+    expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
+    expect(core._systemThemePageHideHandler).toBeNull();
+    expect(core._systemThemePageShowHandler).toBeNull();
 
     if (previousMatchMedia) window.matchMedia = previousMatchMedia;
     else delete window.matchMedia;

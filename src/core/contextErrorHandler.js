@@ -57,9 +57,6 @@ export function handleContextError(error, context = "unknown", options = {}) {
   // Transport failures are context-adjacent, but do not poison live contexts.
   if (isPermanentInvalidation) {
     contextState.isInvalidated = true;
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new window.Event("translate-it-context-invalidated"));
-    }
   }
 
   const message = error?.message || error;
