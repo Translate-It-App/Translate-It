@@ -4,6 +4,7 @@
 import { BaseContentScriptCore } from './BaseContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { isSensitiveTextSelection } from '@/utils/dom/textFieldSelection.js';
+import { publishFieldNotification } from './fieldNotificationChannel.js';
 
 export function ContentScriptCore() {
   // Inherit from Base Core
@@ -27,6 +28,15 @@ export function ContentScriptCore() {
   };
 
   core.registerCoreHandlers = async function() {
+    this.messageHandler.registerHandler(MessageActions.FIELD_NOTIFICATION_RELAY, async (message, sender) => {
+      const data = message?.data;
+      if (!data || window !== window.top || !['show', 'update', 'dismiss'].includes(data.kind)
+          || sender?.tab
+          || !Number.isInteger(data.sourceFrameId) || data.sourceFrameId < 0
+          || !Number.isSafeInteger(data.revision) || data.revision < 1
+          || !Number.isFinite(data.expiresAt) || data.expiresAt <= Date.now()) return { success: false };
+      return publishFieldNotification(data, data.sourceFrameId);
+    });
     this.messageHandler.registerHandler('contentScriptReady', async () => {
       return { ready: true, vueLoaded: this.vueLoaded, featuresLoaded: this.featuresLoaded };
     });

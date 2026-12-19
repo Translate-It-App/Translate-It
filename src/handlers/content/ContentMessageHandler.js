@@ -15,6 +15,7 @@ import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { getFieldTranslationErrorPresentation } from '@/features/text-field-interaction/utils/FieldTranslationErrorPresenter.js';
 import { getPageTranslationErrorPresentation } from '@/features/page-translation/utils/PageTranslationErrorPresenter.js';
 import { LIVE_DUBBING_ACTIONS } from '@/features/live-dubbing/constants.js';
+import { getFieldNotificationContextForToast } from '@/handlers/smart-translation/fieldNotificationOwnership.js';
 import {
   acceptLiveDubbingTranscript,
   clearLiveDubbingTranscript,
@@ -826,13 +827,12 @@ export class ContentMessageHandler extends ResourceTracker {
           // logger.trace('Text Field translation failed in background, handling error');
           
           // Dismiss status notification if exists
-          if (toastId) {
+          const ownedFieldNotificationContext = getFieldNotificationContextForToast(toastId);
+          const routedFieldContext = window !== window.top && ownedFieldNotificationContext
+            ? ownedFieldNotificationContext
+            : null;
+          if (toastId && ownedFieldNotificationContext && !routedFieldContext) {
             pageEventBus.emit('dismiss_notification', { id: toastId });
-          }
-          // Also clear any globally stored toast ID
-          if (window.pendingTranslationToastId) {
-            pageEventBus.emit('dismiss_notification', { id: window.pendingTranslationToastId });
-            window.pendingTranslationToastId = null;
           }
           
           const presentation = await getFieldTranslationErrorPresentation(failureSource);
@@ -840,11 +840,24 @@ export class ContentMessageHandler extends ResourceTracker {
             await this.errorHandler.handle(presentation.displayError, {
               context: 'text-field-translation',
               type: presentation.canonicalType || presentation.displayError.type,
-              showToast: true
+              showToast: true,
+              ...(routedFieldContext ? {
+                fieldNotificationContext: {
+                  ...routedFieldContext,
+                  displayMessage: presentation.displayError.message,
+                },
+              } : {}),
             });
 
             presentation.displayError.alreadyHandled = true;
             throw presentation.displayError;
+          }
+
+          if (routedFieldContext?.notificationId) {
+            const notifier = this.errorHandler.notifier;
+            notifier?.setFieldNotificationContext?.(routedFieldContext);
+            try { notifier?.dismiss(routedFieldContext.notificationId); }
+            finally { notifier?.setFieldNotificationContext?.(null); }
           }
 
           // Preserve silent cancellation/context control flow without presenting.
@@ -872,7 +885,10 @@ export class ContentMessageHandler extends ResourceTracker {
           await this.errorHandler.handle(error, {
             context: 'text-field-application',
             type: errorInfo.type,
-            showToast: true
+            showToast: true,
+            ...(window !== window.top && getFieldNotificationContextForToast(toastId)
+              ? { fieldNotificationContext: getFieldNotificationContextForToast(toastId) }
+              : {}),
           });
           
           error.alreadyHandled = true;

@@ -11,6 +11,7 @@ import { loadFeature } from '@/core/content-scripts/chunks/lazy-features.js';
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import * as UnifiedMessaging from '@/shared/messaging/core/UnifiedMessaging.js';
 import { LIVE_DUBBING_ACTIONS } from '@/features/live-dubbing/constants.js';
+import { setFieldNotificationOwner, clearFieldNotificationOwner } from '@/handlers/smart-translation/fieldNotificationOwnership.js';
 import {
   getLiveDubbingTranscriptSnapshot,
   resetLiveDubbingTranscriptState,
@@ -1446,6 +1447,47 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       type: ErrorTypes.API_ERROR,
       showToast: true,
     });
+  });
+
+  it('routes only the failed response owner and never dismisses a replacement toast', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    const owner = { toastId: 'field-owned', replaced: false, notificationOperationId: 'op-owned' };
+    setFieldNotificationOwner('field-owned', {
+      documentToken: 'doc-owned',
+      operationId: 'op-owned',
+      owner,
+    });
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    window.pendingTranslationToastId = 'replacement-toast';
+    handler.errorHandler = {
+      getErrorForUI: vi.fn(),
+      handle: vi.fn().mockResolvedValue(undefined),
+    };
+    pageEventBus.emit.mockClear();
+
+    try {
+      await handler.handleTranslationResult({
+        data: {
+          translationMode: TranslationMode.Field,
+          success: false,
+          options: { toastId: 'field-owned' },
+          error: { message: 'raw provider detail', type: ErrorTypes.API_ERROR },
+        },
+      }).catch(() => {});
+
+      expect(pageEventBus.emit).not.toHaveBeenCalledWith('dismiss_notification', expect.anything());
+      const [, options] = handler.errorHandler.handle.mock.calls[0];
+      expect(options.fieldNotificationContext).toMatchObject({
+        documentToken: 'doc-owned',
+        operationId: 'op-owned',
+        notificationId: 'field-owned',
+      });
+      expect(options.fieldNotificationContext.displayMessage).not.toContain('raw provider detail');
+      expect(window.pendingTranslationToastId).toBe('replacement-toast');
+    } finally {
+      clearFieldNotificationOwner('field-owned', owner);
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+    }
   });
 
   it('prefers canonical errorDetails over conflicting legacy error', async () => {

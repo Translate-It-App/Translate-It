@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const toast = vi.hoisted(() => ({
   error: vi.fn(),
@@ -8,35 +8,62 @@ const toast = vi.hoisted(() => ({
   loading: vi.fn(),
   dismiss: vi.fn(),
 }));
+const sendMessage = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
+const mountedCallbacks = vi.hoisted(() => []);
+const unmountedCallbacks = vi.hoisted(() => []);
 
 vi.mock('vue', async importOriginal => ({
   ...await importOriginal(),
-  onMounted: vi.fn(),
+  onMounted: vi.fn(callback => mountedCallbacks.push(callback)),
+  onUnmounted: vi.fn(callback => unmountedCallbacks.push(callback)),
 }));
 
 vi.mock('vue-sonner', () => ({ toast }));
+vi.mock('webextension-polyfill', () => ({ default: { runtime: { sendMessage } } }));
 vi.mock('@/shared/logging/logger.js', () => ({
   getScopedLogger: () => ({ debug: vi.fn() }),
 }));
 
 import { useContentAppNotifications } from './useContentAppNotifications.js';
+import {
+  clearFieldNotificationQueue,
+  publishFieldNotification,
+} from '@/core/content-scripts/fieldNotificationChannel.js';
 
 describe('useContentAppNotifications presentation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearFieldNotificationQueue();
+    for (const notification of window.translateItFieldNotifications?.values() || []) {
+      if (notification.timer) clearTimeout(notification.timer);
+      if (notification.cleanupTimer) clearTimeout(notification.cleanupTimer);
+    }
+    mountedCallbacks.length = 0;
+    unmountedCallbacks.length = 0;
     window.translateItShownNotifications = new Set();
     window.translateItDismissedNotifications = new Set();
     window.translateItToastStates = new Map();
+    window.translateItFieldNotifications = new Map();
+    delete window.pageEventBus;
   });
+  afterEach(() => unmountedCallbacks.forEach(callback => callback()));
 
-  const createHandler = () => useContentAppNotifications({
-    shouldShowGlobalUI: { value: true },
-    toastRTL: { value: false },
-    tracker: { addEventListener: vi.fn() },
-  }).handleShowNotification;
+  const createHandlers = () => {
+    const handlers = useContentAppNotifications({
+      shouldShowGlobalUI: { value: true },
+      toastRTL: { value: false },
+      tracker: { addEventListener: vi.fn() },
+    });
+    mountedCallbacks.at(-1)?.();
+    return handlers;
+  };
+  const route = (data) => {
+    data.expiresAt ??= Date.now() + (data.kind === 'dismiss' || data.persistent ? 210_000 : data.duration);
+    return publishFieldNotification(data, data.sourceFrameId);
+  };
 
   it('presents distinct attempt-owned token confirmations with the same message and type', async () => {
-    const handleShowNotification = createHandler();
+    const { handleShowNotification } = createHandlers();
     const detail = {
       message: 'This provider uses tokens. Continue?',
       type: 'warning',
@@ -55,7 +82,7 @@ describe('useContentAppNotifications presentation', () => {
   });
 
   it('continues deduplicating ordinary notifications by message and type', async () => {
-    const handleShowNotification = createHandler();
+    const { handleShowNotification } = createHandlers();
     const detail = { message: 'Saved', type: 'success', duration: 4000 };
 
     await handleShowNotification({ ...detail, id: 'ordinary-a' });
@@ -64,8 +91,51 @@ describe('useContentAppNotifications presentation', () => {
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps routed notifications out of ordinary deduplication bookkeeping and bypasses its dismiss tombstones', async () => {
+    const { handleShowNotification, handleDismissNotification } = createHandlers();
+    const ordinary = { message: 'Same text', type: 'success', duration: 4000, id: 'ordinary' };
+    await handleShowNotification(ordinary);
+    const routed = {
+      id: 'routed-same-text', message: 'Same text', type: 'success', duration: 4000,
+      fieldRouted: true, sourceFrameId: 8, documentToken: 'doc-dedup', operationId: 'op-dedup',
+      revision: 1, expiresAt: Date.now() + 4000,
+    };
+    window.translateItDismissedNotifications.add(routed.id);
+    await handleShowNotification(routed, true, Symbol('host'));
+    expect(window.translateItShownNotifications.size).toBe(1);
+    expect(window.translateItDismissedNotifications.has(routed.id)).toBe(true);
+    expect(window.translateItToastStates.has(routed.id)).toBe(false);
+    handleDismissNotification({ ...routed, kind: 'dismiss', revision: 2 }, true);
+    expect(toast.dismiss).toHaveBeenCalledWith(routed.id);
+  });
+
+  it('does not restart same-revision finite toast deadlines on relay retries', async () => {
+    vi.useFakeTimers();
+    try {
+      createHandlers();
+      const detail = {
+        id: 'finite-retry', message: 'Done', type: 'success', duration: 4000,
+        sourceFrameId: 11, documentToken: 'finite-doc', operationId: 'finite-op',
+        revision: 1, kind: 'show', expiresAt: Date.now() + 4000,
+      };
+      route(detail);
+      route(detail);
+      await Promise.resolve();
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(toast.success.mock.calls[0][1].duration).toBe(4000);
+      await vi.advanceTimersByTimeAsync(1500);
+      route(detail);
+      await Promise.resolve();
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(toast.dismiss).toHaveBeenCalledWith(detail.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('deduplicates repeated context invalidation warnings', async () => {
-    const handleShowNotification = createHandler();
+    const { handleShowNotification } = createHandlers();
     const detail = {
       message: 'Extension updated or reloaded. Please refresh the page to continue.',
       type: 'warning',
@@ -76,5 +146,232 @@ describe('useContentAppNotifications presentation', () => {
     await handleShowNotification({ ...detail, id: 'extension-update-warning' });
 
     expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows independent same-message notifications from concurrent frame operations', async () => {
+    createHandlers();
+    const common = {
+      message: 'Translating...', type: 'status', duration: 0, persistent: true,
+      fieldRouted: true, sourceFrameId: 8, revision: 1,
+      expiresAt: Date.now() + 210_000,
+    };
+    route({ ...common, id: 'field-a', documentToken: 'doc-a', operationId: 'op-a' });
+    route({ ...common, id: 'field-b', sourceFrameId: 9, documentToken: 'doc-b', operationId: 'op-b' });
+    await Promise.resolve();
+    expect(toast.loading).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects out-of-order updates and dismissals by routed operation revision', async () => {
+    createHandlers();
+    const current = {
+      id: 'field-a', message: 'Done', type: 'success', duration: 4000,
+      fieldRouted: true, sourceFrameId: 8, documentToken: 'doc-a', operationId: 'op-a',
+      revision: 3, kind: 'update',
+      expiresAt: Date.now() + 4000,
+    };
+    route(current);
+    route({ ...current, revision: 2, message: 'Translating', type: 'status' });
+    await Promise.resolve();
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.loading).not.toHaveBeenCalled();
+    route({ ...current, revision: 2, kind: 'dismiss' });
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    route({ ...current, revision: 4, kind: 'dismiss' });
+    expect(toast.dismiss).toHaveBeenCalledWith('field-a');
+  });
+
+  it('allows an explicit terminal error transition to reuse a dismissed status ID', async () => {
+    createHandlers();
+    const identity = {
+      id: 'field-transition', fieldRouted: true, sourceFrameId: 3,
+      documentToken: 'doc-transition', operationId: 'op-transition',
+    };
+    route({
+      ...identity, revision: 1, kind: 'show', message: 'Translating',
+      type: 'status', duration: 0, persistent: true,
+    });
+    route({ ...identity, revision: 2, kind: 'dismiss' });
+    route({
+      ...identity, revision: 3, kind: 'update', isUpdate: true,
+      message: 'Safe field failure', type: 'error', duration: 4000,
+    });
+    route({ ...identity, revision: 4, kind: 'dismiss' });
+    await Promise.resolve();
+
+    expect(toast.error).toHaveBeenCalledWith('Safe field failure', expect.objectContaining({ id: identity.id }));
+    expect(toast.dismiss).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires persistent routed status at the bounded request lifetime without reviving old revisions', async () => {
+    vi.useFakeTimers();
+    try {
+      createHandlers();
+      const detail = {
+        id: 'field-timeout', message: 'Translating...', type: 'status', duration: 0, persistent: true,
+        fieldRouted: true, sourceFrameId: 4, documentToken: 'doc-expiry', operationId: 'op-expiry',
+        revision: 1, kind: 'show',
+        expiresAt: Date.now() + 210_000,
+      };
+      route(detail);
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(210_000);
+      expect(toast.dismiss).toHaveBeenCalledWith(detail.id);
+      route(detail);
+      await Promise.resolve();
+      expect(toast.loading).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replays queued cleanup without waiting for Background readiness replay', () => {
+    createHandlers();
+    const shown = {
+      kind: 'show', sourceFrameId: 7, documentToken: 'queued-doc', operationId: 'queued-op',
+      id: 'queued-toast', revision: 1, message: 'Translating', type: 'status', persistent: true,
+    };
+    route(shown);
+    unmountedCallbacks.at(-1)();
+    route({ ...shown, kind: 'dismiss', revision: 2 });
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    window.pageEventBus = { emit: vi.fn() };
+    const tracker = { addEventListener: vi.fn() };
+    useContentAppNotifications({
+      shouldShowGlobalUI: { value: true },
+      toastRTL: { value: false },
+      tracker,
+    });
+    mountedCallbacks.at(-1)();
+
+    expect(tracker.addEventListener).toHaveBeenCalledTimes(3);
+    expect(window.__translateItFieldNotificationHostReady).toBe(true);
+    expect(toast.dismiss).toHaveBeenCalledWith(shown.id);
+    expect(sendMessage).toHaveBeenCalledWith({
+      action: 'FIELD_NOTIFICATION_RELAY',
+      data: { kind: 'ready' },
+    });
+  });
+
+  it('does not replay a cached toast on remount after its iframe is removed without a pagehide relay', () => {
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    createHandlers();
+    route({
+      kind: 'show', sourceFrameId: 8, documentToken: 'removed-doc', operationId: 'removed-op',
+      id: 'removed-toast', revision: 1, message: 'Translating', type: 'status', persistent: true,
+    });
+    expect(toast.loading).toHaveBeenCalledTimes(1);
+    unmountedCallbacks.at(-1)();
+    iframe.remove();
+
+    // Background acknowledges readiness but sends no replay for the removed frame.
+    createHandlers();
+
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(toast.loading).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores forged page events claiming trusted routed ownership', async () => {
+    const busListeners = new Map();
+    window.pageEventBus = {
+      on(event, callback) {
+        const wrapped = eventObject => callback(eventObject.detail);
+        window.addEventListener(event, wrapped);
+        busListeners.set(callback, [event, wrapped]);
+      },
+      off(_event, callback) {
+        const registered = busListeners.get(callback);
+        if (registered) window.removeEventListener(...registered);
+      },
+    };
+    const tracker = {
+      addEventListener(bus, event, callback) {
+        bus.on(event, callback);
+      },
+    };
+    useContentAppNotifications({
+      shouldShowGlobalUI: { value: true },
+      toastRTL: { value: false },
+      tracker,
+    });
+    mountedCallbacks.at(-1)();
+    window.dispatchEvent(new CustomEvent('show-notification', { detail: {
+      fieldRouted: true, sourceFrameId: 5, documentToken: 'forged', operationId: 'forged',
+      revision: 99, id: 'victim', message: 'forged', type: 'error',
+    } }));
+    window.dispatchEvent(new CustomEvent('dismiss_notification', { detail: {
+      fieldRouted: true, sourceFrameId: 5, documentToken: 'forged', operationId: 'forged',
+      revision: 100, id: 'victim',
+    } }));
+    await Promise.resolve();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    expect(window.translateItFieldNotifications.size).toBe(0);
+    busListeners.forEach(([event, wrapped]) => window.removeEventListener(event, wrapped));
+    delete window.pageEventBus;
+  });
+
+  it('dismisses persistent routed toasts when bounded host state is evicted', async () => {
+    const { handleShowNotification } = createHandlers();
+    for (let revision = 1; revision <= 201; revision += 1) {
+      await handleShowNotification({
+        id: `eviction-${revision}`, message: 'Working', type: 'status', duration: 0, persistent: true,
+        fieldRouted: true, sourceFrameId: 200, documentToken: 'eviction-doc',
+        operationId: `operation-${revision}`, revision, expiresAt: Date.now() + 210_000,
+      }, true);
+    }
+    expect(toast.dismiss).toHaveBeenCalledWith('eviction-1');
+    expect(window.translateItFieldNotifications.size).toBe(200);
+  });
+
+  it('keeps the original persistent expiry through UI unmount and replay', async () => {
+    vi.useFakeTimers();
+    try {
+      const detail = {
+        id: 'remount-toast', message: 'Working', type: 'status', duration: 0, persistent: true,
+        sourceFrameId: 201, documentToken: 'remount-doc', operationId: 'remount-op',
+        revision: 1, kind: 'show',
+      };
+      createHandlers();
+      route(detail);
+      await Promise.resolve();
+      unmountedCallbacks.forEach(callback => callback());
+      await vi.advanceTimersByTimeAsync(100_000);
+      createHandlers();
+      route(detail); // Background replays the validated revision.
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(110_000);
+      expect(toast.dismiss).toHaveBeenCalledWith(detail.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replays a finite routed toast on a real remount only for its remaining lifetime', async () => {
+    vi.useFakeTimers();
+    try {
+      const detail = {
+        id: 'finite-remount', message: 'Working', type: 'success', duration: 4000,
+        sourceFrameId: 202, documentToken: 'finite-remount-doc', operationId: 'finite-remount-op',
+        revision: 1, kind: 'show', expiresAt: Date.now() + 4000,
+      };
+      createHandlers();
+      route(detail);
+      await Promise.resolve();
+      unmountedCallbacks.forEach(callback => callback());
+      await vi.advanceTimersByTimeAsync(1500);
+      createHandlers();
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      route(detail); // Background replays the validated revision.
+      expect(toast.success).toHaveBeenCalledTimes(2);
+      expect(toast.success.mock.calls[1][1].duration).toBe(2500);
+      await vi.advanceTimersByTimeAsync(2500);
+      route(detail);
+      await Promise.resolve();
+      expect(toast.success).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

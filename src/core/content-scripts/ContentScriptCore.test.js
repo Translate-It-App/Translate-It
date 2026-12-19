@@ -28,6 +28,7 @@ vi.mock('./legacy-handlers.js', () => ({
 import { ContentScriptCore } from './ContentScriptCore.js';
 import { IFrameContentScriptCore } from './IFrameContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { clearFieldNotificationQueue, publishFieldNotification, subscribeFieldNotifications } from './fieldNotificationChannel.js';
 
 describe('Vue infrastructure frame contract', () => {
   beforeEach(() => {
@@ -40,12 +41,65 @@ describe('Vue infrastructure frame contract', () => {
   afterEach(() => {
     delete window.translateItContentCore;
     delete window.featureManager;
+    delete window.__translateItFieldNotificationHostReady;
+    delete window.__translateItFieldNotificationQueue;
+    clearFieldNotificationQueue();
   });
 
   it('main content core exposes Vue infrastructure loading', () => {
     const core = ContentScriptCore();
     expect(typeof core.loadVueApp).toBe('function');
     expect(core.vueLoaded).toBe(false);
+  });
+
+  it('queues latest routed state until the top-frame Toaster is ready', async () => {
+    const core = ContentScriptCore();
+    const handlers = new Map();
+    core.messageHandler = { registerHandler: vi.fn((action, callback) => handlers.set(action, callback)) };
+    await core.registerCoreHandlers();
+    const relay = handlers.get(MessageActions.FIELD_NOTIFICATION_RELAY);
+    const show = {
+      kind: 'show', sourceFrameId: 14, documentToken: 'doc', operationId: 'op',
+      id: 'field-op', revision: 1, message: 'Translating', type: 'status', persistent: true,
+      expiresAt: Date.now() + 210_000,
+    };
+    const dismiss = { ...show, kind: 'dismiss', revision: 2 };
+
+    expect(await relay({ data: show }, { tab: { id: 1 }, frameId: 2 })).toEqual({ success: false });
+    expect(await relay({ data: { ...show, expiresAt: undefined } })).toEqual({ success: false });
+    expect(await relay({ data: { ...show, expiresAt: Number.NaN } })).toEqual({ success: false });
+    expect(await relay({ data: { ...show, expiresAt: Date.now() - 1 } })).toEqual({ success: false });
+    expect(await relay({ data: show })).toMatchObject({ success: true, queued: true });
+    expect(await relay({ data: dismiss })).toMatchObject({ success: true, queued: true });
+    const received = vi.fn();
+    const unsubscribe = subscribeFieldNotifications(received);
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ kind: 'dismiss', revision: 2 }),
+    }));
+
+    window.__translateItFieldNotificationHostReady = true;
+    expect(await relay({ data: { ...dismiss, revision: 3 } })).toEqual({ success: true, queued: false });
+    expect(received).toHaveBeenCalledTimes(2);
+    expect(await relay({ data: show })).toMatchObject({ success: true, stale: true });
+    unsubscribe();
+  });
+
+  it('uses the relay deadline as the cached expiry and rejects expired deliveries', () => {
+    const expiresAt = Date.now() + 5000;
+    const data = {
+      kind: 'show', sourceFrameId: 4, documentToken: 'deadline-doc', operationId: 'deadline-op',
+      revision: 1, expiresAt,
+    };
+    const received = vi.fn();
+    const unsubscribe = subscribeFieldNotifications(received);
+
+    expect(publishFieldNotification(data, 4)).toEqual({ success: true, queued: false });
+    expect(received.mock.calls[0][0].expiresAt).toBe(expiresAt);
+    expect(publishFieldNotification({ ...data, expiresAt: expiresAt + 1 }, 4)).toEqual({ success: false });
+    expect(publishFieldNotification({ ...data, revision: 2, expiresAt: Date.now() - 1 }, 4))
+      .toEqual({ success: true, stale: true });
+
+    unsubscribe();
   });
 
   it('clears Vue readiness and in-flight ownership during explicit UI cleanup', async () => {

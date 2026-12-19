@@ -20,6 +20,17 @@ function createBrowserAPI() {
 describe('Page Translation document identity probe', () => {
   beforeEach(() => {
     delete window.__translateItPageDocumentToken;
+    delete window.__translateItFieldNotificationDocumentToken;
+  });
+
+  it('reads the Field token at probe time without changing page translation identity', async () => {
+    const { browserAPI } = createBrowserAPI();
+    const pageToken = installPageTranslationDocumentProbe(browserAPI);
+    const message = { action: MessageActions.PAGE_TRANSLATE_FRAME_PROBE, data: { fieldNotification: true } };
+    await expect(browserAPI.runtime.sendMessage(message)).resolves.toEqual({ documentToken: undefined });
+    window.__translateItFieldNotificationDocumentToken = 'field-document';
+    await expect(browserAPI.runtime.sendMessage(message)).resolves.toEqual({ documentToken: 'field-document' });
+    await expect(browserAPI.runtime.sendMessage({ action: message.action })).resolves.toEqual({ documentToken: pageToken });
   });
 
   afterEach(() => {

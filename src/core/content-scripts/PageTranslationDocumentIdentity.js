@@ -16,7 +16,9 @@ export function installPageTranslationDocumentProbe(browserAPI) {
   window.__translateItPageDocumentToken = documentToken;
   browserAPI?.runtime?.onMessage?.addListener((message, _sender, sendResponse) => {
     if (message?.action !== MessageActions.PAGE_TRANSLATE_FRAME_PROBE) return undefined;
-    sendResponse({ documentToken });
+    sendResponse(message.data?.fieldNotification === true
+      ? { documentToken: window.__translateItFieldNotificationDocumentToken }
+      : { documentToken });
     return true;
   });
   return documentToken;
