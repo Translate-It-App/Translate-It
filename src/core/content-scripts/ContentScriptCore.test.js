@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
+vi.unmock('@/core/contextCore.js');
+
 const featureManagerMock = vi.hoisted(() => ({
   initialize: vi.fn().mockResolvedValue(undefined),
   checkForUrlChange: vi.fn().mockResolvedValue(false),
@@ -28,6 +30,8 @@ vi.mock('./legacy-handlers.js', () => ({
 import { ContentScriptCore } from './ContentScriptCore.js';
 import { IFrameContentScriptCore } from './IFrameContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import browser from 'webextension-polyfill';
+import ExtensionContextManager from '@/core/extensionContext.js';
 import { clearFieldNotificationQueue, publishFieldNotification, subscribeFieldNotifications } from './fieldNotificationChannel.js';
 
 describe('Vue infrastructure frame contract', () => {
@@ -50,6 +54,194 @@ describe('Vue infrastructure frame contract', () => {
     const core = ContentScriptCore();
     expect(typeof core.loadVueApp).toBe('function');
     expect(core.vueLoaded).toBe(false);
+  });
+
+  it('owns the system-theme snapshot and observer independently of Vue', async () => {
+    let changeListener;
+    const mediaQuery = {
+      matches: false,
+      addEventListener: vi.fn((event, listener) => { changeListener = listener; }),
+      removeEventListener: vi.fn(),
+    };
+    const previousMatchMedia = window.matchMedia;
+    const sendMessage = vi.spyOn(browser.runtime, 'sendMessage').mockResolvedValue({});
+    window.matchMedia = vi.fn().mockReturnValue(mediaQuery);
+    const core = ContentScriptCore();
+    const handlers = new Map();
+    core.messageHandler = { registerHandler: (action, handler) => handlers.set(action, handler) };
+    await core.registerCoreHandlers();
+    core.startSystemThemeObserver();
+    core.startSystemThemeObserver();
+
+    expect(core.vueLoaded).toBe(false);
+    expect(window.matchMedia).toHaveBeenCalledOnce();
+    await expect(handlers.get(MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME)({
+      data: { type: 'snapshot-request' },
+    })).resolves.toEqual({ available: true, prefersDark: false, revision: 1 });
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      action: MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME,
+      data: { type: 'publish', prefersDark: false, revision: 1 },
+    });
+    changeListener({ matches: true });
+    await expect(handlers.get(MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME)({
+      data: { type: 'snapshot-request' },
+    })).resolves.toEqual({ available: true, prefersDark: true, revision: 2 });
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      action: MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME,
+      data: { type: 'publish', prefersDark: true, revision: 2 },
+    });
+    sendMessage.mockImplementationOnce(() => { throw new Error('Extension context invalidated'); });
+    expect(ExtensionContextManager.isPermanentContextInvalidation(new Error('Extension context invalidated'))).toBe(true);
+    expect(() => changeListener({ matches: false })).not.toThrow();
+    expect(sendMessage).toHaveBeenCalledTimes(3);
+    expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
+    expect(core._systemThemePageHideHandler).toBeNull();
+
+    core.cleanupSystemThemeObserver();
+    core.cleanupSystemThemeObserver();
+    expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
+    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
+    else delete window.matchMedia;
+    sendMessage.mockRestore();
+  });
+
+  it('re-arms and republishes the theme after a persisted pageshow', async () => {
+    const previousMatchMedia = window.matchMedia;
+    const initialQuery = {
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const restoredQuery = {
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    window.matchMedia = vi.fn()
+      .mockReturnValueOnce(initialQuery)
+      .mockReturnValueOnce(restoredQuery);
+    const sendMessage = vi.spyOn(browser.runtime, 'sendMessage').mockResolvedValue({});
+    const core = ContentScriptCore();
+    const handlers = new Map();
+    core.messageHandler = { registerHandler: (action, handler) => handlers.set(action, handler) };
+    await core.registerCoreHandlers();
+    core.startSystemThemeObserver();
+    const snapshot = handlers.get(MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME);
+
+    const pagehide = new Event('pagehide');
+    Object.defineProperty(pagehide, 'persisted', { value: true });
+    window.dispatchEvent(pagehide);
+    expect(initialQuery.removeEventListener).toHaveBeenCalledOnce();
+    await expect(snapshot({ data: { type: 'snapshot-request' } }))
+      .resolves.toEqual({ available: false });
+
+    const pageshow = new Event('pageshow');
+    Object.defineProperty(pageshow, 'persisted', { value: true });
+    window.dispatchEvent(pageshow);
+    expect(restoredQuery.addEventListener).toHaveBeenCalledOnce();
+    await expect(snapshot({ data: { type: 'snapshot-request' } }))
+      .resolves.toEqual({ available: true, prefersDark: true, revision: 2 });
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      action: MessageActions.TEXT_FIELD_ICON_SYSTEM_THEME,
+      data: { type: 'publish', prefersDark: true, revision: 2 },
+    });
+
+    core.cleanupSystemThemeObserver();
+    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
+    else delete window.matchMedia;
+    sendMessage.mockRestore();
+  });
+
+  it('cleans the observer on real page teardown but preserves BFCache suspension', async () => {
+    const previousMatchMedia = window.matchMedia;
+    const mediaQuery = {
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    window.matchMedia = vi.fn().mockReturnValue(mediaQuery);
+    const core = ContentScriptCore();
+    core.startSystemThemeObserver();
+
+    const teardown = new Event('pagehide');
+    Object.defineProperty(teardown, 'persisted', { value: false });
+    window.dispatchEvent(teardown);
+
+    expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
+    expect(core._systemThemePageHideHandler).toBeNull();
+    expect(core._systemThemePageShowHandler).toBeNull();
+    core.cleanupSystemThemeObserver();
+    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
+    else delete window.matchMedia;
+  });
+
+  it('cleans on permanent context invalidation but not transient messaging failures', () => {
+    const previousMatchMedia = window.matchMedia;
+    const mediaQuery = {
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    window.matchMedia = vi.fn().mockReturnValue(mediaQuery);
+    const core = ContentScriptCore();
+    core.startSystemThemeObserver();
+    expect(core._systemThemeContextInvalidatedHandler).toBeTypeOf('function');
+    const dispatchEvent = vi.spyOn(window, 'dispatchEvent');
+
+    window.dispatchEvent(new window.Event('unrelated-message-error'));
+    expect(mediaQuery.removeEventListener).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new window.Event('translate-it-context-invalidated'));
+    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'translate-it-context-invalidated' }));
+    expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce();
+    expect(core._systemThemePageHideHandler).toBeNull();
+    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
+    else delete window.matchMedia;
+  });
+
+  it('cleans after an asynchronous permanent theme-publish failure', async () => {
+    const previousMatchMedia = window.matchMedia;
+    const mediaQuery = {
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    window.matchMedia = vi.fn().mockReturnValue(mediaQuery);
+    const sendMessage = vi.spyOn(browser.runtime, 'sendMessage')
+      .mockRejectedValue(new Error('Extension context invalidated'));
+    const core = ContentScriptCore();
+
+    core.startSystemThemeObserver();
+    await vi.waitFor(() => expect(mediaQuery.removeEventListener).toHaveBeenCalledOnce());
+    expect(core._systemThemePageHideHandler).toBeNull();
+
+    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
+    else delete window.matchMedia;
+    sendMessage.mockRestore();
+  });
+
+  it('keeps the observer active after transient theme-publish rejection', async () => {
+    const previousMatchMedia = window.matchMedia;
+    const mediaQuery = {
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    window.matchMedia = vi.fn().mockReturnValue(mediaQuery);
+    const sendMessage = vi.spyOn(browser.runtime, 'sendMessage')
+      .mockRejectedValue(new Error('Receiving end does not exist'));
+    const core = ContentScriptCore();
+
+    core.startSystemThemeObserver();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mediaQuery.removeEventListener).not.toHaveBeenCalled();
+    expect(core._systemThemePageHideHandler).toBeTypeOf('function');
+
+    core.cleanupSystemThemeObserver();
+    if (previousMatchMedia) window.matchMedia = previousMatchMedia;
+    else delete window.matchMedia;
+    sendMessage.mockRestore();
   });
 
   it('queues latest routed state until the top-frame Toaster is ready', async () => {

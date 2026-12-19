@@ -99,7 +99,8 @@ const props = defineProps({
   size: { type: String, default: 'medium', validator: (value) => ['small', 'medium', 'large'].includes(value) },
   targetElement: { type: Object, default: null }, 
   attachmentMode: { type: String, default: 'smart' },
-  positioningMode: { type: String, default: 'absolute', validator: (value) => ['fixed', 'absolute'].includes(value) }
+  positioningMode: { type: String, default: 'absolute', validator: (value) => ['fixed', 'absolute'].includes(value) },
+  darkThemeOverride: { type: Boolean, default: undefined }
 });
 
 const emit = defineEmits(['click', 'hover', 'focus', 'position-updated']);
@@ -108,7 +109,7 @@ const isHovering = ref(false);
 const isActive = ref(false);
 const isFocused = ref(false);
 const isFullscreen = computed(() => mobileStore.isFullscreen);
-const isDarkTheme = computed(() => settingsStore.isDarkTheme);
+const isDarkTheme = computed(() => props.darkThemeOverride ?? settingsStore.isDarkTheme);
 const collapsed = computed(() => !isHovering.value && !isFocused.value && (props.position.width || 28) !== 32);
 
 // Internal position state for smooth updates
