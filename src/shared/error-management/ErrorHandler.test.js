@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('@/core/managers/core/NotificationManager.js', () => ({
   default: class {
     show = vi.fn();
+    update = vi.fn();
+    setFieldNotificationContext = vi.fn();
   }
 }));
 
@@ -61,6 +63,7 @@ import { ErrorHandler } from './ErrorHandler.js';
 import ExtensionContextManager from '@/core/extensionContext.js';
 import * as ErrorMatcher from './ErrorMatcher.js';
 import * as ErrorDisplayStrategies from './ErrorDisplayStrategies.js';
+import * as ErrorMessages from './ErrorMessages.js';
 
 describe('ErrorHandler', () => {
   let errorHandler;
@@ -107,6 +110,87 @@ describe('ErrorHandler', () => {
   });
 
   describe('handle', () => {
+    it('routes only explicitly owned Field errors and deduplicates within an operation, not across operations', async () => {
+      ErrorMatcher.matchErrorToType.mockReturnValue('UNKNOWN');
+      const meta = operationId => ({
+        context: 'text-field-translation',
+        showToast: true,
+        fieldNotificationContext: {
+          documentToken: 'doc',
+          operationId,
+          notificationId: `field-${operationId}`,
+          owner: { notificationRevision: 0 },
+          displayMessage: 'Field translation failed',
+        },
+      });
+      await errorHandler.handle(new Error('sensitive provider detail'), meta('op-a'));
+      await errorHandler.handle(new Error('sensitive provider detail'), meta('op-a'));
+      await errorHandler.handle(new Error('sensitive provider detail'), meta('op-b'));
+
+      expect(mockNotifier.update).toHaveBeenCalledTimes(2);
+      expect(mockNotifier.update).toHaveBeenCalledWith('field-op-a', 'Field translation failed', expect.any(Object));
+      expect(mockNotifier.update).toHaveBeenCalledWith('field-op-b', 'Field translation failed', expect.any(Object));
+      expect(mockNotifier.show).not.toHaveBeenCalled();
+    });
+
+    it('does not dispatch a delayed Field error after its owner is superseded', async () => {
+      const owner = { notificationRevision: 2, replaced: false };
+      let resolveMessage;
+      ErrorMessages.getErrorMessage.mockImplementationOnce(() => new Promise(resolve => {
+        resolveMessage = resolve;
+      }));
+      const pending = errorHandler.handle(new Error('private detail'), {
+        context: 'text-field-translation',
+        showToast: true,
+        fieldNotificationContext: {
+          documentToken: 'doc-stale', operationId: 'op-stale', notificationId: 'toast-stale',
+          owner, displayMessage: 'Safe field failure',
+        },
+      });
+      await vi.waitFor(() => expect(resolveMessage).toBeTypeOf('function'));
+      owner.replaced = true;
+      resolveMessage('Safe error');
+      await pending;
+      expect(mockNotifier.update).not.toHaveBeenCalled();
+      expect(mockNotifier.show).not.toHaveBeenCalled();
+    });
+
+    it('uses a localized generic Field failure without exposing the raw detail', async () => {
+      const localized = '不明な翻訳エラー';
+      ErrorMessages.getErrorMessage.mockResolvedValueOnce('Generic error').mockResolvedValueOnce(localized);
+      const fieldNotificationContext = {
+        documentToken: 'doc', operationId: 'op', notificationId: 'field-toast', owner: {},
+      };
+
+      await errorHandler.handle(new Error('private provider detail'), { fieldNotificationContext });
+
+      expect(ErrorMessages.getErrorMessage).toHaveBeenLastCalledWith('TRANSLATION_FAILED');
+      expect(mockNotifier.update).toHaveBeenCalledExactlyOnceWith('field-toast', localized, expect.any(Object));
+      expect(mockNotifier.show).not.toHaveBeenCalled();
+    });
+
+    it('suppresses the fallback if Field ownership changes during its localization', async () => {
+      let localizationStarted;
+      const started = new Promise(resolve => { localizationStarted = resolve; });
+      ErrorMessages.getErrorMessage.mockResolvedValueOnce('Generic error').mockImplementationOnce(
+        () => new Promise(resolve => localizationStarted(resolve))
+      );
+      const owner = { replaced: false };
+      const fieldNotificationContext = {
+        documentToken: 'doc', operationId: 'op', notificationId: 'field-toast', owner,
+      };
+
+      const pending = errorHandler.handle(new Error('private provider detail'), { fieldNotificationContext });
+      const finishLocalization = await started;
+      owner.replaced = true;
+      finishLocalization('Localized translation failure');
+      await pending;
+
+      expect(mockNotifier.setFieldNotificationContext).not.toHaveBeenCalled();
+      expect(mockNotifier.update).not.toHaveBeenCalled();
+      expect(mockNotifier.show).not.toHaveBeenCalled();
+    });
+
     it('should show generic message for critical errors', async () => {
       const error = new Error('Original technical error');
       ErrorMatcher.matchErrorToType.mockReturnValue('API_KEY_INVALID');

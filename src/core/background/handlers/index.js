@@ -36,6 +36,7 @@ export * from "./page-exclusion/handleSetExcludeCurrentPage.js";
 // Page translation handlers
 export { handlePageTranslation } from "./page-translation/handlePageTranslation.js";
 export * from "./mouse-hover/handleMouseHoverFrameEvent.js";
+export * from "./field-notification/handleFieldNotificationRelay.js";
 
 // Sidepanel handlers
 export * from "./sidepanel/handleOpenSidePanel.js";

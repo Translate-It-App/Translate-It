@@ -15,6 +15,7 @@ import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { getFieldTranslationErrorPresentation } from '@/features/text-field-interaction/utils/FieldTranslationErrorPresenter.js';
 import { getPageTranslationErrorPresentation } from '@/features/page-translation/utils/PageTranslationErrorPresenter.js';
 import { LIVE_DUBBING_ACTIONS } from '@/features/live-dubbing/constants.js';
+import { getFieldNotificationContextForToast } from '@/handlers/smart-translation/fieldNotificationOwnership.js';
 import {
   acceptLiveDubbingTranscript,
   clearLiveDubbingTranscript,
@@ -826,13 +827,12 @@ export class ContentMessageHandler extends ResourceTracker {
           // logger.trace('Text Field translation failed in background, handling error');
           
           // Dismiss status notification if exists
-          if (toastId) {
+          const ownedFieldNotificationContext = getFieldNotificationContextForToast(toastId);
+          const routedFieldContext = window !== window.top && ownedFieldNotificationContext
+            ? ownedFieldNotificationContext
+            : null;
+          if (toastId && ownedFieldNotificationContext && !routedFieldContext) {
             pageEventBus.emit('dismiss_notification', { id: toastId });
-          }
-          // Also clear any globally stored toast ID
-          if (window.pendingTranslationToastId) {
-            pageEventBus.emit('dismiss_notification', { id: window.pendingTranslationToastId });
-            window.pendingTranslationToastId = null;
           }
           
           const presentation = await getFieldTranslationErrorPresentation(failureSource);
@@ -840,11 +840,24 @@ export class ContentMessageHandler extends ResourceTracker {
             await this.errorHandler.handle(presentation.displayError, {
               context: 'text-field-translation',
               type: presentation.canonicalType || presentation.displayError.type,
-              showToast: true
+              showToast: true,
+              ...(routedFieldContext ? {
+                fieldNotificationContext: {
+                  ...routedFieldContext,
+                  displayMessage: presentation.displayError.message,
+                },
+              } : {}),
             });
 
             presentation.displayError.alreadyHandled = true;
             throw presentation.displayError;
+          }
+
+          if (routedFieldContext?.notificationId) {
+            const notifier = this.errorHandler.notifier;
+            notifier?.setFieldNotificationContext?.(routedFieldContext);
+            try { notifier?.dismiss(routedFieldContext.notificationId); }
+            finally { notifier?.setFieldNotificationContext?.(null); }
           }
 
           // Preserve silent cancellation/context control flow without presenting.
@@ -872,7 +885,10 @@ export class ContentMessageHandler extends ResourceTracker {
           await this.errorHandler.handle(error, {
             context: 'text-field-application',
             type: errorInfo.type,
-            showToast: true
+            showToast: true,
+            ...(window !== window.top && getFieldNotificationContextForToast(toastId)
+              ? { fieldNotificationContext: getFieldNotificationContextForToast(toastId) }
+              : {}),
           });
           
           error.alreadyHandled = true;
@@ -979,20 +995,20 @@ export class ContentMessageHandler extends ResourceTracker {
   async handlePageTranslate(message) {
     if (Object.hasOwn(message.data || {}, 'initialDocumentToken')
         && (typeof message.data.initialDocumentToken !== 'string' || !message.data.initialDocumentToken
-          || window.__translateItPageDocumentToken !== message.data.initialDocumentToken)) {
+          || window.__translateItDocumentIdentityToken !== message.data.initialDocumentToken)) {
       return { success: false, reason: 'obsolete_navigation' };
     }
     if (message.data?.origin !== 'manual-frame') {
       const result = await this._handlePageTranslate(message);
       return message.data?.hasManualContinuity === true && result?.success === true
-        && typeof window.__translateItPageDocumentToken === 'string'
-        && window.__translateItPageDocumentToken
-        ? { ...result, documentToken: window.__translateItPageDocumentToken }
+        && typeof window.__translateItDocumentIdentityToken === 'string'
+        && window.__translateItDocumentIdentityToken
+        ? { ...result, documentToken: window.__translateItDocumentIdentityToken }
         : result;
     }
     const documentToken = message.data.documentToken;
     if (typeof documentToken !== 'string' || !documentToken
-        || window.__translateItPageDocumentToken !== documentToken) {
+        || window.__translateItDocumentIdentityToken !== documentToken) {
       return { success: false, reason: 'obsolete_navigation' };
     }
     const cursor = message.data.navigationCursor || {};
@@ -1007,14 +1023,14 @@ export class ContentMessageHandler extends ResourceTracker {
     this._manualFrameStartInFlight.add(key);
     try {
       const result = await this._handlePageTranslate(message);
-      if (result?.success === true && window.__translateItPageDocumentToken === documentToken) {
+      if (result?.success === true && window.__translateItDocumentIdentityToken === documentToken) {
         this._manualFrameStartAcceptedKey = key;
       }
       return message.data?.hasManualContinuity === true && result && typeof result === 'object'
         ? {
           ...result,
-          ...(typeof window.__translateItPageDocumentToken === 'string'
-            && { documentToken: window.__translateItPageDocumentToken }),
+          ...(typeof window.__translateItDocumentIdentityToken === 'string'
+            && { documentToken: window.__translateItDocumentIdentityToken }),
         }
         : result;
     } finally {
@@ -1047,7 +1063,7 @@ export class ContentMessageHandler extends ResourceTracker {
       if (!boundNavigation) return true;
       if (this._pageRestartRevision !== boundNavigation.localRevision
           || window.location.href !== boundNavigation.navigationCursor?.url) return false;
-      const documentToken = boundNavigation.documentToken ?? window.__translateItPageDocumentToken;
+      const documentToken = boundNavigation.documentToken ?? window.__translateItDocumentIdentityToken;
       if (hasManualGrant && (typeof documentToken !== 'string' || !documentToken)) return false;
       const admission = await sendRegularMessage({
         action: MessageActions.PAGE_TRANSLATE_ADMIT,
@@ -1142,11 +1158,11 @@ export class ContentMessageHandler extends ResourceTracker {
       }
 
       if (message.data?.origin === 'manual-frame') {
-        if (window.__translateItPageDocumentToken !== message.data.documentToken) {
+        if (window.__translateItDocumentIdentityToken !== message.data.documentToken) {
           return { success: false, reason: 'obsolete_navigation' };
         }
         if (!await navigationIsCurrent()) return { success: false, reason: 'obsolete_navigation' };
-        if (window.__translateItPageDocumentToken !== message.data.documentToken) {
+        if (window.__translateItDocumentIdentityToken !== message.data.documentToken) {
           return { success: false, reason: 'obsolete_navigation' };
         }
       }

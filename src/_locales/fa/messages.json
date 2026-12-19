@@ -2458,6 +2458,9 @@
   "STATUS_SMARTTRANSLATE_COPIED": {
     "message": "ترجمه در کلیپ‌بورد کپی شد (Ctrl+V)."
   },
+  "STATUS_SMART_TRANSLATE_COPY_ERROR": {
+    "message": "کپی ترجمه در کلیپ‌بورد ناموفق بود."
+  },
   "SIDEPANEL_API_PROVIDER_TOOLTIP": {
     "message": "ارایه دهنده سرویس"
   },

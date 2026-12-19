@@ -6,6 +6,8 @@ import { captureFieldTranslationSource } from '@/features/text-field-interaction
 
 const mocks = vi.hoisted(() => ({
   safeSendMessage: vi.fn(),
+  fieldProbeListener: undefined,
+  addFieldProbeListener: vi.fn(),
   isValidSync: vi.fn(() => true),
   isContextError: vi.fn(() => false),
   handleContextError: vi.fn(),
@@ -19,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   applyTranslation: vi.fn(),
   getPendingTranslationData: vi.fn(),
   showStatus: vi.fn(() => 'toast-1'),
+  setFieldNotificationContext: vi.fn(),
   update: vi.fn(),
   dismiss: vi.fn(),
   show: vi.fn(),
@@ -48,6 +51,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/core/managers/core/NotificationManager.js', () => ({
   default: class NotificationManager {
+    setFieldNotificationContext(...args) { return mocks.setFieldNotificationContext(...args); }
     showStatus(...args) { return mocks.showStatus(...args); }
     update(...args) { return mocks.update(...args); }
     dismiss(...args) { return mocks.dismiss(...args); }
@@ -70,7 +74,12 @@ vi.mock('@/shared/messaging/core/MessageActions.js', () => ({
   MessageActions: {
     TRANSLATE: 'TRANSLATE',
     CANCEL_TRANSLATION: 'CANCEL_TRANSLATION',
+    FIELD_NOTIFICATION_SOURCE_PROBE: 'field-notification-source-probe',
   },
+}));
+
+vi.mock('webextension-polyfill', () => ({
+  default: { runtime: { onMessage: { addListener: (...args) => mocks.addFieldProbeListener(...args) } } },
 }));
 
 vi.mock('@/shared/config/config.js', () => ({
@@ -116,6 +125,7 @@ vi.mock('./dataStore.js', () => ({
   clearPendingTranslationData: (...args) => mocks.clearPendingTranslationData(...args),
   clearPendingNotificationData: (...args) => mocks.clearPendingNotificationData(...args),
   pendingTranslationByToastId: mocks.pendingTranslationByToastId,
+  getOwnedFieldNotificationContext: vi.fn(() => null),
   beginFieldTranslationRequest: (...args) => mocks.beginFieldTranslationRequest(...args),
   isCurrentFieldTranslationRequest: (...args) => mocks.isCurrentFieldTranslationRequest(...args),
   releaseFieldTranslationRequest: (...args) => mocks.releaseFieldTranslationRequest(...args),
@@ -138,6 +148,7 @@ vi.mock('@/shared/utils/text/markdown.js', () => ({
 }));
 
 import { applyTranslationToTextField, translateFieldViaSmartHandler } from './service.js';
+import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 
 let target;
 let toastCount = 0;
@@ -145,6 +156,8 @@ let toastCount = 0;
 describe('translateFieldViaSmartHandler translation ownership', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fieldProbeListener = undefined;
+    mocks.addFieldProbeListener.mockImplementation(listener => { mocks.fieldProbeListener = listener; });
     target?.remove();
     target = document.createElement('textarea');
     target.value = 'original text';
@@ -276,6 +289,45 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     });
   });
 
+  it('registers the Field source probe only with the first eligible operation and uses the canonical document identity', async () => {
+    const canonicalToken = 'canonical-document-token';
+    window.__translateItDocumentIdentityToken = canonicalToken;
+    mocks.fieldProbeListener = undefined;
+    const answer = vi.fn();
+    expect(mocks.fieldProbeListener?.({
+      action: MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE,
+    }, {}, answer)).toBeUndefined();
+    expect(answer).not.toHaveBeenCalled();
+
+    const contextError = Object.assign(new Error('Extension context invalidated'), {
+      type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+    });
+    mocks.addFieldProbeListener.mockImplementationOnce(() => { throw contextError; });
+    mocks.isContextError.mockImplementation(error => error === contextError);
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).rejects.toBe(contextError);
+    expect(mocks.releaseFieldTranslationRequest).toHaveBeenCalledOnce();
+    expect(mocks.fieldRequestOwners.get(target)).toBeUndefined();
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      contextError,
+      'text-field-translation',
+      { notifyUser: true },
+    );
+    expect(mocks.fieldProbeListener).toBeUndefined();
+
+    mocks.safeSendMessage.mockResolvedValue({ success: true });
+    await translateFieldViaSmartHandler({ text: 'hello', target });
+
+    expect(mocks.fieldProbeListener).toBeTypeOf('function');
+    expect(mocks.fieldProbeListener({
+      action: MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE,
+    }, {}, answer)).toBe(true);
+    expect(answer).toHaveBeenCalledWith({ documentToken: canonicalToken });
+    expect(mocks.setFieldNotificationContext).toHaveBeenCalledWith(expect.objectContaining({
+      documentToken: canonicalToken,
+    }));
+    toastCount = 0;
+  });
+
   it('does not submit or log a field marked with an approved sensitive token', async () => {
     target.setAttribute('autocomplete', 'cc-number');
 
@@ -286,6 +338,90 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     expect(mocks.showStatus).not.toHaveBeenCalled();
     expect(mocks.beginFieldTranslationRequest).not.toHaveBeenCalled();
     expect(mocks.releaseFieldTranslationRequest).not.toHaveBeenCalled();
+  });
+
+  it('adopts the same opaque notification operation and toast ID across same-target replacement', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    delete window.__translateItDocumentIdentityToken;
+    const responses = [];
+    mocks.showStatus.mockImplementation((_message, options) => options.id);
+    mocks.safeSendMessage.mockImplementation(() => new Promise(resolve => responses.push(resolve)));
+    mocks.applyTranslationToTextField.mockImplementation(async (_translated, _original, _mode, toastId, _messageId, notifier, ownership) => {
+      notifier.dismiss(toastId);
+      mocks.clearPendingTranslationData(toastId, ownership);
+      return { applied: true, mode: 'replace' };
+    });
+
+    try {
+      const first = translateFieldViaSmartHandler({ text: 'original text', target });
+      await vi.waitFor(() => expect(responses).toHaveLength(1));
+      const firstContext = mocks.setFieldNotificationContext.mock.calls[0][0];
+      const second = translateFieldViaSmartHandler({ text: 'original text', target });
+      await vi.waitFor(() => expect(responses).toHaveLength(2));
+      const secondContext = mocks.setFieldNotificationContext.mock.calls[1][0];
+
+      expect(secondContext.operationId).toBe(firstContext.operationId);
+      expect(secondContext.documentToken).toBe(firstContext.documentToken);
+      expect(secondContext.owner).not.toBe(firstContext.owner);
+      expect(mocks.showStatus).toHaveBeenCalledOnce();
+      const toastId = mocks.showStatus.mock.calls[0][1].id;
+      expect(mocks.update).toHaveBeenCalledWith(
+        toastId,
+        'Translating...',
+        expect.objectContaining({ type: 'status', persistent: true }),
+      );
+
+      responses[1]({ success: true, translatedText: 'translated text', originalText: 'original text' });
+      await second;
+      responses[0]({ success: true, translatedText: 'stale result', originalText: 'original text' });
+      await first;
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+    }
+  });
+
+  it('keeps concurrent target notifications bound to each request owner during interleaved results', async () => {
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    const secondTarget = document.createElement('textarea');
+    secondTarget.value = 'second field';
+    document.body.append(secondTarget);
+    const responses = [];
+    mocks.showStatus.mockImplementation((_message, options) => options.id);
+    mocks.safeSendMessage.mockImplementation(() => new Promise(resolve => responses.push(resolve)));
+    mocks.applyTranslationToTextField.mockImplementation(async (_translated, _original, _mode, toastId, _messageId, notifier, ownership) => {
+      notifier.dismiss(toastId);
+      mocks.clearPendingTranslationData(toastId, ownership);
+      return { applied: true, mode: 'replace' };
+    });
+
+    try {
+      const first = translateFieldViaSmartHandler({ text: 'original text', target });
+      const second = translateFieldViaSmartHandler({ text: 'second field', target: secondTarget });
+      await vi.waitFor(() => expect(responses).toHaveLength(2));
+
+      const contexts = mocks.setFieldNotificationContext.mock.calls.map(([context]) => context);
+      expect(contexts).toHaveLength(2);
+      expect(contexts.map(context => context.owner.target)).toEqual(expect.arrayContaining([target, secondTarget]));
+      expect(new Set(contexts.map(context => context.operationId)).size).toBe(2);
+      const operationIds = new Set(contexts.map(context => context.operationId));
+      const statusIds = mocks.showStatus.mock.calls.map(([, options]) => options.id);
+      expect(statusIds).toHaveLength(2);
+      expect(new Set(statusIds).size).toBe(2);
+      expect(statusIds.every(id => id.includes(contexts[0].documentToken))).toBe(true);
+      expect(operationIds.size).toBe(2);
+
+      responses[1]({ success: true, translatedText: 'second result', originalText: 'second field' });
+      await second;
+      responses[0]({ success: true, translatedText: 'first result', originalText: 'original text' });
+      await first;
+
+      expect(mocks.dismiss.mock.calls.map(([id]) => id)).toEqual(expect.arrayContaining([...statusIds]));
+    } finally {
+      secondTarget.remove();
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+    }
   });
 
   it('cancels and cleans an owned request if the field becomes sensitive during setup', async () => {
@@ -455,8 +591,11 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
       });
     }
 
-    await expect(translateFieldViaSmartHandler({ text: 'original text', target }))
-      .resolves.toEqual({ success: false, error: 'No valid target element found' });
+    const failed = await translateFieldViaSmartHandler({ text: 'original text', target });
+    expect(failed).toMatchObject({ success: false, error: 'No valid target element found' });
+    expect(failed.fieldNotificationContext).toMatchObject({ notificationId: expect.any(String) });
+    expect(failed.fieldNotificationContext).not.toHaveProperty('text');
+    expect(failed.fieldNotificationContext).not.toHaveProperty('target');
 
     const request = [...mocks.trackerRequests.values()][0];
     const toastId = request.data.toastId;
@@ -466,6 +605,18 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     expect(mocks.tracker.failRequest).toHaveBeenCalledWith(expect.any(String), 'No valid target element found');
     expect(request.status).toBe('failed');
     expect(mocks.releaseFieldTranslationRequest).toHaveBeenCalled();
+  });
+
+  it('routes an invalid-source result with only notification ownership context', async () => {
+    const failed = await translateFieldViaSmartHandler({
+      text: 'original text',
+      target,
+      sourceSnapshot: { scope: 'full', expectedSourceText: 'different private text' },
+    });
+    expect(failed).toMatchObject({ success: false, error: 'Field source changed before translation' });
+    expect(failed.fieldNotificationContext).toMatchObject({ notificationId: expect.any(String) });
+    expect(failed.fieldNotificationContext).not.toHaveProperty('expectedSourceText');
+    expect(mocks.safeSendMessage).not.toHaveBeenCalled();
   });
 
   it('notifies the user when an explicit field translation starts after context invalidation', async () => {
@@ -839,6 +990,29 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     other.remove();
   });
 
+  it('does not dismiss a routed toast when ownership is superseded during replace-mode resolution', async () => {
+    const ownedTarget = document.createElement('textarea');
+    ownedTarget.value = 'owned text';
+    document.body.append(ownedTarget);
+    ownedTarget.focus();
+    const ownership = { target: ownedTarget, data: { target: ownedTarget, mode: 'field' } };
+    let currentChecks = 0;
+    mocks.isCurrentFieldTranslationRequest.mockImplementation(() => ++currentChecks <= 2);
+    mocks.getPendingTranslationData.mockReturnValue(ownership.data);
+    let resolveMode;
+    mocks.determineReplaceMode.mockImplementation(() => new Promise(resolve => { resolveMode = resolve; }));
+    const notifier = { update: vi.fn(), dismiss: vi.fn() };
+    const application = applyTranslationToTextField(
+      'translated', 'owned text', 'field', 'owned-toast', null, notifier, ownership,
+    );
+    await vi.waitFor(() => expect(resolveMode).toBeTypeOf('function'));
+    resolveMode(true);
+    await expect(application).resolves.toMatchObject({ applied: false, mode: 'stale' });
+    expect(notifier.dismiss).not.toHaveBeenCalled();
+    expect(mocks.applyTranslation).not.toHaveBeenCalled();
+    ownedTarget.remove();
+  });
+
   it('rejects an owned input that becomes ineligible while replacement mode is pending', async () => {
     const ownedTarget = document.createElement('input');
     ownedTarget.type = 'text';
@@ -1000,7 +1174,7 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     expect(mocks.pendingTranslationData.get(target)).toBeUndefined();
   });
 
-  it('preserves a clipboard failure notification after the two-second dismissal window', async () => {
+  it('keeps the owned status toast live through clipboard failure and adopts it for the error', async () => {
     vi.useFakeTimers();
     try {
       let rejectWrite;
@@ -1026,7 +1200,7 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
       );
 
       await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-      expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+      expect(mocks.dismiss).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2001);
       rejectWrite(new Error('clipboard write failed'));
 
@@ -1042,7 +1216,7 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
         'Clipboard failed',
         { type: 'error', duration: 4000 }
       );
-      expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+      expect(mocks.dismiss).not.toHaveBeenCalled();
       expect(mocks.clearPendingTranslationData).toHaveBeenCalledWith('delayed-copy-toast', ownership);
     } finally {
       vi.useRealTimers();

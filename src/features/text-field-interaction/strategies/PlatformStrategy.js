@@ -122,19 +122,32 @@ export default class PlatformStrategy {
     return;
   }
 
-  handleFieldError(errorName, platformName) {
+  handleFieldError(errorName, platformName, fieldNotificationContext = null) {
     const errorMap = {
       FIELD_NOT_FOUND: `لطفا روی فیلد متن ${platformName} کلیک کنید`,
       CLIPBOARD_ERROR: "خطای دسترسی به کلیپبورد",
     };
 
     if (this.notifier) {
-      this.notifier.show(errorMap[errorName], "warning");
+      if (fieldNotificationContext) this.notifier.setFieldNotificationContext?.(fieldNotificationContext);
+      try {
+        if (fieldNotificationContext?.notificationId) {
+          this.notifier.update(fieldNotificationContext.notificationId, errorMap[errorName], {
+            type: 'warning',
+            duration: 4000,
+          });
+        } else {
+          this.notifier.show(errorMap[errorName], "warning");
+        }
+      } finally {
+        if (fieldNotificationContext) this.notifier.setFieldNotificationContext?.(null);
+      }
     }
     if (this.errorHandler) {
       this.errorHandler.handle(new Error(errorName), {
         type: ErrorTypes.UI,
         context: "platform-strategy-field-error",
+        showToast: false,
       });
     } else {
       throw new Error(errorName);

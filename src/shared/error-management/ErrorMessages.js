@@ -91,7 +91,9 @@ export async function getErrorMessage(type, skipI18n = false) {
   }
 
   try {
-    const translationKey = type?.startsWith("ERRORS_") ? type : `ERRORS_${type}`;
+    const translationKey = type === ErrorTypes.TRANSLATION_FAILED
+      ? "mobile_page_unknown_error"
+      : (type?.startsWith("ERRORS_") ? type : `ERRORS_${type}`);
     const { getTranslationString } = await utilsFactory.getI18nUtils();
 
     const msg = await ExtensionContextManager.safeI18nOperation(

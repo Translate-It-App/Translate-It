@@ -616,6 +616,37 @@ describe('TextFieldIconManager', () => {
       expect(spy).toHaveBeenCalledWith(el);
     });
 
+    it('does not add top-frame presentation for returned Field failures', async () => {
+      const { translateFieldViaSmartHandler } = await import('@/handlers/smartTranslationIntegration.js');
+      translateFieldViaSmartHandler.mockResolvedValue({ success: false, error: 'No valid target element found' });
+
+      await manager.executeTranslation({
+        targetElement: Object.assign(document.createElement('textarea'), { value: 'hello' }),
+      });
+
+      expect(mockErrorHandler.handle).not.toHaveBeenCalled();
+    });
+
+    it('keeps returned Field cancellation silent in an iframe', async () => {
+      const { translateFieldViaSmartHandler } = await import('@/handlers/smartTranslationIntegration.js');
+      const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+      Object.defineProperty(window, 'top', { configurable: true, value: {} });
+      translateFieldViaSmartHandler.mockResolvedValue({
+        success: false,
+        cancelled: true,
+        fieldNotificationContext: { documentToken: 'doc', operationId: 'op' },
+      });
+
+      try {
+        await manager.executeTranslation({
+          targetElement: Object.assign(document.createElement('textarea'), { value: 'hello' }),
+        });
+        expect(mockErrorHandler.handle).not.toHaveBeenCalled();
+      } finally {
+        if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      }
+    });
+
     it('sends only the selected substring with its request-time range (selection scope)', async () => {
       const { translateFieldViaSmartHandler } = await import('@/handlers/smartTranslationIntegration.js');
 

@@ -112,12 +112,26 @@ export class TextFieldIconManager extends ResourceTracker {
       const snapshot = captureFieldTranslationSource(element);
       if (snapshot.sensitive) return;
 
-      await translateFieldViaSmartHandler({
+      const translationResult = await translateFieldViaSmartHandler({
         text: snapshot.text,
         target: element,
         selectionRange: snapshot.selectionRange,
         sourceSnapshot: snapshot.sourceSnapshot,
       });
+      if (window !== window.top && translationResult?.success === false && !translationResult.cancelled
+          && !translationResult.notificationHandled && translationResult.fieldNotificationContext) {
+        const { ErrorHandler } = await import('@/shared/error-management/ErrorHandler.js');
+        await ErrorHandler.getInstance().handle(
+          new Error(translationResult.error || 'Field application failed'),
+          {
+            context: 'text-field-icon-execution',
+            showToast: true,
+            ...(window !== window.top && translationResult.fieldNotificationContext
+              ? { fieldNotificationContext: translationResult.fieldNotificationContext }
+              : {}),
+          },
+        );
+      }
       
       this.cleanupElement(element);
     } catch (error) {
@@ -140,13 +154,24 @@ export class TextFieldIconManager extends ResourceTracker {
           context: 'text-field-icon-execution',
           showToast: true,
           type: presentation.canonicalType || presentation.displayError.type,
+          ...(window !== window.top && error.fieldNotificationContext
+            ? {
+              fieldNotificationContext: {
+                ...error.fieldNotificationContext,
+                displayMessage: presentation.displayError.message,
+              },
+            }
+            : {}),
         }).catch(() => {});
         return;
       }
 
       errorHandler.handle(error, {
         context: 'text-field-icon-execution',
-        showToast: true
+        showToast: true,
+        ...(window !== window.top && error?.fieldNotificationContext
+          ? { fieldNotificationContext: error.fieldNotificationContext }
+          : {}),
       }).catch(() => {});
     }
   }

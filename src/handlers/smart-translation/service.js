@@ -11,6 +11,8 @@ import { getTranslationString } from "@/utils/i18n/i18n.js";
 import { getScopedLogger } from "@/shared/logging/logger.js";
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { MessageActions } from "@/shared/messaging/core/MessageActions.js";
+import browser from 'webextension-polyfill';
+import { getDocumentIdentity } from '@/core/content-scripts/DocumentIdentity.js';
 import { safeSendMessage } from "@/shared/messaging/core/UnifiedMessaging.js";
 import { isContextError, isValidSync } from "@/core/contextCore.js";
 import { handleContextError } from "@/core/contextErrorHandler.js";
@@ -23,6 +25,7 @@ import {
   clearPendingTranslationData, 
   clearPendingNotificationData, 
   pendingTranslationByToastId,
+  getOwnedFieldNotificationContext,
   beginFieldTranslationRequest,
   isCurrentFieldTranslationRequest,
   releaseFieldTranslationRequest,
@@ -40,6 +43,7 @@ import {
 } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 import { translationRequestTracker } from '@/core/services/translation/TranslationRequestTracker.js';
 
+let fieldDocumentProbeRegistered = false;
 const logger = getScopedLogger(LOG_COMPONENTS.TRANSLATION, 'SmartTranslationService');
 
 function terminalizeFieldRequest(ownership, outcome, details = {}) {
@@ -114,6 +118,22 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
   const { ownership, previous } = beginFieldTranslationRequest(target);
   const inheritedState = previous?.supersededState || previous || null;
   ownership.supersededState = inheritedState;
+  const randomToken = () => globalThis.crypto?.randomUUID?.()
+    || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const documentToken = getDocumentIdentity();
+  ownership.notificationOperationId = inheritedState?.notificationOperationId || randomToken();
+  ownership.notificationRevision = inheritedState?.notificationRevision || 0;
+  const fieldNotificationContext = (notificationId = currentToastId) => ({
+    documentToken,
+    operationId: ownership.notificationOperationId,
+    owner: ownership,
+    notificationId,
+  });
+  localNotificationManager.setFieldNotificationContext?.({
+    documentToken,
+    operationId: ownership.notificationOperationId,
+    owner: ownership,
+  });
   const isCurrent = () => isCurrentFieldTranslationRequest(target, ownership);
   let currentToastId = null;
   let timerId = null;
@@ -146,7 +166,9 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     clearPendingTranslationData(currentToastId, ownership);
     const error = 'No valid target element found';
     terminalizeFieldRequest(ownership, 'failed', { error });
-    return { success: false, error };
+    const result = { success: false, error };
+    Object.defineProperty(result, 'fieldNotificationContext', { value: fieldNotificationContext(currentToastId) });
+    return result;
   };
   const failForInvalidSource = () => {
     if (!isCurrent()) return null;
@@ -155,10 +177,20 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     clearPendingTranslationData(currentToastId, ownership);
     const error = 'Field source changed before translation';
     terminalizeFieldRequest(ownership, 'failed', { error });
-    return { success: false, error };
+    const result = { success: false, error };
+    Object.defineProperty(result, 'fieldNotificationContext', { value: fieldNotificationContext(currentToastId) });
+    return result;
   };
 
   try {
+    if (!fieldDocumentProbeRegistered) {
+      browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+        if (message?.action !== MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE) return undefined;
+        sendResponse({ documentToken: getDocumentIdentity() });
+        return true;
+      });
+      fieldDocumentProbeRegistered = true;
+    }
     terminalizeFieldRequest(previous, 'replacement');
 
     const mode = TranslationMode.Field;
@@ -182,7 +214,10 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     ownership.messageId = messageId;
     
     if (!currentToastId) {
-      currentToastId = localNotificationManager.showStatus(translatingMessage, { id: `status-${Date.now()}` });
+      const statusId = window === window.top
+        ? `status-${Date.now()}`
+        : `field-${window.__translateItDocumentIdentityToken}-${ownership.notificationOperationId}`;
+      currentToastId = localNotificationManager.showStatus(translatingMessage, { id: statusId });
     } else {
       // If we are reusing a toast, we MUST clear its "completed" status 
       // so the new result isn't blocked by applyTranslationToTextField
@@ -333,11 +368,15 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
         return cancelForSensitiveTarget(false) || { success: false, error: 'No valid target element found' };
       } else {
         terminalizeFieldRequest(ownership, 'failed', { error: applicationResult?.error || 'Field application failed' });
-        return {
+        const failedResult = {
           success: false,
           error: applicationResult?.error || 'Field application failed',
           notificationHandled: applicationResult?.notificationHandled === true,
         };
+        Object.defineProperty(failedResult, 'fieldNotificationContext', {
+          value: fieldNotificationContext(currentToastId),
+        });
+        return failedResult;
       }
     } else if (messageResult && messageResult.success === false) {
       if (!isCurrent()) return;
@@ -348,6 +387,7 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
       // Small delay to ensure status toast dismissal is processed before error toast appears
       await new Promise(r => setTimeout(r, 10));
 
+      if (!isCurrent()) return;
       const requestError = messageResult.error || 'Translation request failed';
       terminalizeFieldRequest(ownership, 'failed', { error: requestError });
       if (messageResult.error) {
@@ -404,6 +444,16 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
        localNotificationManager.dismiss(currentToastId);
        // Small delay to ensure status toast dismissal is processed
        await new Promise(r => setTimeout(r, 10));
+       if (!isCurrent()) return;
+    }
+
+    if (!isCancellation && errorForCaller && typeof errorForCaller === 'object') {
+      try {
+        Object.defineProperty(errorForCaller, 'fieldNotificationContext', {
+          configurable: true,
+          value: fieldNotificationContext(),
+        });
+      } catch { /* immutable errors retain their established behavior */ }
     }
 
     if (currentToastId || !inheritedState) {
@@ -443,6 +493,15 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
  */
 export async function applyTranslationToTextField(translatedText, originalText, translationMode, toastId, messageId, notifier = null, ownership = null) {
   const localNotifier = notifier || new NotificationManager();
+  const notificationContext = ownership?.notificationOperationId
+    ? {
+      documentToken: window.__translateItDocumentIdentityToken,
+      operationId: ownership.notificationOperationId,
+      owner: ownership,
+      notificationId: toastId,
+    }
+    : getOwnedFieldNotificationContext(toastId);
+  if (notificationContext) localNotifier.setFieldNotificationContext?.(notificationContext);
   logger.info('Applying translation to text field', { toastId, messageId });
 
   try {
@@ -539,7 +598,6 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
     const fieldSource = getFieldSourceScope(selectionRange, sourceSnapshot);
     const tabId = pendingData?.tabId || null;
 
-    if (toastId) notifier.dismiss(toastId);
     clearPendingNotificationData('success', ownership);
     
     const isDictionaryMode = mode === TranslationMode.Dictionary_Translation || mode === TranslationMode.LEGACY_DICTIONARY;
@@ -562,15 +620,16 @@ async function processTranslationToTextFieldInternal(translatedText, originalTex
     }
     
     if (isDictionaryMode) {
+      if (toastId) notifier.dismiss(toastId);
       clearPendingTranslationData(toastId, ownership);
       return { applied: true, mode: TranslationMode.Dictionary_Translation };
     }
     
     const isReplaceMode = await determineReplaceMode(mode, platform);
-
     if (ownership && !isCurrentFieldTranslationRequest(ownership.target, ownership)) {
       return { applied: false, mode: 'stale' };
     }
+    if (isReplaceMode && toastId) notifier.dismiss(toastId);
     if (ownership && !isValidOwnedTarget(target)) {
       if (isCurrentFieldTranslationRequest(ownership.target, ownership) && isSensitiveTextField(target)) {
         throw Object.assign(new Error('Sensitive field'), { reason: 'sensitive-field' });
@@ -677,7 +736,7 @@ async function copyToClipboard(text, toastId, notifier, ownership = null, target
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)
     )) return;
-    const successMessage = await getTranslationString("STATUS_SMARTTRANSLATE_COPIED") || "متن ترجمه شده در حافظه کپی شد";
+    const successMessage = await getTranslationString("STATUS_SMARTTRANSLATE_COPIED") || "Translation copied to clipboard.";
     if (ownership && (
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)
@@ -685,7 +744,7 @@ async function copyToClipboard(text, toastId, notifier, ownership = null, target
     if (toastId) notifier.update(toastId, successMessage, { type: 'success', duration: 4000 });
     else notifier.show(successMessage, 'success');
   } catch (error) {
-    const errorMessage = await getTranslationString("STATUS_SMART_TRANSLATE_COPY_ERROR") || "خطا در کپی کردن متن";
+    const errorMessage = await getTranslationString("STATUS_SMART_TRANSLATE_COPY_ERROR") || "Failed to copy translation to clipboard.";
     if (ownership && (
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)

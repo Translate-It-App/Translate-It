@@ -315,6 +315,7 @@ class LifecycleManager {
       [MessageActions.PAGE_TRANSLATE_STOP_AUTO]: Handlers.handlePageTranslation, // NEW
       [MessageActions.PAGE_TRANSLATION_FRAME_LIFECYCLE]: Handlers.handlePageTranslation,
       [MessageActions.MOUSE_HOVER_FRAME_EVENT]: Handlers.handleMouseHoverFrameEvent,
+      [MessageActions.FIELD_NOTIFICATION_RELAY]: Handlers.handleFieldNotificationRelay,
       [MessageActions.MOUSE_HOVER_FRAME_FEEDBACK]: Handlers.handleMouseHoverFrameFeedback,
 
       // Sidepanel handlers

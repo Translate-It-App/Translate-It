@@ -100,7 +100,7 @@ function setupFrames(frameResults, { activeTabId = 42 } = {}) {
     url: frameId === 0 ? 'https://example.com' : `https://frame-${frameId}.example`,
   }));
   browser.tabs.sendMessage.mockImplementation((_tabId, _message, { frameId }) => {
-    if (_message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+    if (_message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
       return Promise.resolve({ documentToken: frameId === 0 ? 'top-document-token' : `frame-${frameId}-document-token` });
     }
     const frame = frameResults.find(candidate => candidate.frameId === frameId);
@@ -310,7 +310,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     ]);
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, options = {}) => {
       const frameId = options.frameId ?? 0;
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return { documentToken: frameTokens[frameId] };
       }
       if (message.action === MessageActions.PAGE_TRANSLATE) {
@@ -501,7 +501,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
       { frameId: 7, url: 'https://frame.example' },
     ]);
     browser.tabs.sendMessage.mockImplementation((_tabId, message, options) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
         ? Promise.resolve({
           documentToken: options.frameId === 0 ? 'top-document-token' : 'child-probe-token',
         })
@@ -587,7 +587,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
       url: frameId === 0 ? 'https://example.com' : 'https://child.example/',
     }));
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
         ? { documentToken: frameId === 0 ? 'top-document-token' : 'child-document-token' }
         : { success: true }
     ));
@@ -624,7 +624,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     const previousEpoch = ticket.navigationCursor.documentEpoch;
     await pageNavigationTracker.committed(42, 7, 'https://child.example/');
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
         ? { documentToken: frameId === 0 ? 'top-document-token' : 'replacement-document-token' }
         : { success: true }
     ));
@@ -662,7 +662,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     }));
     let rejectFirst = true;
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return { documentToken: frameId === 0 ? 'top-document-token' : 'child-document-token' };
       }
       if (message.action === MessageActions.PAGE_TRANSLATE && rejectFirst) {
@@ -718,7 +718,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     }));
     let releaseStart;
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return { documentToken: frameId === 0 ? 'top-document-token' : 'child-document-token' };
       }
       return new Promise(resolve => { releaseStart = resolve; });
@@ -771,7 +771,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     }));
     let provisionalAtAdmission;
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return { documentToken: frameId === 0 ? 'top-document-token' : 'late-child-document-token' };
       }
       if (message.action === MessageActions.PAGE_TRANSLATE && message.data?.hasManualContinuity) {
@@ -850,7 +850,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     const sendMessage = browser.tabs.sendMessage.getMockImplementation();
     let heldTopProbe = true;
     browser.tabs.sendMessage.mockImplementation((...args) => {
-      if (heldTopProbe && args[1].action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && args[2]?.frameId === 0) {
+      if (heldTopProbe && args[1].action === MessageActions.DOCUMENT_IDENTITY_PROBE && args[2]?.frameId === 0) {
         heldTopProbe = false;
         return topProbe;
       }
@@ -894,10 +894,10 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     const sendMessage = browser.tabs.sendMessage.getMockImplementation();
     let heldTopProbe = true;
     browser.tabs.sendMessage.mockImplementation((...args) => {
-      if (args[1].action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && args[2]?.frameId === 7) {
+      if (args[1].action === MessageActions.DOCUMENT_IDENTITY_PROBE && args[2]?.frameId === 7) {
         return Promise.resolve({ documentToken: childToken });
       }
-      if (heldTopProbe && args[1].action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      if (heldTopProbe && args[1].action === MessageActions.DOCUMENT_IDENTITY_PROBE
           && args[2]?.frameId === 0) {
         heldTopProbe = false;
         return topProbe;
@@ -918,7 +918,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     releaseTopProbe({ documentToken: 'top-document-token' });
     await expect(start).resolves.toMatchObject({ success: true });
     await vi.waitFor(() => expect(browser.tabs.sendMessage.mock.calls.filter(([, message, options]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && options?.frameId === 7
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE && options?.frameId === 7
     )).length).toBeGreaterThan(1));
     expect(browser.tabs.sendMessage.mock.calls.some(([, message, options]) => (
       message.action === MessageActions.PAGE_TRANSLATE && options?.frameId === 7
@@ -937,11 +937,11 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     browser.tabs.sendMessage.mockImplementation((...args) => {
       const action = args[1].action;
       const frameId = args[2]?.frameId;
-      if (action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && frameId === 0) {
+      if (action === MessageActions.DOCUMENT_IDENTITY_PROBE && frameId === 0) {
         topProbeCount += 1;
         if (topProbeCount === 1) return startProbe;
       }
-      if (action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && frameId === 7 && !heldChildProbe) {
+      if (action === MessageActions.DOCUMENT_IDENTITY_PROBE && frameId === 7 && !heldChildProbe) {
         heldChildProbe = true;
         return childProbe;
       }
@@ -984,7 +984,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     let topProbeCount = 0;
     const send = browser.tabs.sendMessage.getMockImplementation();
     browser.tabs.sendMessage.mockImplementation((...args) => {
-      if (args[1].action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && args[2]?.frameId === 0) {
+      if (args[1].action === MessageActions.DOCUMENT_IDENTITY_PROBE && args[2]?.frameId === 0) {
         topProbeCount += 1;
         if (topProbeCount === 1) return new Promise(resolve => { releaseProbeA = resolve; });
         if (topProbeCount === 3) return new Promise(resolve => { releaseProbeB = resolve; });
@@ -1029,7 +1029,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
       url: frameId === 0 ? 'https://example.com' : 'https://child.example/',
     }));
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
         ? { documentToken: frameId === 0 ? 'top-document-token' : 'child-document-token' }
         : { success: true }
     ));
@@ -1085,7 +1085,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
     const sendMessage = browser.tabs.sendMessage.getMockImplementation();
     let holdFirstTopProbe = true;
     browser.tabs.sendMessage.mockImplementation((...args) => {
-      if (holdFirstTopProbe && args[1].action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      if (holdFirstTopProbe && args[1].action === MessageActions.DOCUMENT_IDENTITY_PROBE
           && args[2]?.frameId === 0) {
         holdFirstTopProbe = false;
         return topProbe;
@@ -1236,7 +1236,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
       url: frameId === 0 ? 'https://example.com' : 'https://child.example/',
     }));
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return { documentToken: frameId === 0 ? 'top-document-token' : 'child-document-token' };
       }
       if (message.action === MessageActions.PAGE_TRANSLATE && message.data?.origin === 'manual-frame') {
@@ -1290,7 +1290,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
   it('fails the initial manual start closed when the top document cannot answer its identity probe', async () => {
     setupFrames([{ frameId: 0, response: { success: true } }]);
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE ? undefined : { success: true }
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE ? undefined : { success: true }
     ));
 
     await expect(handlePageTranslation({ action: MessageActions.PAGE_TRANSLATE, data: {} }, sender))
@@ -1361,7 +1361,7 @@ describe('PAGE_TRANSLATE producer cursor admission', () => {
       let topProbeCount = 0;
       let releaseFinalProbe;
       browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
-        if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+        if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
           if (frameId === 0 && ++topProbeCount === 2) {
             return new Promise(resolve => { releaseFinalProbe = resolve; });
           }
@@ -1698,7 +1698,7 @@ describe('manual SPA continuity grant and revocation', () => {
     let translateCount = 0;
     browser.tabs.sendMessage.mockImplementation((_tabId, message, options = {}) => {
       const frameId = options.frameId ?? 0;
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return Promise.resolve({ documentToken: frameId === 0 ? 'top-document-token' : 'frame-7-document-token' });
       }
       if (message.action === MessageActions.PAGE_TRANSLATE && ++translateCount === 1) {
@@ -1802,7 +1802,7 @@ describe('manual SPA continuity grant and revocation', () => {
     ]);
     browser.tabs.sendMessage.mockImplementation((_tabId, message, options = {}) => {
       const frameId = options.frameId ?? 0;
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         if (frameId === 0 && holdOldTopProbe) {
           holdOldTopProbe = false;
           return new Promise(resolve => { resolveOldTopProbe = resolve; });
@@ -1871,7 +1871,7 @@ describe('manual SPA continuity grant and revocation', () => {
     let replacementId;
     let replacementRevision;
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return { documentToken: 'top-document-token' };
       }
       if (message.action === MessageActions.PAGE_TRANSLATE) {
@@ -1924,7 +1924,7 @@ describe('manual SPA continuity grant and revocation', () => {
       { frameId: 7, response: { success: true } },
     ]);
     browser.tabs.sendMessage.mockImplementation((_tabId, message, options) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return Promise.resolve({
           documentToken: options.frameId === 0 ? 'top-document-token' : 'child-document-token',
         });
@@ -1997,7 +1997,7 @@ describe('manual SPA continuity grant and revocation', () => {
       let resolveStart;
       let startMessage;
       browser.tabs.sendMessage.mockImplementation((_tabId, message) => (
-        message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+        message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
           ? { documentToken: 'top-document-token' }
           : message.action === MessageActions.PAGE_TRANSLATE
             ? (startMessage = message, new Promise(resolve => { resolveStart = resolve; }))
@@ -2037,7 +2037,7 @@ describe('manual SPA continuity grant and revocation', () => {
       let resolveStart;
       let startMessage;
       browser.tabs.sendMessage.mockImplementation((_tabId, message, options) => {
-        if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+        if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
           return { documentToken: options.frameId === 7 ? 'frame-7-document-token' : 'top-document-token' };
         }
         if (message.action === MessageActions.PAGE_TRANSLATE && options.frameId === 0) {
@@ -2082,7 +2082,7 @@ describe('manual SPA continuity grant and revocation', () => {
       setupFrames([{ frameId: 0, response: { success: true } }]);
       let resolveStart;
       browser.tabs.sendMessage.mockImplementation((_tabId, message) => {
-        if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) return { documentToken: 'top-document-token' };
+        if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) return { documentToken: 'top-document-token' };
         if (message.action === MessageActions.PAGE_TRANSLATE) return new Promise(resolve => { resolveStart = resolve; });
         return { success: true };
       });
@@ -2105,7 +2105,7 @@ describe('manual SPA continuity grant and revocation', () => {
     setupFrames([{ frameId: 0, response: null }]);
     let resolveStart;
     browser.tabs.sendMessage.mockImplementation((_tabId, message) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return Promise.resolve({ documentToken: 'top-document-token' });
       }
       if (message.action === MessageActions.PAGE_TRANSLATE) {
@@ -2125,7 +2125,7 @@ describe('manual SPA continuity grant and revocation', () => {
     setupFrames([{ frameId: 0, response: { success: true } }]);
     let releaseTopProbe;
     browser.tabs.sendMessage.mockImplementation((_tabId, message) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return new Promise(resolve => { releaseTopProbe = () => resolve({ documentToken: 'top-document-token' }); });
       }
       return Promise.resolve({ success: true });
@@ -2155,7 +2155,7 @@ describe('manual SPA continuity grant and revocation', () => {
       return Promise.resolve();
     });
     browser.tabs.sendMessage.mockImplementation((_tabId, message) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
         ? Promise.resolve({ documentToken: 'top-document-token' })
         : Promise.resolve({ success: true })
     ));
@@ -2191,7 +2191,7 @@ describe('manual SPA continuity grant and revocation', () => {
       let resolveFirstStart;
       let translateCount = 0;
       browser.tabs.sendMessage.mockImplementation((_tabId, message, options = {}) => {
-        if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) return { documentToken: 'top-document-token' };
+        if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) return { documentToken: 'top-document-token' };
         if (message.action === MessageActions.PAGE_TRANSLATE) {
           translateCount += 1;
         return translateCount === 1
@@ -2956,7 +2956,7 @@ describe('handlePageTranslation target tab ownership', () => {
       let firstProbe = true;
       const send = browser.tabs.sendMessage.getMockImplementation();
       browser.tabs.sendMessage.mockImplementation((...args) => {
-        if (firstProbe && args[1].action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+        if (firstProbe && args[1].action === MessageActions.DOCUMENT_IDENTITY_PROBE
             && args[2]?.frameId === 0) {
           firstProbe = false;
           return new Promise(resolve => { releaseProbe = resolve; });
@@ -2990,7 +2990,7 @@ describe('handlePageTranslation target tab ownership', () => {
       const send = browser.tabs.sendMessage.getMockImplementation();
       let holdProbe = true;
       browser.tabs.sendMessage.mockImplementation((...args) => {
-        if (holdProbe && args[1].action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+        if (holdProbe && args[1].action === MessageActions.DOCUMENT_IDENTITY_PROBE
             && args[2]?.frameId === 0) {
           holdProbe = false;
           return topProbe;
@@ -3670,7 +3670,7 @@ describe('bounded frame command response deadline', () => {
     };
     browser.webNavigation.getFrame.mockImplementation(async ({ frameId }) => identityFor(frameId));
     browser.tabs.sendMessage.mockImplementation(async (_tabId, message, { frameId }) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         const probe = getFrameHandler(frameId)?.probeDeferred;
         const probeError = getFrameHandler(frameId)?.probeError;
         if (probeError) throw probeError;
@@ -3858,7 +3858,7 @@ describe('bounded frame command response deadline', () => {
     ]);
     const initial = handlePageTranslation({ action: MessageActions.PAGE_TRANSLATE, data: {} }, sender);
     await vi.waitFor(() => expect(browser.tabs.sendMessage.mock.calls.some(([, message, options]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && options.frameId === 7
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE && options.frameId === 7
     ))).toBe(true));
 
     const ready = handlePageTranslation({
@@ -3887,7 +3887,7 @@ describe('bounded frame command response deadline', () => {
     ]);
     const initial = handlePageTranslation({ action: MessageActions.PAGE_TRANSLATE, data: {} }, sender);
     await vi.waitFor(() => expect(browser.tabs.sendMessage.mock.calls.some(([, message, options]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && options.frameId === 7
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE && options.frameId === 7
     ))).toBe(true));
 
     await vi.waitFor(() => expect(browser.tabs.sendMessage.mock.calls.some(([, message, options]) => (
@@ -3967,14 +3967,14 @@ describe('bounded frame command response deadline', () => {
 
     child.probeDeferred = readyProbe;
     const probeCount = browser.tabs.sendMessage.mock.calls.filter(([, message, options]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && options.frameId === 7
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE && options.frameId === 7
     )).length;
     const ready = handlePageTranslation({
       action: MessageActions.PAGE_TRANSLATE_FRAME_READY,
       data: { documentToken: 'frame-7-token' },
     }, { ...sender, frameId: 7 });
     await vi.waitFor(() => expect(browser.tabs.sendMessage.mock.calls.filter(([, message, options]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && options.frameId === 7
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE && options.frameId === 7
     ))).toHaveLength(probeCount + 1));
 
     child.probeDeferred = null;
@@ -4108,7 +4108,7 @@ describe('bounded frame command response deadline', () => {
     await expect(pageNavigationTracker.getManualContinuity(42)).resolves.toBeNull();
 
     browser.tabs.sendMessage.mockImplementation((tabId, message, options) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
           && options.frameId === 0 && holdSuccessorTopProbe) {
         holdSuccessorTopProbe = false;
         successorTopProbeStarted.resolve();
@@ -4376,7 +4376,7 @@ describe('bounded frame command response deadline', () => {
 
     const originalSend = browser.tabs.sendMessage.getMockImplementation();
     browser.tabs.sendMessage.mockImplementation((tabId, message, options) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
           && options.frameId === 0 && holdSuccessorTopProbe) {
         holdSuccessorTopProbe = false;
         successorTopProbeStarted.resolve();
@@ -4385,12 +4385,12 @@ describe('bounded frame command response deadline', () => {
       return originalSend(tabId, message, options);
     });
     const frameProbeCount = browser.tabs.sendMessage.mock.calls.filter(([, message, options]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && options.frameId === 7
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE && options.frameId === 7
     )).length;
     const successorStart = handlePageTranslation({ action: MessageActions.PAGE_TRANSLATE, data: {} }, sender);
     await successorTopProbeStarted.promise;
     await vi.waitFor(() => expect(browser.tabs.sendMessage.mock.calls.filter(([, message, options]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE && options.frameId === 7
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE && options.frameId === 7
     )).length).toBeGreaterThan(frameProbeCount));
 
     releaseDynamicGrantRead.resolve();
@@ -5172,7 +5172,7 @@ describe('bounded frame command response deadline', () => {
     const pendingResponse = deferred();
     setupBoundedFrames([{ frameId: 0, run: () => pendingResponse.promise }]);
     browser.tabs.sendMessage.mockImplementation(async (tabId, message, { frameId }) => {
-      if (message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE) {
+      if (message.action === MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return { documentToken: 'top-document-token' };
       }
       if (message.action === MessageActions.PAGE_TRANSLATE && message.data?.hasManualContinuity) {
@@ -5206,7 +5206,7 @@ describe('bounded frame command response deadline', () => {
     await vi.waitFor(() => expect(browser.tabs.sendMessage).toHaveBeenCalled());
     await vi.advanceTimersByTimeAsync(0);
     const probesBeforeAck = browser.tabs.sendMessage.mock.calls.filter(([, message]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
     )).length;
     pendingResponse.resolve({ success: true });
     await vi.advanceTimersByTimeAsync(0);
@@ -5217,7 +5217,7 @@ describe('bounded frame command response deadline', () => {
     expect(confirmed.acceptedAttemptIds).toEqual({ 0: grant.attemptId });
     expect(confirmed.acceptedAttemptRevisions).toEqual({ 0: String(grant.attemptRevision) });
     expect(browser.tabs.sendMessage.mock.calls.filter(([, message]) => (
-      message.action === MessageActions.PAGE_TRANSLATE_FRAME_PROBE
+      message.action === MessageActions.DOCUMENT_IDENTITY_PROBE
     ))).toHaveLength(probesBeforeAck);
   });
 

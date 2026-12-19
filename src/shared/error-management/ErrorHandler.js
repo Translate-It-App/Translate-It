@@ -203,6 +203,7 @@ export class ErrorHandler {
       }
 
       if (isSilentError(type)) return err;
+      if (meta.fieldNotificationContext?.owner?.replaced) return err;
 
       // Notify UI
       if (enhancedMeta.showInUI) {
@@ -219,7 +220,7 @@ export class ErrorHandler {
 
       // Show Toast
       if (enhancedMeta.showToast) {
-        this._notifyUser(msg, type, enhancedMeta);
+        await this._notifyUser(msg, type, enhancedMeta);
       }
       
       return err;
@@ -344,20 +345,43 @@ export class ErrorHandler {
     }
   }
 
-  _notifyUser(message, type, options = {}) {
-    if (!message || typeof message !== 'string' || this.displayedErrors.has(message)) return;
+  async _notifyUser(message, type, options = {}) {
+    const fieldContext = options.fieldNotificationContext;
+    let notificationMessage = message;
+    if (fieldContext) {
+      notificationMessage = typeof fieldContext.displayMessage === 'string'
+        ? fieldContext.displayMessage
+        : await getErrorMessage(ErrorTypes.TRANSLATION_FAILED);
+      if (fieldContext.owner?.replaced) return;
+    }
+    const deduplicationKey = fieldContext
+      ? `${fieldContext.documentToken}:${fieldContext.operationId}:${notificationMessage}`
+      : message;
+    if (!notificationMessage || typeof notificationMessage !== 'string' || this.displayedErrors.has(deduplicationKey)) return;
 
     const toastType = getErrorToastType(type);
-    
-    this.notifier.show(message, toastType, options.duration, {
-      persistent: options.persistent || false,
-      actions: options.actions || []
-    });
+    if (fieldContext) this.notifier.setFieldNotificationContext?.(fieldContext);
+    try {
+      if (fieldContext?.notificationId) {
+        this.notifier.update(fieldContext.notificationId, notificationMessage, {
+          type: toastType,
+          duration: options.duration,
+          persistent: options.persistent || false,
+        });
+      } else {
+        this.notifier.show(notificationMessage, toastType, options.duration, {
+          persistent: options.persistent || false,
+          actions: options.actions || []
+        });
+      }
+    } finally {
+      if (fieldContext) this.notifier.setFieldNotificationContext?.(null);
+    }
 
-    this.displayedErrors.add(message);
+    this.displayedErrors.add(deduplicationKey);
     
     if (!options.persistent) {
-      setTimeout(() => this.displayedErrors.delete(message), (options.duration || 5500) + 500);
+      setTimeout(() => this.displayedErrors.delete(deduplicationKey), (options.duration || 5500) + 500);
     }
   }
 }

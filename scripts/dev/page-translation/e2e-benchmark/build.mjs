@@ -326,7 +326,7 @@ export async function buildBenchmarkExtension({ outputDir, mode = 'legacy', brow
       if (stage === 'start' && this.holdStart && !this.heldStart) {
         this.heldStart = true;
         events.push({ stage: 'start-held', message, startedAt,
-          documentToken: globalThis.__translateItPageDocumentToken ?? null });
+          documentToken: globalThis.__translateItDocumentIdentityToken ?? null });
         await new Promise((resolve, reject) => {
           this.releaseStart = resolve;
           this.abortStart = reject;
@@ -336,11 +336,11 @@ export async function buildBenchmarkExtension({ outputDir, mode = 'legacy', brow
       try {
         const response = await Reflect.apply(send, receiver, [message]);
         events.push({ stage, message, response, startedAt, settledAt: performance.now(),
-          documentToken: globalThis.__translateItPageDocumentToken ?? null });
+          documentToken: globalThis.__translateItDocumentIdentityToken ?? null });
         return response;
       } catch (error) {
         events.push({ stage, message, error: { name: error?.name ?? 'Error', message: error?.message ?? String(error) },
-          startedAt, settledAt: performance.now(), documentToken: globalThis.__translateItPageDocumentToken ?? null });
+          startedAt, settledAt: performance.now(), documentToken: globalThis.__translateItDocumentIdentityToken ?? null });
         throw error;
       }
     },

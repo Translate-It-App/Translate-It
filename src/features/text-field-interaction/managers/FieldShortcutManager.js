@@ -243,6 +243,9 @@ export class FieldShortcutManager {
               type: ErrorTypes.TRANSLATION_FAILED,
               context: 'ctrl-slash-shortcut',
               showToast: true,
+              ...(window !== window.top && translationResult.fieldNotificationContext
+                ? { fieldNotificationContext: translationResult.fieldNotificationContext }
+                : {}),
             }
           );
         }
@@ -290,7 +293,15 @@ export class FieldShortcutManager {
         await errorHandler.handle(presentation.displayError, {
           context: 'ctrl-slash-shortcut',
           showToast: true,
-          type: presentation.canonicalType || presentation.displayError.type
+          type: presentation.canonicalType || presentation.displayError.type,
+          ...(window !== window.top && error.fieldNotificationContext
+            ? {
+              fieldNotificationContext: {
+                ...error.fieldNotificationContext,
+                displayMessage: presentation.displayError.message,
+              },
+            }
+            : {}),
         });
 
         return failure(presentation.displayError.message || 'Translation failed');
@@ -301,7 +312,10 @@ export class FieldShortcutManager {
       await errorHandler.handle(error, {
         type: ErrorTypes.TRANSLATION_FAILED,
         context: 'ctrl-slash-shortcut',
-        showToast: true
+        showToast: true,
+        ...(window !== window.top && error?.fieldNotificationContext
+          ? { fieldNotificationContext: error.fieldNotificationContext }
+          : {}),
       });
 
       return {

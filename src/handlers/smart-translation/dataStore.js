@@ -7,6 +7,11 @@ import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { translationRequestTracker } from '@/core/services/translation/TranslationRequestTracker.js';
 import { resourceTracker, messageSources, processedMessageIds } from './state.js';
 import { MAX_AGE, MAX_PROCESSED_MESSAGE_IDS } from './constants.js';
+import {
+  clearFieldNotificationOwner,
+  getFieldNotificationContextForToast,
+  setFieldNotificationOwner,
+} from './fieldNotificationOwnership.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.TRANSLATION, 'SmartTranslationDataStore');
 
@@ -21,6 +26,15 @@ export const fieldRequestOwners = new WeakMap();
 
 // Reference with toast ID as fallback
 export const pendingTranslationByToastId = new Map();
+
+export function getOwnedFieldNotificationContext(toastId) {
+  if (!toastId) return null;
+  const data = pendingTranslationByToastId.get(toastId);
+  const owner = data?.ownership;
+  if (!owner || owner.toastId !== toastId || !isCurrentFieldTranslationRequest(data.target, owner)
+      || !owner.notificationOperationId) return null;
+  return getFieldNotificationContextForToast(toastId);
+}
 
 /**
  * Clear compatibility state that still belongs to a superseded Field request.
@@ -39,6 +53,7 @@ export function cleanupSupersededFieldTranslationState(previousOwnership) {
 
   if (toastId && data && pendingTranslationByToastId.get(toastId) === data) {
     pendingTranslationByToastId.delete(toastId);
+    clearFieldNotificationOwner(toastId, previousOwnership);
   }
 
   if (window.pendingTranslationOwner === previousOwnership) {
@@ -110,6 +125,7 @@ export function releaseFieldTranslationRequest(target, ownership) {
   if (!isCurrentFieldTranslationRequest(target, ownership)) return false;
 
   fieldRequestOwners.delete(target);
+  clearFieldNotificationOwner(ownership.toastId, ownership);
   if (activeAbortControllers.get(target) === ownership.controller) {
     activeAbortControllers.delete(target);
   }
@@ -265,6 +281,14 @@ export function storePendingTranslationData(target, mode, platform, tabId, selec
 
   if (toastId) {
     pendingTranslationByToastId.set(toastId, data);
+    const documentToken = window.__translateItDocumentIdentityToken;
+    if (documentToken && ownership?.notificationOperationId) {
+      setFieldNotificationOwner(toastId, {
+        documentToken,
+        operationId: ownership.notificationOperationId,
+        owner: ownership,
+      });
+    }
   }
 
   if (messageId) {
@@ -398,11 +422,13 @@ export function clearPendingTranslationData(specificToastId, ownership = null) {
     const data = pendingTranslationByToastId.get(specificToastId);
     if (data && (!ownership || data.ownership === ownership) && !data.processed) {
       pendingTranslationByToastId.delete(specificToastId);
+      clearFieldNotificationOwner(specificToastId, ownership);
     }
   } else {
     for (const [toastId, data] of pendingTranslationByToastId.entries()) {
       if (!data.processed) {
         pendingTranslationByToastId.delete(toastId);
+        clearFieldNotificationOwner(toastId, data.ownership);
       }
     }
   }
@@ -411,6 +437,7 @@ export function clearPendingTranslationData(specificToastId, ownership = null) {
   for (const [toastId, data] of pendingTranslationByToastId.entries()) {
     if (data.processed && now - data.timestamp > MAX_AGE) {
       pendingTranslationByToastId.delete(toastId);
+      clearFieldNotificationOwner(toastId, data.ownership);
     }
   }
 
