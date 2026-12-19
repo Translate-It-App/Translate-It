@@ -690,7 +690,8 @@ export class SelectionManager extends ResourceTracker {
 
     if (shadowHost && shadowHost.shadowRoot) {
       const activeWindows = shadowHost.shadowRoot.querySelectorAll('.translation-window');
-      const activeIcons = shadowHost.shadowRoot.querySelectorAll('.translation-icon');
+      // Selection icon only; text-field icons (`.translation-icon`) intentionally don't count.
+      const activeIcons = shadowHost.shadowRoot.querySelectorAll('.ti-translation-icon');
       const activeFabBadges = shadowHost.shadowRoot.querySelectorAll('.fab-translate-badge');
       return activeWindows.length > 0 || activeIcons.length > 0 || activeFabBadges.length > 0;
     }

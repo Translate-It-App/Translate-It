@@ -296,13 +296,17 @@ The Selection Toolbar (`TranslationIcon.vue`) calculates its width dynamically b
 #### 3. **Duplicate Prevention**
 
 ```javascript
-// Prevent duplicate processing
-const isRecentDuplicate = selectedText === this.lastProcessedText && 
-                         (currentTime - this.lastProcessedTime) < this.selectionProcessingCooldown;
+// SelectionManager.isDuplicateSelection()
+if (selectionInteractionId != null &&
+    selectionInteractionId !== this.lastProcessedSelectionInteractionId) return false;
 
-if (isRecentDuplicate && this._isWindowVisible()) {
-  return; // Skip duplicate
-}
+const isSameText = selectedText === this.lastProcessedText;
+const withinCooldown = (currentTime - this.lastProcessedTime) < this.processingCooldown;
+
+// Same text is always a duplicate while the selection icon, translation window
+// or FAB badge is visible (text-field icons do not count); otherwise only within the 1 s cooldown.
+if (this.isWindowVisible() && isSameText) return true;
+return isSameText && withinCooldown;
 
 ```
 
