@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DismissalManager } from "./DismissalManager.js";
+import { setUiHostElement } from "@/utils/ui/uiHost.js";
 
 const mocks = vi.hoisted(() => ({
   dismissIcon: vi.fn(),
@@ -57,5 +58,51 @@ describe("DismissalManager forced dismissal", () => {
 
     expect(mocks.dismissWindow).toHaveBeenCalledWith("window-1", false);
     expect(state.reset).toHaveBeenCalledOnce();
+  });
+});
+
+describe("DismissalManager listeners inside native modal dialogs", () => {
+  let state;
+  let facade;
+  let manager;
+  let dismiss;
+
+  beforeEach(() => {
+    state = { isIconMode: true, isVisible: false };
+    facade = { _removeDismissListener: vi.fn() };
+    manager = new DismissalManager(facade, { state });
+    dismiss = vi.spyOn(manager, "dismiss").mockResolvedValue(undefined);
+    manager._addDismissListener();
+  });
+
+  afterEach(() => {
+    document.removeEventListener("click", facade._dismissHandler);
+    document.removeEventListener("keydown", facade._escapeKeyHandler);
+    setUiHostElement(null);
+    document.body.innerHTML = "";
+  });
+
+  function placeHost(parent) {
+    const host = document.createElement("div");
+    parent.appendChild(host);
+    setUiHostElement(host);
+    return host;
+  }
+
+  it("treats clicks retargeted from a UI host inside a page shadow root as inside clicks", () => {
+    const pageHost = document.createElement("div");
+    document.body.appendChild(pageHost);
+    const host = placeHost(pageHost.attachShadow({ mode: "open" }));
+    const button = document.createElement("button");
+    host.attachShadow({ mode: "open" }).appendChild(button);
+
+    let insideEvent;
+    const capture = (event) => { insideEvent = event; };
+    document.addEventListener("click", capture);
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    document.removeEventListener("click", capture);
+
+    expect(insideEvent.target).toBe(pageHost);
+    expect(dismiss).not.toHaveBeenCalled();
   });
 });

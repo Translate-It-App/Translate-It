@@ -787,3 +787,190 @@ describe('ShadowRoot event boundary', () => {
     document.removeEventListener('keydown', keydown);
   });
 });
+
+describe('native modal dialog placement', () => {
+  // jsdom lacks showModal(), :modal and the Popover API, so modality and popovers are stubbed.
+  function createModalDialog(parent = document.body) {
+    const dialog = document.createElement('dialog');
+    const state = { modal: true };
+    dialog.matches = vi.fn(selector => selector === ':modal' && state.modal);
+    const text = document.createElement('span');
+    dialog.appendChild(text);
+    parent.appendChild(dialog);
+    return { dialog, text, state };
+  }
+
+  function pointerDown(target) {
+    target.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+  }
+
+  async function mountHost() {
+    const showPopover = vi.fn();
+    const hidePopover = vi.fn();
+    HTMLElement.prototype.showPopover = showPopover;
+    HTMLElement.prototype.hidePopover = hidePopover;
+    const lazyVueApp = await import('./lazy-vue-app.js');
+    await lazyVueApp.loadVueApp(makeCore());
+    return { ...lazyVueApp, host: document.getElementById(HOST_ID), showPopover, hidePopover };
+  }
+
+  afterEach(() => {
+    delete HTMLElement.prototype.hidePopover;
+    document.body.innerHTML = '';
+  });
+
+  it('moves the host into a modal dialog on interaction and shows it as a manual popover', async () => {
+    const { host, showPopover } = await mountHost();
+    const { getUiHostElement } = await import('@/utils/ui/uiHost.js');
+    const { dialog, text } = createModalDialog();
+
+    pointerDown(text);
+    expect(host.parentNode).toBe(dialog);
+    expect(host.getAttribute('popover')).toBe('manual');
+    expect(showPopover).toHaveBeenCalledOnce();
+    expect(getUiHostElement()).toBe(host);
+
+    pointerDown(text);
+    expect(showPopover).toHaveBeenCalledOnce();
+  });
+
+  it('places an iframe text-field icon host from a field already focused in a modal before mount', async () => {
+    const { createApp } = await import('vue');
+    createApp.mockImplementation((_component, props) => ({
+      use: vi.fn(),
+      mount: () => props.onTextFieldIconsReady(true),
+      unmount: vi.fn(),
+    }));
+    const { dialog } = createModalDialog();
+    dialog.setAttribute('open', ''); // Focus only lands inside a rendered (open) dialog.
+    const input = document.createElement('input');
+    dialog.appendChild(input);
+    input.focus();
+    HTMLElement.prototype.showPopover = vi.fn();
+    const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { configurable: true, value: {} });
+    try {
+      // The focusin that triggered the lazy mount happened before placement listeners existed.
+      const { loadTextFieldIconUI } = await import('./lazy-vue-app.js');
+      expect(await loadTextFieldIconUI()).toBe(true);
+      const host = dialog.querySelector(`#${IFRAME_HOST_ID}`);
+      expect(host?.parentNode).toBe(dialog);
+      expect(host.getAttribute('popover')).toBe('manual');
+    } finally {
+      if (topDescriptor) Object.defineProperty(window, 'top', topDescriptor);
+      else delete window.top;
+    }
+  });
+
+  it('places the host from focus inside an open shadow root modal, including slotted content', async () => {
+    const pageHost = document.createElement('div');
+    document.body.appendChild(pageHost);
+    const shadow = pageHost.attachShadow({ mode: 'open' });
+    const { dialog } = createModalDialog(shadow);
+    dialog.setAttribute('open', '');
+    dialog.appendChild(document.createElement('slot'));
+    const input = document.createElement('input');
+    pageHost.appendChild(input); // Light DOM child rendered through the dialog's slot.
+    input.focus();
+
+    await mountHost();
+    const { getUiHostElement } = await import('@/utils/ui/uiHost.js');
+    expect(getUiHostElement()?.parentNode).toBe(dialog);
+  });
+
+  it('keeps the host at the root when focus is outside any modal dialog at mount', async () => {
+    createModalDialog().state.modal = false;
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+
+    const { host, showPopover } = await mountHost();
+    expect(host.parentNode).toBe(document.documentElement);
+    expect(host.hasAttribute('popover')).toBe(false);
+    expect(showPopover).not.toHaveBeenCalled();
+  });
+
+  it('supports a modal dialog inside an open shadow root', async () => {
+    const { host } = await mountHost();
+    const { getUiHostElement } = await import('@/utils/ui/uiHost.js');
+    const pageHost = document.createElement('div');
+    document.body.appendChild(pageHost);
+    const { dialog, text } = createModalDialog(pageHost.attachShadow({ mode: 'open' }));
+
+    text.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, composed: true }));
+    expect(host.parentNode).toBe(dialog);
+    expect(document.getElementById(HOST_ID)).toBeNull();
+    expect(getUiHostElement()).toBe(host);
+  });
+
+  it('restores the ordinary root host when the dialog closes', async () => {
+    const { host, hidePopover } = await mountHost();
+    const { dialog, text, state } = createModalDialog();
+    pointerDown(text);
+
+    state.modal = false;
+    dialog.dispatchEvent(new Event('close'));
+    expect(host.parentNode).toBe(document.documentElement);
+    expect(host.hasAttribute('popover')).toBe(false);
+    expect(hidePopover).toHaveBeenCalledOnce();
+  });
+
+  it('re-applies root promotion after restore when root CSS still needs it', async () => {
+    document.documentElement.style.contain = 'layout';
+    const { host, showPopover } = await mountHost();
+    expect(showPopover).toHaveBeenCalledOnce();
+    const { dialog, text } = createModalDialog();
+    pointerDown(text);
+
+    dialog.dispatchEvent(new Event('close'));
+    expect(host.parentNode).toBe(document.documentElement);
+    expect(host.getAttribute('popover')).toBe('manual');
+    expect(showPopover).toHaveBeenCalledTimes(3);
+  });
+
+  it('re-appends a host wiped from the dialog and restores after the dialog is removed without close', async () => {
+    const { host } = await mountHost();
+    const { dialog, text } = createModalDialog();
+    pointerDown(text);
+
+    host.remove();
+    pointerDown(text);
+    expect(host.parentNode).toBe(dialog);
+
+    dialog.remove();
+    pointerDown(document.body);
+    expect(host.parentNode).toBe(document.documentElement);
+    expect(host.hasAttribute('popover')).toBe(false);
+  });
+
+  it('leaves the host untouched without a modal dialog', async () => {
+    const { host, showPopover } = await mountHost();
+    const nonModal = createModalDialog();
+    nonModal.state.modal = false;
+    nonModal.dialog.open = true;
+
+    pointerDown(document.body);
+    pointerDown(nonModal.text);
+    expect(host.parentNode).toBe(document.documentElement);
+    expect(host.hasAttribute('popover')).toBe(false);
+    expect(showPopover).not.toHaveBeenCalled();
+  });
+
+  it('stops placement tracking on cleanup', async () => {
+    const { host, cleanupVueApp } = await mountHost();
+    const { getUiHostElement } = await import('@/utils/ui/uiHost.js');
+    const { dialog, text } = createModalDialog();
+    pointerDown(text);
+    const close = vi.spyOn(dialog, 'removeEventListener');
+
+    cleanupVueApp();
+    expect(host.isConnected).toBe(false);
+    expect(close).toHaveBeenCalledWith('close', expect.any(Function));
+    expect(getUiHostElement()).toBeNull();
+
+    document.documentElement.appendChild(host);
+    pointerDown(text);
+    expect(host.parentNode).toBe(document.documentElement);
+    host.remove();
+  });
+});
