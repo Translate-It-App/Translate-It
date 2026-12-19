@@ -31,7 +31,7 @@ function fixture() {
   const outputDir = path.join(rootPath, "output");
   temporaryDirectories.push(rootPath);
 
-  for (const directory of ["config", "scripts", "src", "docs"]) {
+  for (const directory of ["config", "scripts", "src", "docs", "patches"]) {
     fs.mkdirSync(path.join(rootPath, directory), { recursive: true });
   }
   fs.writeFileSync(path.join(rootPath, "package.json"), '{"version":"1.2.3"}');
@@ -84,16 +84,19 @@ describe("createSourceZip", () => {
     fs.mkdirSync(path.join(rootPath, "scripts", ".git"));
     fs.mkdirSync(path.join(rootPath, "scripts", ".cache"));
     fs.mkdirSync(path.join(rootPath, "src", "dist"));
+    fs.mkdirSync(path.join(rootPath, "patches", ".cache"));
     fs.writeFileSync(path.join(rootPath, "src", "feature.test.js"), "test");
     fs.writeFileSync(path.join(rootPath, "src", "feature.spec.js"), "spec");
     fs.writeFileSync(path.join(rootPath, "src", "tests", "case.js"), "test folder");
     fs.writeFileSync(path.join(rootPath, "scripts", ".cache", "data"), "cache");
     fs.writeFileSync(path.join(rootPath, "src", "dist", "bundle.js"), "generated");
+    fs.writeFileSync(path.join(rootPath, "patches", "ignored.test.js"), "test");
+    fs.writeFileSync(path.join(rootPath, "patches", ".cache", "ignored.patch"), "cache");
     fs.writeFileSync(path.join(rootPath, "src", ".env.local"), "secret");
     fs.writeFileSync(path.join(rootPath, "src", "private.pem"), "secret");
     fs.writeFileSync(path.join(rootPath, "src", "feature.js"), "source content");
     execFileSync("git", ["init", "--quiet"], { cwd: rootPath });
-    execFileSync("git", ["add", "--", "config", "scripts", "src"], { cwd: rootPath });
+    execFileSync("git", ["add", "--", "config", "scripts", "src", "patches"], { cwd: rootPath });
     fs.writeFileSync(path.join(rootPath, "src", "local-credentials.json"), "secret");
     fs.writeFileSync(path.join(rootPath, "src", "node_modules", "private", "secret.js"), "secret");
     fs.writeFileSync(path.join(rootPath, "scripts", ".git", "config"), "git");
@@ -108,11 +111,14 @@ describe("createSourceZip", () => {
       "src/dist/bundle.js",
       "src/.env.local",
       "src/private.pem",
+      "patches/ignored.test.js",
+      "patches/.cache/ignored.patch",
     ];
-    const trackedPaths = execFileSync("git", ["ls-files", "--", "config", "scripts", "src"], {
-      cwd: rootPath,
-      encoding: "utf8",
-    }).trim().split("\n");
+    const trackedPaths = execFileSync(
+      "git",
+      ["ls-files", "--", "config", "scripts", "src", "patches"],
+      { cwd: rootPath, encoding: "utf8" }
+    ).trim().split("\n");
 
     expect(trackedPaths).toEqual(expect.arrayContaining(trackedForbiddenPaths));
     expect(trackedPaths).not.toContain("src/local-credentials.json");
@@ -126,6 +132,23 @@ describe("createSourceZip", () => {
     }
     expect(entries.some((entry) => /(?:^|\/)(?:tests|node_modules|\.git|dist|\.cache)(?:\/|$)/.test(entry))).toBe(false);
     expect(entries.some((entry) => /(?:^|\/)\.env(?:\.|$)|\.(?:pem|key)$/i.test(entry))).toBe(false);
+  });
+
+  it("includes tracked patches and excludes untracked patches", async () => {
+    const { rootPath, outputDir } = fixture();
+    const trackedPatchPath = path.join(rootPath, "patches", "tracked.patch");
+    const untrackedPatchPath = path.join(rootPath, "patches", "untracked.patch");
+    fs.writeFileSync(trackedPatchPath, "tracked patch");
+    fs.writeFileSync(untrackedPatchPath, "untracked patch");
+    execFileSync("git", ["init", "--quiet"], { cwd: rootPath });
+    execFileSync("git", ["add", "--", "patches/tracked.patch"], { cwd: rootPath });
+
+    const zipPath = await createSourceZip({ rootPath, outputDir });
+    const { entries, contents } = await readZip(zipPath);
+
+    expect(entries).toContain("patches/tracked.patch");
+    expect(entries).not.toContain("patches/untracked.patch");
+    expect(contents.get("patches/tracked.patch")).toBe("tracked patch");
   });
 
   it("fails before touching an existing release artifact when a required item is missing", async () => {
