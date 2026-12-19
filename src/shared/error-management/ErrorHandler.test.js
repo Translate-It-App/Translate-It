@@ -155,6 +155,42 @@ describe('ErrorHandler', () => {
       expect(mockNotifier.show).not.toHaveBeenCalled();
     });
 
+    it('uses a localized generic Field failure without exposing the raw detail', async () => {
+      const localized = '不明な翻訳エラー';
+      ErrorMessages.getErrorMessage.mockResolvedValueOnce('Generic error').mockResolvedValueOnce(localized);
+      const fieldNotificationContext = {
+        documentToken: 'doc', operationId: 'op', notificationId: 'field-toast', owner: {},
+      };
+
+      await errorHandler.handle(new Error('private provider detail'), { fieldNotificationContext });
+
+      expect(ErrorMessages.getErrorMessage).toHaveBeenLastCalledWith('TRANSLATION_FAILED');
+      expect(mockNotifier.update).toHaveBeenCalledExactlyOnceWith('field-toast', localized, expect.any(Object));
+      expect(mockNotifier.show).not.toHaveBeenCalled();
+    });
+
+    it('suppresses the fallback if Field ownership changes during its localization', async () => {
+      let localizationStarted;
+      const started = new Promise(resolve => { localizationStarted = resolve; });
+      ErrorMessages.getErrorMessage.mockResolvedValueOnce('Generic error').mockImplementationOnce(
+        () => new Promise(resolve => localizationStarted(resolve))
+      );
+      const owner = { replaced: false };
+      const fieldNotificationContext = {
+        documentToken: 'doc', operationId: 'op', notificationId: 'field-toast', owner,
+      };
+
+      const pending = errorHandler.handle(new Error('private provider detail'), { fieldNotificationContext });
+      const finishLocalization = await started;
+      owner.replaced = true;
+      finishLocalization('Localized translation failure');
+      await pending;
+
+      expect(mockNotifier.setFieldNotificationContext).not.toHaveBeenCalled();
+      expect(mockNotifier.update).not.toHaveBeenCalled();
+      expect(mockNotifier.show).not.toHaveBeenCalled();
+    });
+
     it('should show generic message for critical errors', async () => {
       const error = new Error('Original technical error');
       ErrorMatcher.matchErrorToType.mockReturnValue('API_KEY_INVALID');

@@ -1,12 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import browser from 'webextension-polyfill';
-import { clearFieldNotificationFrame, handleFieldNotificationRelay } from './handleFieldNotificationRelay.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 
-const { forward, probe } = vi.hoisted(() => ({ forward: vi.fn(), probe: vi.fn() }));
+const { forward, probe, getAllFrames, onCommitted } = vi.hoisted(() => ({
+  forward: vi.fn(), probe: vi.fn(), getAllFrames: vi.fn(),
+  onCommitted: { addListener: vi.fn() },
+}));
 vi.mock('webextension-polyfill', () => ({
   default: {
-    webNavigation: { onCommitted: { addListener: vi.fn() }, onErrorOccurred: { addListener: vi.fn() } },
+    webNavigation: {
+      onCommitted, onErrorOccurred: { addListener: vi.fn() },
+      getAllFrames: (...args) => getAllFrames(...args),
+    },
     tabs: {
       sendMessage: (...args) => args[1].action === 'page-translate-frame-probe' ? probe(...args) : forward(...args),
       onRemoved: { addListener: vi.fn() },
@@ -14,21 +18,54 @@ vi.mock('webextension-polyfill', () => ({
   },
 }));
 
-const commit = browser.webNavigation.onCommitted.addListener.mock.calls[0][0];
+let handleFieldNotificationRelay;
+let clearFieldNotificationFrame;
+let commit;
 
 describe('Field notification trusted relay', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    vi.resetAllMocks();
     forward.mockResolvedValue({ success: true });
+    getAllFrames.mockResolvedValue(Array.from({ length: 100 }, (_, frameId) => ({ frameId })));
     probe.mockImplementation(async (_tabId, _message, { frameId }) => ({
       documentToken: { 10: 'doc-b', 56: 'nested-doc', 62: 'other-doc' }[frameId] ?? 'doc-a',
     }));
+    ({ handleFieldNotificationRelay, clearFieldNotificationFrame } =
+      await import('./handleFieldNotificationRelay.js'));
+    commit = onCommitted.addListener.mock.calls[0][0];
   });
 
+  afterEach(() => vi.useRealTimers());
   const sender = (tab, frameId) => ({ tab: { id: tab }, frameId });
   const event = (kind, revision, extra = {}) => ({
     kind, documentToken: 'doc-a', operationId: 'op-a', id: 'field-op-a',
     revision, message: 'Translating', type: 'status', persistent: true, ...extra,
+  });
+
+  it('reconciles missed frame removal on its bounded timer without affecting other documents', async () => {
+    {
+      const tabId = 840;
+      probe.mockImplementation(async (_id, _message, { frameId }) => ({
+        documentToken: { 76: 'doc-a', 77: 'doc-b', 78: 'replacement' }[frameId],
+      }));
+      await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 76));
+      await handleFieldNotificationRelay({ data: event('show', 1, {
+        documentToken: 'doc-b', operationId: 'sibling', id: 'sibling-toast',
+      }) }, sender(tabId, 77));
+      await handleFieldNotificationRelay({ data: event('show', 1, {
+        documentToken: 'replacement', operationId: 'new-doc', id: 'replacement-toast',
+      }) }, sender(tabId, 78));
+      getAllFrames.mockResolvedValueOnce([{ frameId: 0 }, { frameId: 77 }, { frameId: 78 }]);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(forward.mock.calls.map(([, { data }]) => [data.kind, data.id])).toEqual([
+        ['show', 'field-op-a'], ['show', 'sibling-toast'], ['show', 'replacement-toast'],
+        ['dismiss', 'field-op-a'],
+      ]);
+    }
   });
 
   it('forwards create, update, and dismiss with browser-derived frame identity and revisions', async () => {
@@ -68,8 +105,7 @@ describe('Field notification trusted relay', () => {
   });
 
   it('cleans only the removed frame and never replays state after the host expiry', async () => {
-    vi.useFakeTimers();
-    try {
+    {
       await handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(815, 0));
       await handleFieldNotificationRelay({ data: event('show', 1) }, sender(815, 61));
       await handleFieldNotificationRelay({
@@ -84,8 +120,6 @@ describe('Field notification trusted relay', () => {
       const beforeReady = forward.mock.calls.length;
       await handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(815, 0));
       expect(forward).toHaveBeenCalledTimes(beforeReady);
-    } finally {
-      vi.useRealTimers();
     }
   });
 
@@ -103,7 +137,13 @@ describe('Field notification trusted relay', () => {
 
     await handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0));
 
-    expect(forward.mock.calls.slice(2).map(([, { data }]) => data)).toEqual([live]);
+    expect(forward.mock.calls.slice(2).map(([, { data }]) => data)).toEqual([
+      ...(change === 'replaced' ? [{
+        kind: 'dismiss', documentToken: 'doc-a', operationId: 'op-a', id: 'field-op-a',
+        revision: 2, sourceFrameId: 67, expiresAt: expect.any(Number),
+      }] : []),
+      live,
+    ]);
   });
 
   it('keeps BFCache documents usable across frame cleanup and resumes their lifecycle', async () => {
@@ -148,9 +188,9 @@ describe('Field notification trusted relay', () => {
     }, source)).resolves.toEqual({ success: true, stale: true });
     const beforeReady = forward.mock.calls.length;
     await handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0));
-    expect(routed().slice(beforeReady)).toEqual([
-      ['dismiss', 65], [frameId === 0 ? 'dismiss' : 'show', 66],
-    ]);
+    expect(routed().slice(beforeReady)).toEqual(frameId === 0
+      ? [['dismiss', 65], ['dismiss', 66]]
+      : [['dismiss', 65], ['show', 66]]);
     expect(forward.mock.calls[beforeReady][1].data).toEqual(forward.mock.calls[2][1].data);
     await handleFieldNotificationRelay({
       data: event('show', 1, { documentToken: 'replacement', id: 'replacement-toast' }),
@@ -215,8 +255,7 @@ describe('Field notification trusted relay', () => {
   });
 
   it('keeps one finite deadline across failed delivery, retry, and readiness replay', async () => {
-    vi.useFakeTimers();
-    try {
+    {
       const route = sender(821, 5);
       const expiresAt = Date.now() + 800;
       const message = { data: event('show', 1, { persistent: false, duration: 800, expiresAt }) };
@@ -235,9 +274,150 @@ describe('Field notification trusted relay', () => {
       await vi.advanceTimersByTimeAsync(15_000);
       await expect(handleFieldNotificationRelay(message, route)).resolves.toMatchObject({ stale: true });
       expect(forward).toHaveBeenCalledTimes(3);
-    } finally {
-      vi.useRealTimers();
     }
+  });
+
+  it('keeps notifications alive on transient inventory and probe failures', async () => {
+    {
+      const tabId = 841;
+      await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 73));
+      getAllFrames.mockRejectedValueOnce(new Error('temporary inventory failure'));
+      getAllFrames.mockResolvedValueOnce([]);
+      getAllFrames.mockResolvedValueOnce([{ frameId: 0 }, { frameId: 73 }]);
+      getAllFrames.mockResolvedValueOnce([{ frameId: 0 }, { frameId: 73 }]);
+      probe.mockRejectedValueOnce(new Error('temporary probe failure'));
+      probe.mockResolvedValueOnce({});
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(forward).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('bounds a stalled frame inventory and continues reconciliation on the next interval', async () => {
+    const tabId = 8440;
+    await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 76));
+    getAllFrames.mockImplementationOnce(() => new Promise(() => {}));
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(forward.mock.calls).toHaveLength(1);
+
+    getAllFrames.mockResolvedValueOnce([{ frameId: 0 }]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(forward.mock.calls.at(-1)[1].data).toMatchObject({ kind: 'dismiss', sourceFrameId: 76 });
+  });
+
+  it('reconciles responsive frames while another frame probe remains unresolved', async () => {
+    const tabId = 8441;
+    await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 76));
+    await handleFieldNotificationRelay({ data: event('show', 1, {
+      documentToken: 'nested-doc', operationId: 'sibling', id: 'sibling-toast',
+    }) }, sender(tabId, 77));
+    probe.mockImplementation((_id, _message, { frameId }) => frameId === 76
+      ? new Promise(() => {})
+      : Promise.resolve({ documentToken: 'nested-doc' }));
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.resolve();
+
+    expect(probe.mock.calls.map(([, , options]) => options.frameId)).toContain(77);
+    expect(forward.mock.calls.map(([, { data }]) => [data.kind, data.sourceFrameId]))
+      .not.toContainEqual(['dismiss', 76]);
+  });
+
+  it('shares overlapping readiness retries while replaying responsive sources concurrently', async () => {
+    const tabId = 8443;
+    await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 76));
+    await handleFieldNotificationRelay({ data: event('show', 1, {
+      documentToken: 'doc-a', operationId: 'sibling', id: 'sibling-toast',
+    }) }, sender(tabId, 77));
+    probe.mockImplementation((_id, _message, { frameId }) => frameId === 76
+      ? new Promise(() => {})
+      : Promise.resolve({ documentToken: 'doc-a' }));
+
+    const first = handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0));
+    const second = handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(probe.mock.calls.filter(([, , options]) => options.frameId === 76)).toHaveLength(2);
+    expect(probe.mock.calls.filter(([, , options]) => options.frameId === 77)).toHaveLength(2);
+    expect(forward.mock.calls.filter(([, { data }]) => data.sourceFrameId === 77)).toHaveLength(2);
+    expect(forward.mock.calls.filter(([, { data }]) => data.sourceFrameId === 76)).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { success: false, retryable: true }, { success: false, retryable: true },
+    ]);
+    expect(forward.mock.calls.map(([, { data }]) => [data.kind, data.sourceFrameId]))
+      .toContainEqual(['show', 77]);
+    expect(forward.mock.calls.filter(([, { data }]) => data.sourceFrameId === 76)).toHaveLength(1);
+
+    probe.mockImplementation(async () => ({ documentToken: 'doc-a' }));
+    const probesBeforeRetry = probe.mock.calls.filter(([, , options]) => options.frameId === 76).length;
+    await expect(handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0)))
+      .resolves.toEqual({ success: true });
+    expect(probe.mock.calls.filter(([, , options]) => options.frameId === 76))
+      .toHaveLength(probesBeforeRetry + 1);
+  });
+
+  it('bounds readiness delivery and ignores its late acknowledgement after a newer revision', async () => {
+    const tabId = 8442;
+    const route = sender(tabId, 78);
+    await handleFieldNotificationRelay({ data: event('show', 1) }, route);
+    let acknowledge;
+    forward.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
+    const ready = handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0));
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(ready).resolves.toEqual({ success: false, retryable: true });
+    await handleFieldNotificationRelay({ data: event('update', 2, { message: 'Newest' }) }, route);
+    acknowledge({ success: true });
+    await Promise.resolve();
+
+    expect(forward.mock.calls.at(-1)[1].data).toMatchObject({ kind: 'update', revision: 2 });
+    await expect(handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0)))
+      .resolves.toEqual({ success: true });
+    expect(forward.mock.calls.at(-1)[1].data).toMatchObject({ kind: 'update', revision: 2 });
+  });
+
+  it('retries failed readiness replay without restarting the source expiry', async () => {
+    const tabId = 8842;
+    const route = sender(tabId, 74);
+    const expiresAt = Date.now() + 20_000;
+    const message = { data: event('show', 1, { expiresAt, persistent: false, duration: 20_000 }) };
+    await handleFieldNotificationRelay(message, route);
+    forward.mockRejectedValueOnce(new Error('host unavailable'));
+    await expect(handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0)))
+      .resolves.toEqual({ success: false, retryable: true });
+    forward.mockResolvedValueOnce({ success: true, queued: true });
+    await expect(handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0)))
+      .resolves.toEqual({ success: false, retryable: true });
+    await expect(handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0)))
+      .resolves.toEqual({ success: true });
+    expect(forward.mock.calls.at(-1)[1].data).toMatchObject({
+      kind: 'show', id: 'field-op-a', expiresAt,
+    });
+    expect(forward.mock.calls.at(-1)[1].data.expiresAt).toBe(expiresAt);
+  });
+
+  it('replays a positively validated source when frame inventory is unavailable', async () => {
+    const tabId = 843;
+    await handleFieldNotificationRelay({ data: event('show', 1) }, sender(tabId, 75));
+    getAllFrames.mockRejectedValueOnce(new Error('inventory unavailable'));
+    await expect(handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0)))
+      .resolves.toEqual({ success: true });
+    expect(forward.mock.calls.at(-1)[1].data).toMatchObject({ kind: 'show', sourceFrameId: 75 });
+  });
+
+  it('ignores an absent inventory captured before BFCache suspend and resume', async () => {
+    let resolveInventory;
+    const tabId = 844;
+    const route = sender(tabId, 76);
+    await handleFieldNotificationRelay({ data: event('show', 1) }, route);
+    getAllFrames.mockImplementationOnce(() => new Promise(resolve => { resolveInventory = resolve; }));
+    const ready = handleFieldNotificationRelay({ data: { kind: 'ready' } }, sender(tabId, 0));
+    await handleFieldNotificationRelay({ data: { kind: 'suspend', documentToken: 'doc-a' } }, route);
+    await handleFieldNotificationRelay({ data: { kind: 'resume', documentToken: 'doc-a' } }, route);
+    resolveInventory([{ frameId: 0 }]);
+    await expect(ready).resolves.toEqual({ success: true });
+    expect(forward.mock.calls.at(-1)[1].data.kind).toBe('show');
   });
 
   it('allowlists display fields and excludes source, result, provider errors, and callbacks', async () => {

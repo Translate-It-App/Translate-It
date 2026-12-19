@@ -51,6 +51,11 @@ describe('ErrorMessages', () => {
       expect(msg).toBe('Translated: ERRORS_API_KEY_INVALID');
     });
 
+    it('uses the existing localized generic translation failure', async () => {
+      expect(await getErrorMessage(ErrorTypes.TRANSLATION_FAILED))
+        .toBe('Translated: mobile_page_unknown_error');
+    });
+
     it('should handle context errors specifically', async () => {
       // For this test, we want isContextError to return true
       ExtensionContextManager.isContextError.mockReturnValue(true);

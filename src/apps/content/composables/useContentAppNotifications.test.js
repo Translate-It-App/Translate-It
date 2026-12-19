@@ -33,6 +33,7 @@ import {
 describe('useContentAppNotifications presentation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sendMessage.mockReset().mockResolvedValue({ success: true });
     clearFieldNotificationQueue();
     for (const notification of window.translateItFieldNotifications?.values() || []) {
       if (notification.timer) clearTimeout(notification.timer);
@@ -251,6 +252,150 @@ describe('useContentAppNotifications presentation', () => {
       action: 'FIELD_NOTIFICATION_RELAY',
       data: { kind: 'ready' },
     });
+  });
+
+  it('retries rejected and negatively acknowledged readiness until replay succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      const detail = {
+        kind: 'show', sourceFrameId: 88, documentToken: 'ready-replay-doc',
+        operationId: 'ready-replay-op', revision: 1, id: 'ready-replay-toast',
+        message: 'Working', type: 'success', duration: 4000,
+        expiresAt: Date.now() + 4000,
+      };
+      sendMessage
+        .mockRejectedValueOnce(new Error('temporarily unavailable'))
+        .mockResolvedValueOnce({ success: false })
+        .mockImplementationOnce(() => {
+          route(detail);
+          return Promise.resolve({ success: true });
+        });
+      route(detail);
+      createHandlers();
+      const readyMessage = {
+        action: 'FIELD_NOTIFICATION_RELAY',
+        data: { kind: 'ready' },
+      };
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendMessage).toHaveBeenCalledTimes(3);
+      expect(sendMessage).toHaveBeenNthCalledWith(1, readyMessage);
+      expect(sendMessage).toHaveBeenNthCalledWith(2, readyMessage);
+      expect(sendMessage).toHaveBeenNthCalledWith(3, readyMessage);
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(toast.success.mock.calls[0][1].duration).toBe(3250);
+      await vi.advanceTimersByTimeAsync(3250);
+      expect(toast.dismiss).toHaveBeenCalledWith(detail.id);
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(sendMessage).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops readiness retries on unmount, including a pending failed response', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePending;
+      sendMessage.mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve; }));
+      createHandlers();
+      unmountedCallbacks.at(-1)();
+      await vi.advanceTimersByTimeAsync(20_000);
+      resolvePending({ success: false });
+      await Promise.resolve();
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a hanging readiness attempt and retries until one succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveHanging;
+      sendMessage
+        .mockImplementationOnce(() => new Promise(resolve => { resolveHanging = resolve; }))
+        .mockResolvedValueOnce({ success: true });
+      createHandlers();
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+
+      resolveHanging({ success: true });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['success', () => ({ success: true })],
+    ['rejection', () => { throw new Error('late rejection'); }],
+  ])('ignores a late readiness %s from an expired attempt', async (_label, settleLate) => {
+    vi.useFakeTimers();
+    try {
+      let settleHanging;
+      sendMessage.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        settleHanging = () => {
+          try {
+            const result = settleLate();
+            resolve(result);
+          } catch (error) {
+            reject(error);
+          }
+        };
+      })).mockResolvedValueOnce({ success: false });
+      createHandlers();
+      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+
+      settleHanging();
+      await Promise.resolve();
+      expect(sendMessage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendMessage).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry after the original deadline while an attempt is unresolved', async () => {
+    vi.useFakeTimers();
+    try {
+      sendMessage.mockImplementation(() => new Promise(() => {}));
+      createHandlers();
+      await vi.advanceTimersByTimeAsync(210_000);
+      const callsAtDeadline = sendMessage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(callsAtDeadline).toBeGreaterThan(1);
+      expect(sendMessage).toHaveBeenCalledTimes(callsAtDeadline);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry readiness beyond the bounded deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      sendMessage.mockResolvedValue({ success: false });
+      createHandlers();
+      await vi.advanceTimersByTimeAsync(209_999);
+      const callsAtDeadline = sendMessage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendMessage).toHaveBeenCalledTimes(callsAtDeadline);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(callsAtDeadline).toBeGreaterThan(1);
+      expect(sendMessage).toHaveBeenCalledTimes(callsAtDeadline);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not replay a cached toast on remount after its iframe is removed without a pagehide relay', () => {

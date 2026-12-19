@@ -8,6 +8,10 @@ const states = new Map();
 const retiredDocuments = new Map();
 const suspendedDocuments = new Map();
 const pendingProbes = new Set();
+const readinessReplays = new Map();
+const RECONCILE_INTERVAL_MS = 5_000;
+const ATTEMPT_TIMEOUT_MS = 5_000;
+let reconciliationTimer;
 
 function project(data) {
   if (!data || !['show', 'update', 'dismiss', 'teardown', 'suspend', 'resume', 'ready'].includes(data.kind)) return null;
@@ -54,35 +58,111 @@ function documentKey(tabId, frameId, documentToken) {
 }
 
 async function send(tabId, data, sourceFrameId, expiresAt) {
-  return browser.tabs.sendMessage(tabId, {
+  return withTimeout(browser.tabs.sendMessage(tabId, {
     action: MessageActions.FIELD_NOTIFICATION_RELAY,
     data: { ...data, sourceFrameId, expiresAt },
-  }, { frameId: 0 });
+  }, { frameId: 0 }));
+}
+
+function withTimeout(promise, timeout = ATTEMPT_TIMEOUT_MS) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Field notification attempt timed out')), timeout);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 function clearState(state, now) {
-  if (state.cleanupExpiresAt) return;
+  if (state.cleanupExpiresAt) return false;
   state.cleanupExpiresAt = now + MAX_AGE_MS;
   state.expiresAt = state.cleanupExpiresAt + 10_000;
   state.deliveryRevision += 1;
-  void deliver(state).catch(() => {}); // Readiness can retry the same dismissal.
+  return true;
+}
+
+function deliverCleanup(state) {
+  void deliver(state).catch(() => {});
+}
+
+function advanceLivenessEpoch(tabId, frameId, token) {
+  for (const state of states.values()) {
+    if (state.tabId === tabId && state.frameId === frameId && state.documentToken === token) {
+      state.livenessEpoch = (state.livenessEpoch ?? 0) + 1;
+    }
+  }
 }
 
 async function probeCurrentDocument(tabId, frameId, documentToken) {
   const probe = { tabId, frameId };
   pendingProbes.add(probe);
   try {
-    const result = await browser.tabs.sendMessage(tabId, {
+    const result = await withTimeout(browser.tabs.sendMessage(tabId, {
       action: MessageActions.PAGE_TRANSLATE_FRAME_PROBE,
       data: { fieldNotification: true },
-    }, { frameId });
-    if (!pendingProbes.has(probe) || !result) return null;
+    }, { frameId }));
+    if (!pendingProbes.has(probe) || !result
+        || typeof result.documentToken !== 'string' || !result.documentToken.length) return null;
     return result.documentToken === documentToken;
   } catch {
     return null;
   } finally {
     pendingProbes.delete(probe);
   }
+}
+
+function scheduleReconciliation() {
+  if (reconciliationTimer || ![...states.values()].some(state =>
+    !state.cleanupExpiresAt && state.data.kind !== 'dismiss' && state.displayExpiresAt > Date.now()
+      && !suspendedDocuments.has(documentKey(state.tabId, state.frameId, state.documentToken)))) return;
+  reconciliationTimer = setTimeout(() => {
+    void reconcileActiveDocuments().finally(() => {
+      reconciliationTimer = undefined;
+      scheduleReconciliation();
+    });
+  }, RECONCILE_INTERVAL_MS);
+}
+
+async function reconcileActiveDocuments() {
+  const active = [...states.entries()]
+    .filter(([, state]) => !state.cleanupExpiresAt && state.data.kind !== 'dismiss'
+      && state.displayExpiresAt > Date.now()
+      && !suspendedDocuments.has(documentKey(state.tabId, state.frameId, state.documentToken)))
+    .map(([stateKey, state]) => ({
+      stateKey, state, revision: state.deliveryRevision, epoch: state.livenessEpoch ?? 0,
+    }));
+  const tabs = new Map(await Promise.all([...new Set(active.map(({ state }) => state.tabId))]
+    .map(async tabId => {
+      try {
+        return [tabId, await withTimeout(browser.webNavigation.getAllFrames({ tabId }))];
+      } catch {
+        return [tabId, null];
+      }
+    })));
+  await Promise.all(active.map(async ({ stateKey, state, revision, epoch }) => {
+    const inventory = tabs.get(state.tabId);
+    const completeInventory = Array.isArray(inventory) && inventory.some(frame => frame.frameId === 0);
+    if (!completeInventory) return;
+    const currentState = states.get(stateKey);
+    if (currentState !== state || state.deliveryRevision !== revision || (state.livenessEpoch ?? 0) !== epoch
+        || state.displayExpiresAt <= Date.now()
+        || suspendedDocuments.has(documentKey(state.tabId, state.frameId, state.documentToken))) return;
+    if (!inventory.some(frame => frame.frameId === state.frameId)) {
+      clearState(state, Date.now());
+      deliverCleanup(state);
+      return;
+    }
+    const isCurrent = await probeCurrentDocument(state.tabId, state.frameId, state.documentToken);
+    if (states.get(key(state.tabId, state.frameId, state.documentToken, state.data.operationId)) !== state
+        || state.deliveryRevision !== revision || (state.livenessEpoch ?? 0) !== epoch
+        || state.displayExpiresAt <= Date.now()
+        || suspendedDocuments.has(documentKey(state.tabId, state.frameId, state.documentToken))) return;
+    if (isCurrent === false) {
+      clearState(state, Date.now());
+      deliverCleanup(state);
+    }
+  }));
 }
 
 export async function handleFieldNotificationRelay(message, sender) {
@@ -104,27 +184,19 @@ export async function handleFieldNotificationRelay(message, sender) {
 
   if (data.kind === 'ready') {
     if (frameId !== 0) return { success: false };
-    for (const [stateKey, state] of states) {
-      if (state.tabId !== tabId || (state.cleanupExpiresAt ?? state.displayExpiresAt) <= Date.now()) continue;
-      const sourceKey = documentKey(tabId, state.frameId, state.documentToken);
-      if (!state.cleanupExpiresAt) {
-        if (suspendedDocuments.has(sourceKey)) continue;
-        if (state.data.kind !== 'dismiss') {
-          const isCurrent = await probeCurrentDocument(tabId, state.frameId, state.documentToken);
-          if (states.get(stateKey) !== state) continue;
-          // Cleanup can still be delivered if the source vanished during the probe.
-          if (!state.cleanupExpiresAt && (isCurrent !== true || suspendedDocuments.has(sourceKey))) continue;
-          if ((state.cleanupExpiresAt ?? state.displayExpiresAt) <= Date.now()) continue;
-        }
-      }
-      try { await deliver(state); } catch { /* future iframe lifecycle events retry */ }
-    }
-    return { success: true };
+    if (readinessReplays.has(tabId)) return readinessReplays.get(tabId);
+    let replay;
+    replay = replayReadyNotifications(tabId).finally(() => {
+      if (readinessReplays.get(tabId) === replay) readinessReplays.delete(tabId);
+    });
+    readinessReplays.set(tabId, replay);
+    return replay;
   }
   if (frameId === 0) return { success: false };
   const docKey = documentKey(tabId, frameId, data.documentToken);
   if (data.kind === 'suspend') {
     if (!retiredDocuments.has(docKey)) suspendedDocuments.set(docKey, now + MAX_AGE_MS + 10_000);
+    advanceLivenessEpoch(tabId, frameId, data.documentToken);
     return { success: true };
   }
   if (data.kind === 'teardown') {
@@ -132,7 +204,7 @@ export async function handleFieldNotificationRelay(message, sender) {
     retiredDocuments.set(docKey, now + MAX_AGE_MS + 10_000);
     for (const state of states.values()) {
       if (state.tabId === tabId && state.frameId === frameId && state.documentToken === data.documentToken) {
-        clearState(state, now);
+        if (clearState(state, now)) deliverCleanup(state);
       }
     }
     return { success: true };
@@ -145,6 +217,7 @@ export async function handleFieldNotificationRelay(message, sender) {
   if (!isCurrent || retiredDocuments.has(docKey)) return { success: true, stale: true };
   if (data.kind === 'resume') {
     suspendedDocuments.delete(docKey);
+    advanceLivenessEpoch(tabId, frameId, data.documentToken);
     for (const state of states.values()) {
       if (state.tabId === tabId && state.frameId === frameId && state.documentToken === data.documentToken
           && state.displayExpiresAt > Date.now() && !suspendedDocuments.has(docKey)) {
@@ -156,6 +229,7 @@ export async function handleFieldNotificationRelay(message, sender) {
         try { await deliver(state); } catch { /* top host readiness can replay */ }
       }
     }
+    scheduleReconciliation();
     return { success: true };
   }
   if (suspendedDocuments.has(docKey)) return { success: true, stale: true };
@@ -181,6 +255,7 @@ export async function handleFieldNotificationRelay(message, sender) {
     data,
   };
   if (nextState !== current) states.set(stateKey, nextState);
+  scheduleReconciliation();
   if (nextState.displayExpiresAt <= Date.now()) return { success: true, stale: true };
   if (nextState.delivered) return { success: true };
 
@@ -192,6 +267,57 @@ export async function handleFieldNotificationRelay(message, sender) {
   return { success: true };
 }
 
+async function replayReadyNotifications(tabId) {
+  let retryable = false;
+  const snapshot = [...states.entries()].map(([stateKey, state]) => ({
+    stateKey, state, revision: state.deliveryRevision, epoch: state.livenessEpoch ?? 0,
+  }));
+  const inventory = await withTimeout(browser.webNavigation.getAllFrames({ tabId })).catch(() => null);
+  const completeInventory = Array.isArray(inventory) && inventory.some(frame => frame.frameId === 0);
+  await Promise.all(snapshot.map(async ({ stateKey, state, revision: snapshotRevision, epoch: snapshotEpoch }) => {
+      if (states.get(stateKey) !== state || state.deliveryRevision !== snapshotRevision
+          || (state.livenessEpoch ?? 0) !== snapshotEpoch) return;
+      let expectedRevision = snapshotRevision;
+      if (state.tabId !== tabId || (state.cleanupExpiresAt ?? state.displayExpiresAt) <= Date.now()) return;
+      const sourceKey = documentKey(tabId, state.frameId, state.documentToken);
+      if (!state.cleanupExpiresAt) {
+        if (suspendedDocuments.has(sourceKey)) return;
+        if (state.data.kind !== 'dismiss') {
+          const revision = state.deliveryRevision;
+          const isCurrent = await probeCurrentDocument(tabId, state.frameId, state.documentToken);
+          if (states.get(stateKey) !== state) return;
+          if (state.deliveryRevision !== revision || (state.livenessEpoch ?? 0) !== snapshotEpoch
+              || suspendedDocuments.has(sourceKey)) return;
+          if (state.displayExpiresAt <= Date.now()) return;
+          if (!state.cleanupExpiresAt && isCurrent === false) {
+            clearState(state, Date.now());
+            expectedRevision = state.deliveryRevision;
+          }
+          if (!state.cleanupExpiresAt && isCurrent === null) {
+            const frameExists = completeInventory && inventory.some(frame => frame.frameId === state.frameId);
+            if (completeInventory && !frameExists) {
+              clearState(state, Date.now());
+              expectedRevision = state.deliveryRevision;
+            }
+            else {
+              retryable = true;
+              return;
+            }
+          }
+          if ((state.cleanupExpiresAt ?? state.displayExpiresAt) <= Date.now()) return;
+        }
+      }
+      if (states.get(stateKey) !== state || state.deliveryRevision !== expectedRevision
+          || (state.livenessEpoch ?? 0) !== snapshotEpoch) return;
+      try {
+        const acknowledgement = await deliver(state);
+        if (acknowledgement?.queued === true) retryable = true;
+      } catch { retryable = true; }
+  }));
+  scheduleReconciliation();
+  return retryable ? { success: false, retryable: true } : { success: true };
+}
+
 async function deliver(state) {
   const { documentToken, operationId, id } = state.data;
   const data = state.cleanupExpiresAt ? { kind: 'dismiss', documentToken, operationId, id } : state.data;
@@ -200,6 +326,7 @@ async function deliver(state) {
     state.frameId, state.cleanupExpiresAt ?? state.displayExpiresAt);
   if (acknowledgement?.success !== true) throw new Error('Field notification was not acknowledged');
   if (state.deliveryRevision === revision) state.delivered = true;
+  return acknowledgement;
 }
 
 export function clearFieldNotificationFrame(tabId, frameId) {
@@ -211,7 +338,7 @@ export function clearFieldNotificationFrame(tabId, frameId) {
     const docKey = documentKey(tabId, state.frameId, state.documentToken);
     if ((suspendedDocuments.get(docKey) ?? 0) > now) continue;
     // Keep the revision fence so a restored document can publish its next update.
-    clearState(state, now);
+    if (clearState(state, now)) deliverCleanup(state);
   }
 }
 

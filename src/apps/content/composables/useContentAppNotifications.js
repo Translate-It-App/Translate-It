@@ -9,6 +9,10 @@ import { subscribeFieldNotifications } from '@/core/content-scripts/fieldNotific
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useContentAppNotifications');
 const ATTEMPT_TOKEN_WARNING_ID_PREFIX = 'page-translation-token-warning-';
 const FIELD_NOTIFICATION_RETENTION_MS = 220_000;
+const FIELD_NOTIFICATION_MAX_AGE_MS = 210_000;
+const FIELD_NOTIFICATION_RETRY_BASE_MS = 250;
+const FIELD_NOTIFICATION_RETRY_MAX_MS = 8_000;
+const FIELD_NOTIFICATION_ATTEMPT_MAX_MS = 8_000;
 
 /**
  * Composable for managing toast notifications in the ContentApp.
@@ -22,6 +26,7 @@ const FIELD_NOTIFICATION_RETENTION_MS = 220_000;
  */
 export function useContentAppNotifications({ shouldShowGlobalUI, toastRTL, tracker }) {
   const fieldNotificationHost = Symbol('field-notification-host');
+  let stopReadyRetry = null;
   const toastMap = {
     error: toast.error,
     warning: toast.warning,
@@ -328,14 +333,61 @@ export function useContentAppNotifications({ shouldShowGlobalUI, toastRTL, track
       });
     window.__translateItFieldNotificationUnsubscribe = unsubscribeFieldNotifications;
     if (shouldShowGlobalUI.value) {
-      void browser.runtime.sendMessage({
+      const readyMessage = {
         action: MessageActions.FIELD_NOTIFICATION_RELAY,
         data: { kind: 'ready' },
-      }).catch(() => {});
+      };
+      let mounted = true;
+      const deadline = Date.now() + FIELD_NOTIFICATION_MAX_AGE_MS;
+      let retryTimer = null;
+      let attempt = 0;
+      let activeAttempt = 0;
+      const sendReady = async () => {
+        if (!mounted || Date.now() >= deadline) return;
+        const attemptId = ++activeAttempt;
+        let attemptTimer = null;
+        try {
+          const response = await Promise.race([
+            browser.runtime.sendMessage(readyMessage),
+            new Promise(resolve => {
+              attemptTimer = setTimeout(() => resolve(null), Math.min(
+                FIELD_NOTIFICATION_ATTEMPT_MAX_MS,
+                deadline - Date.now(),
+              ));
+            }),
+          ]);
+          if (!mounted || activeAttempt !== attemptId) return;
+          if (response?.success === true) {
+            mounted = false;
+            activeAttempt += 1;
+            return;
+          }
+        } catch { /* retry while the bounded readiness window is live */ }
+        finally {
+          if (attemptTimer !== null) clearTimeout(attemptTimer);
+        }
+        if (!mounted || activeAttempt !== attemptId || Date.now() >= deadline) return;
+        activeAttempt += 1;
+        const delay = Math.min(
+          FIELD_NOTIFICATION_RETRY_BASE_MS * (2 ** attempt++),
+          FIELD_NOTIFICATION_RETRY_MAX_MS,
+        );
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void sendReady();
+        }, Math.min(delay, deadline - Date.now()));
+      };
+      void sendReady();
+      stopReadyRetry = () => {
+        mounted = false;
+        activeAttempt += 1;
+        if (retryTimer !== null) clearTimeout(retryTimer);
+      };
     }
   });
   onUnmounted(() => {
     window.__translateItFieldNotificationHostReady = false;
+    stopReadyRetry?.();
     window.__translateItFieldNotificationUnsubscribe?.();
     window.__translateItFieldNotificationUnsubscribe = null;
   });
