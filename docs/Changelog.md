@@ -1,3 +1,16 @@
+#### v1.33.0 – Released on December 19, 2026
+
+##### Changed
+
+- Improved the Text Field Translation icon's appearance, positioning, and usability, including light and dark theme support.
+
+##### Fixed
+
+- Improved translation reliability and website compatibility.
+- Various bug fixes and stability improvements.
+
+---
+
 #### v1.32.0 – Released on December 16, 2026
 
 ##### Added
