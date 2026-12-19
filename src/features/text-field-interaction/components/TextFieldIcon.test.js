@@ -22,6 +22,16 @@ vi.mock('@/store/modules/mobile.js', () => ({
   })
 }));
 
+vi.mock('@/features/settings/stores/settings.js', async () => {
+  const { reactive } = await import('vue');
+  const settingsStore = reactive({ isDarkTheme: false });
+  return {
+    useSettingsStore: () => settingsStore,
+  };
+});
+
+import { useSettingsStore } from '@/features/settings/stores/settings.js';
+
 describe('TextFieldIcon.vue', () => {
   const defaultProps = {
     id: 'test-icon',
@@ -42,6 +52,51 @@ describe('TextFieldIcon.vue', () => {
     expect(style).toContain('top: 100px');
     expect(style).toContain('left: 200px');
     expect(style).toContain('position: absolute');
+  });
+
+  it('reactively applies theme without changing icon state or position', async () => {
+    useSettingsStore().isDarkTheme = false;
+    const wrapper = mount(TextFieldIcon, { props: defaultProps });
+    const button = wrapper.find('button');
+    const positionBeforeThemeChange = button.attributes('style');
+    expect(button.classes()).not.toContain('dark');
+    expect(button.classes()).toContain('is-collapsed');
+
+    useSettingsStore().isDarkTheme = true;
+    await nextTick();
+    expect(button.classes()).toContain('dark');
+    expect(button.classes()).toContain('is-collapsed');
+    expect(button.attributes('style')).toBe(positionBeforeThemeChange);
+
+    useSettingsStore().isDarkTheme = false;
+    await nextTick();
+    expect(button.classes()).not.toContain('dark');
+    expect(button.classes()).toContain('is-collapsed');
+  });
+
+  it('renders an initially dark theme', () => {
+    useSettingsStore().isDarkTheme = true;
+    const wrapper = mount(TextFieldIcon, { props: defaultProps });
+    expect(wrapper.find('button').classes()).toContain('dark');
+    expect(wrapper.find('button').classes()).toContain('is-collapsed');
+  });
+
+  it('reactively follows Auto theme system preference changes while expanded', async () => {
+    useSettingsStore().isDarkTheme = false;
+    const wrapper = mount(TextFieldIcon, { props: defaultProps });
+    const button = wrapper.find('button');
+    await button.trigger('focus');
+    expect(button.classes()).not.toContain('is-collapsed');
+
+    // The settings store's isDarkTheme getter reflects Auto/system changes.
+    useSettingsStore().isDarkTheme = true;
+    await nextTick();
+    expect(button.classes()).toContain('dark');
+    expect(button.classes()).not.toContain('is-collapsed');
+    useSettingsStore().isDarkTheme = false;
+    await nextTick();
+    expect(button.classes()).not.toContain('dark');
+    expect(button.classes()).not.toContain('is-collapsed');
   });
 
   it('uses calculated top-left coordinates without placement transforms', () => {
