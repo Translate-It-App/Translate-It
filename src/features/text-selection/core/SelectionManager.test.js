@@ -1067,6 +1067,114 @@ describe('SelectionManager duplicate selection events', () => {
   });
 });
 
+describe('SelectionManager UI visibility (real UI host)', () => {
+  const hosts = [];
+  const mountHost = (id, [tag, className] = []) => {
+    const host = document.createElement('div');
+    host.id = id;
+    document.documentElement.append(host);
+    const root = host.attachShadow({ mode: 'open' });
+    if (tag) root.append(Object.assign(document.createElement(tag), { className }));
+    hosts.push(host);
+    return host;
+  };
+  const SELECTION_ICON = ['div', 'ti-translation-icon'];
+  const FIELD_ICON = ['button', 'ti-field-icon translation-icon'];
+  const onSelectionChange = vi.fn();
+
+  afterEach(() => {
+    pageEventBus.off(SELECTION_EVENTS.GLOBAL_SELECTION_CHANGE, onSelectionChange);
+    hosts.splice(0).forEach((host) => host.remove());
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['selection icon in the main host', UI_HOST_IDS.MAIN, SELECTION_ICON],
+    ['selection icon in the iframe host', UI_HOST_IDS.IFRAME, SELECTION_ICON],
+    ['translation window', UI_HOST_IDS.MAIN, ['div', 'translation-window']],
+    ['FAB pending badge', UI_HOST_IDS.MAIN, ['span', 'fab-translate-badge']],
+  ])('isWindowVisible() is true for a %s', (_name, hostId, content) => {
+    mountHost(hostId, content);
+    expect(new SelectionManager().isWindowVisible()).toBe(true);
+  });
+
+  it('isWindowVisible() ignores a text-field icon', () => {
+    mountHost(UI_HOST_IDS.MAIN, FIELD_ICON);
+    expect(new SelectionManager().isWindowVisible()).toBe(false);
+  });
+
+  it('isWindowVisible() is false without a UI host', () => {
+    expect(new SelectionManager().isWindowVisible()).toBe(false);
+  });
+
+  describe('isDuplicateSelection', () => {
+    const createManager = () => {
+      const manager = new SelectionManager();
+      manager.lastProcessedText = 'same text';
+      manager.lastProcessedTime = 1000;
+      manager.lastProcessedSelectionInteractionId = 7;
+      return manager;
+    };
+    const afterCooldown = 1000 + 5000;
+
+    it('treats the same text as a duplicate past the cooldown while the selection icon is mounted', () => {
+      mountHost(UI_HOST_IDS.MAIN, SELECTION_ICON);
+      expect(createManager().isDuplicateSelection('same text', afterCooldown)).toBe(true);
+    });
+
+    it('never treats a different selectionInteractionId as a duplicate', () => {
+      mountHost(UI_HOST_IDS.MAIN, SELECTION_ICON);
+      expect(createManager().isDuplicateSelection('same text', afterCooldown, 8)).toBe(false);
+      expect(createManager().isDuplicateSelection('same text', afterCooldown, 7)).toBe(true);
+    });
+
+    it('does not treat the same text as a duplicate past the cooldown when only a field icon is mounted', () => {
+      mountHost(UI_HOST_IDS.MAIN, FIELD_ICON);
+      expect(createManager().isDuplicateSelection('same text', afterCooldown)).toBe(false);
+    });
+
+    it('still dedupes within the cooldown when no UI is mounted', () => {
+      expect(createManager().isDuplicateSelection('same text', 1500)).toBe(true);
+    });
+  });
+
+  describe('processSelection', () => {
+    const runTwice = async (content) => {
+      vi.useFakeTimers();
+      const manager = new SelectionManager();
+      vi.spyOn(ExtensionContextManager, 'isValidSync').mockReturnValue(true);
+      vi.spyOn(settingsManager, 'get').mockImplementation((_key, fallback) => fallback);
+      vi.spyOn(manager, 'calculateSelectionPosition').mockReturnValue({ x: 20, y: 40, _isViewportRelative: false });
+      vi.spyOn(manager, 'checkExclusion').mockResolvedValue(false);
+      vi.spyOn(manager, 'showTranslationUI').mockResolvedValue(undefined);
+      onSelectionChange.mockClear();
+      pageEventBus.on(SELECTION_EVENTS.GLOBAL_SELECTION_CHANGE, onSelectionChange);
+      try {
+        await manager.processSelection('same text', {}, { ctrlPressed: true });
+        mountHost(UI_HOST_IDS.MAIN, content);
+        await vi.advanceTimersByTimeAsync(5000);
+        await manager.processSelection('same text', {}, { ctrlPressed: true });
+        return { second: onSelectionChange.mock.calls[1][0], showCalls: manager.showTranslationUI.mock.calls.length };
+      } finally {
+        manager.cleanup();
+      }
+    };
+
+    it('suppresses the repeat display while the selection icon is mounted', async () => {
+      const { second, showCalls } = await runTwice(SELECTION_ICON);
+      expect(second).toHaveProperty('suppressWindowsManagerDisplay', true);
+      expect(showCalls).toBe(1);
+    });
+
+    it('does not suppress the repeat display when only a field icon is mounted', async () => {
+      const { second, showCalls } = await runTwice(FIELD_ICON);
+      expect(second).not.toHaveProperty('suppressWindowsManagerDisplay');
+      expect(showCalls).toBe(2);
+    });
+  });
+});
+
 describe('SelectionManager cross-root multi-click icon fallback', () => {
   afterEach(() => vi.restoreAllMocks());
 
