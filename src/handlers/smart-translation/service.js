@@ -725,7 +725,7 @@ async function copyToClipboard(text, toastId, notifier, ownership = null, target
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)
     )) return;
-    const successMessage = await getTranslationString("STATUS_SMARTTRANSLATE_COPIED") || "متن ترجمه شده در حافظه کپی شد";
+    const successMessage = await getTranslationString("STATUS_SMARTTRANSLATE_COPIED") || "Translation copied to clipboard.";
     if (ownership && (
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)
@@ -733,7 +733,7 @@ async function copyToClipboard(text, toastId, notifier, ownership = null, target
     if (toastId) notifier.update(toastId, successMessage, { type: 'success', duration: 4000 });
     else notifier.show(successMessage, 'success');
   } catch (error) {
-    const errorMessage = await getTranslationString("STATUS_SMART_TRANSLATE_COPY_ERROR") || "خطا در کپی کردن متن";
+    const errorMessage = await getTranslationString("STATUS_SMART_TRANSLATE_COPY_ERROR") || "Failed to copy translation to clipboard.";
     if (ownership && (
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)

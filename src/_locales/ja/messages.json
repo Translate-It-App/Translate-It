@@ -2460,6 +2460,9 @@
   "STATUS_SMARTTRANSLATE_COPIED": {
     "message": "翻訳をクリップボードにコピーしました（Ctrl+V）。"
   },
+  "STATUS_SMART_TRANSLATE_COPY_ERROR": {
+    "message": "翻訳をクリップボードにコピーできませんでした。"
+  },
   "SIDEPANEL_API_PROVIDER_TOOLTIP": {
     "message": "APIプロバイダーを変更"
   },
