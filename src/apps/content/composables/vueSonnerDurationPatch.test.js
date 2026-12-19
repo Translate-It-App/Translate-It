@@ -48,4 +48,37 @@ describe('Vue Sonner persistent toast duration updates', () => {
     expect(document.querySelector('[data-sonner-toast]')).not.toBe(toastNode)
     expect(document.querySelector('[data-sonner-toast][data-type="loading"]')).not.toBeNull()
   })
+
+  it('preserves the remaining duration when a persistent loading toast is paused', async () => {
+    toaster = mount(Toaster, { attachTo: document.body })
+    vi.useFakeTimers()
+    toast.loading('Working', { id: 'paused-transition', duration: Infinity })
+    await nextTick()
+    await Promise.resolve()
+
+    const toastNode = document.querySelector('[data-sonner-toast]')
+    expect(toastNode).not.toBeNull()
+    toast.success('Completed', { id: 'paused-transition', duration: 1000 })
+    await nextTick()
+    await nextTick()
+
+    await vi.advanceTimersByTimeAsync(400)
+    const toasterNode = document.querySelector('[data-sonner-toaster]')
+    toasterNode.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(1200)
+    await nextTick()
+    expect(document.querySelector('[data-sonner-toast]')).toBe(toastNode)
+    expect(toastNode.getAttribute('data-removed')).not.toBe('true')
+
+    toasterNode.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }))
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(599)
+    await nextTick()
+    expect(document.querySelector('[data-sonner-toast]')).toBe(toastNode)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await nextTick()
+    expect(toastNode.getAttribute('data-removed')).toBe('true')
+  })
 })
