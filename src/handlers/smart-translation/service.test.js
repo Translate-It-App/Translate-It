@@ -6,6 +6,8 @@ import { captureFieldTranslationSource } from '@/features/text-field-interaction
 
 const mocks = vi.hoisted(() => ({
   safeSendMessage: vi.fn(),
+  fieldProbeListener: undefined,
+  addFieldProbeListener: vi.fn(),
   isValidSync: vi.fn(() => true),
   isContextError: vi.fn(() => false),
   handleContextError: vi.fn(),
@@ -72,7 +74,12 @@ vi.mock('@/shared/messaging/core/MessageActions.js', () => ({
   MessageActions: {
     TRANSLATE: 'TRANSLATE',
     CANCEL_TRANSLATION: 'CANCEL_TRANSLATION',
+    FIELD_NOTIFICATION_SOURCE_PROBE: 'field-notification-source-probe',
   },
+}));
+
+vi.mock('webextension-polyfill', () => ({
+  default: { runtime: { onMessage: { addListener: (...args) => mocks.addFieldProbeListener(...args) } } },
 }));
 
 vi.mock('@/shared/config/config.js', () => ({
@@ -141,6 +148,7 @@ vi.mock('@/shared/utils/text/markdown.js', () => ({
 }));
 
 import { applyTranslationToTextField, translateFieldViaSmartHandler } from './service.js';
+import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 
 let target;
 let toastCount = 0;
@@ -148,6 +156,8 @@ let toastCount = 0;
 describe('translateFieldViaSmartHandler translation ownership', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fieldProbeListener = undefined;
+    mocks.addFieldProbeListener.mockImplementation(listener => { mocks.fieldProbeListener = listener; });
     target?.remove();
     target = document.createElement('textarea');
     target.value = 'original text';
@@ -279,6 +289,45 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     });
   });
 
+  it('registers the Field source probe only with the first eligible operation and uses the canonical document identity', async () => {
+    const canonicalToken = 'canonical-document-token';
+    window.__translateItDocumentIdentityToken = canonicalToken;
+    mocks.fieldProbeListener = undefined;
+    const answer = vi.fn();
+    expect(mocks.fieldProbeListener?.({
+      action: MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE,
+    }, {}, answer)).toBeUndefined();
+    expect(answer).not.toHaveBeenCalled();
+
+    const contextError = Object.assign(new Error('Extension context invalidated'), {
+      type: ErrorTypes.EXTENSION_CONTEXT_INVALIDATED,
+    });
+    mocks.addFieldProbeListener.mockImplementationOnce(() => { throw contextError; });
+    mocks.isContextError.mockImplementation(error => error === contextError);
+    await expect(translateFieldViaSmartHandler({ text: 'hello', target })).rejects.toBe(contextError);
+    expect(mocks.releaseFieldTranslationRequest).toHaveBeenCalledOnce();
+    expect(mocks.fieldRequestOwners.get(target)).toBeUndefined();
+    expect(mocks.handleContextError).toHaveBeenCalledWith(
+      contextError,
+      'text-field-translation',
+      { notifyUser: true },
+    );
+    expect(mocks.fieldProbeListener).toBeUndefined();
+
+    mocks.safeSendMessage.mockResolvedValue({ success: true });
+    await translateFieldViaSmartHandler({ text: 'hello', target });
+
+    expect(mocks.fieldProbeListener).toBeTypeOf('function');
+    expect(mocks.fieldProbeListener({
+      action: MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE,
+    }, {}, answer)).toBe(true);
+    expect(answer).toHaveBeenCalledWith({ documentToken: canonicalToken });
+    expect(mocks.setFieldNotificationContext).toHaveBeenCalledWith(expect.objectContaining({
+      documentToken: canonicalToken,
+    }));
+    toastCount = 0;
+  });
+
   it('does not submit or log a field marked with an approved sensitive token', async () => {
     target.setAttribute('autocomplete', 'cc-number');
 
@@ -294,7 +343,7 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
   it('adopts the same opaque notification operation and toast ID across same-target replacement', async () => {
     const topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
     Object.defineProperty(window, 'top', { configurable: true, value: {} });
-    delete window.__translateItFieldNotificationDocumentToken;
+    delete window.__translateItDocumentIdentityToken;
     const responses = [];
     mocks.showStatus.mockImplementation((_message, options) => options.id);
     mocks.safeSendMessage.mockImplementation(() => new Promise(resolve => responses.push(resolve)));

@@ -344,7 +344,7 @@ export function useContentAppNotifications({ shouldShowGlobalUI, toastRTL, track
           kind: 'ready',
           hostId: readyHostId,
           hostGeneration,
-          hostDocumentToken: window.__translateItPageDocumentToken,
+          hostDocumentToken: window.__translateItDocumentIdentityToken,
         },
       };
       let mounted = true;

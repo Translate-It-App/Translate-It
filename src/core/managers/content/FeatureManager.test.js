@@ -92,8 +92,8 @@ describe('FeatureManager SPA auto page command transport', () => {
     const top = Object.getOwnPropertyDescriptor(window, 'top');
     Object.defineProperty(window, 'location', { configurable: true, value: { href: 'about:blank' } });
     Object.defineProperty(window, 'top', { configurable: true, value: {} });
-    const previousToken = window.__translateItPageDocumentToken;
-    window.__translateItPageDocumentToken = 'frame-document-token';
+    const previousToken = window.__translateItDocumentIdentityToken;
+    window.__translateItDocumentIdentityToken = 'frame-document-token';
     const manager = new FeatureManager();
     try {
       const cursor = { documentEpoch: 2, routeRevision: 4, url: 'about:blank' };
@@ -138,12 +138,12 @@ describe('FeatureManager SPA auto page command transport', () => {
       expect(featureHandler.activate).toHaveBeenCalledOnce();
       expect(manager.navigationCursor).toBe(cursor);
       expect(window.location.href).toBe('about:blank');
-      expect(window.__translateItPageDocumentToken).toBe('frame-document-token');
+      expect(window.__translateItDocumentIdentityToken).toBe('frame-document-token');
       expect(mocks.sendRegularMessage).not.toHaveBeenCalled();
     } finally {
       await manager.cleanup();
-      if (previousToken === undefined) delete window.__translateItPageDocumentToken;
-      else window.__translateItPageDocumentToken = previousToken;
+      if (previousToken === undefined) delete window.__translateItDocumentIdentityToken;
+      else window.__translateItDocumentIdentityToken = previousToken;
       Object.defineProperty(window, 'location', location);
       Object.defineProperty(window, 'top', top);
     }
@@ -387,8 +387,8 @@ describe('FeatureManager SPA auto page command transport', () => {
 
   it('binds manual SPA admission to this frame document token', async () => {
     const owner = FeatureManager.getInstance();
-    const previousToken = window.__translateItPageDocumentToken;
-    window.__translateItPageDocumentToken = 'child-frame-document-token';
+    const previousToken = window.__translateItDocumentIdentityToken;
+    window.__translateItDocumentIdentityToken = 'child-frame-document-token';
     const page = {
       currentUrl: window.location.href,
       isActive: true,
@@ -424,8 +424,8 @@ describe('FeatureManager SPA auto page command transport', () => {
       expect(mocks.sendRegularMessage.mock.calls[0][0].data.documentToken)
         .not.toBe(mocks.sendRegularMessage.mock.calls[0][0].data.topDocumentToken);
     } finally {
-      if (previousToken === undefined) delete window.__translateItPageDocumentToken;
-      else window.__translateItPageDocumentToken = previousToken;
+      if (previousToken === undefined) delete window.__translateItDocumentIdentityToken;
+      else window.__translateItDocumentIdentityToken = previousToken;
     }
   });
 

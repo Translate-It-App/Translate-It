@@ -278,7 +278,7 @@ export class PageTranslationManager extends ResourceTracker {
           attemptId: options.manualContinuityAttemptId,
           topDocumentEpoch: this.manualContinuityTopDocumentEpoch,
           navigationCursor: options.navigationCursor,
-          documentToken: options.documentToken ?? window.__translateItPageDocumentToken,
+          documentToken: options.documentToken ?? window.__translateItDocumentIdentityToken,
         };
       }
       this.acceptedLifecycleSessionId = attempt.messageId;

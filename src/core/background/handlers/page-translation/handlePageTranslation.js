@@ -321,7 +321,7 @@ function isEligibleManualFrameUrl(url) {
 }
 
 async function probeFrameDocument(tabId, frameId) {
-  return browser.tabs.sendMessage(tabId, { action: MessageActions.PAGE_TRANSLATE_FRAME_PROBE }, { frameId });
+  return browser.tabs.sendMessage(tabId, { action: MessageActions.DOCUMENT_IDENTITY_PROBE }, { frameId });
 }
 
 /**

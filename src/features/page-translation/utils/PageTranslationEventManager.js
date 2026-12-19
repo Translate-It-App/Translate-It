@@ -156,7 +156,7 @@ export class PageTranslationEventManager {
           topDocumentEpoch: this.manager.manualContinuityTopDocumentEpoch,
           manualContinuityAttemptRevision: this.manager.manualContinuityAttemptRevision,
           manualContinuityAttemptId: this.manager.manualContinuityAttemptId,
-          documentToken: window.__translateItPageDocumentToken,
+          documentToken: window.__translateItDocumentIdentityToken,
         },
       }, { returnFailureResponse: true }).catch(() => {});
     }

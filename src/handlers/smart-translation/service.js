@@ -11,6 +11,8 @@ import { getTranslationString } from "@/utils/i18n/i18n.js";
 import { getScopedLogger } from "@/shared/logging/logger.js";
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { MessageActions } from "@/shared/messaging/core/MessageActions.js";
+import browser from 'webextension-polyfill';
+import { getDocumentIdentity } from '@/core/content-scripts/DocumentIdentity.js';
 import { safeSendMessage } from "@/shared/messaging/core/UnifiedMessaging.js";
 import { isContextError, isValidSync } from "@/core/contextCore.js";
 import { handleContextError } from "@/core/contextErrorHandler.js";
@@ -41,6 +43,7 @@ import {
 } from '@/features/text-field-interaction/utils/framework/framework-compat/fieldSourceSnapshot.js';
 import { translationRequestTracker } from '@/core/services/translation/TranslationRequestTracker.js';
 
+let fieldDocumentProbeRegistered = false;
 const logger = getScopedLogger(LOG_COMPONENTS.TRANSLATION, 'SmartTranslationService');
 
 function terminalizeFieldRequest(ownership, outcome, details = {}) {
@@ -117,17 +120,17 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
   ownership.supersededState = inheritedState;
   const randomToken = () => globalThis.crypto?.randomUUID?.()
     || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  window.__translateItFieldNotificationDocumentToken ||= randomToken();
+  const documentToken = getDocumentIdentity();
   ownership.notificationOperationId = inheritedState?.notificationOperationId || randomToken();
   ownership.notificationRevision = inheritedState?.notificationRevision || 0;
   const fieldNotificationContext = (notificationId = currentToastId) => ({
-    documentToken: window.__translateItFieldNotificationDocumentToken,
+    documentToken,
     operationId: ownership.notificationOperationId,
     owner: ownership,
     notificationId,
   });
   localNotificationManager.setFieldNotificationContext?.({
-    documentToken: window.__translateItFieldNotificationDocumentToken,
+    documentToken,
     operationId: ownership.notificationOperationId,
     owner: ownership,
   });
@@ -180,6 +183,14 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
   };
 
   try {
+    if (!fieldDocumentProbeRegistered) {
+      browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+        if (message?.action !== MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE) return undefined;
+        sendResponse({ documentToken: getDocumentIdentity() });
+        return true;
+      });
+      fieldDocumentProbeRegistered = true;
+    }
     terminalizeFieldRequest(previous, 'replacement');
 
     const mode = TranslationMode.Field;
@@ -205,7 +216,7 @@ export async function translateFieldViaSmartHandler({ text, target, selectionRan
     if (!currentToastId) {
       const statusId = window === window.top
         ? `status-${Date.now()}`
-        : `field-${window.__translateItFieldNotificationDocumentToken}-${ownership.notificationOperationId}`;
+        : `field-${window.__translateItDocumentIdentityToken}-${ownership.notificationOperationId}`;
       currentToastId = localNotificationManager.showStatus(translatingMessage, { id: statusId });
     } else {
       // If we are reusing a toast, we MUST clear its "completed" status 
@@ -484,7 +495,7 @@ export async function applyTranslationToTextField(translatedText, originalText, 
   const localNotifier = notifier || new NotificationManager();
   const notificationContext = ownership?.notificationOperationId
     ? {
-      documentToken: window.__translateItFieldNotificationDocumentToken,
+      documentToken: window.__translateItDocumentIdentityToken,
       operationId: ownership.notificationOperationId,
       owner: ownership,
       notificationId: toastId,

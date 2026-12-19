@@ -474,7 +474,7 @@ export async function runIframeAdmissionCanary({
 
     const childStarted = await until(async () => {
       const state = await evaluate(childSession, `({
-        token:window.__translateItPageDocumentToken??null,
+        token:window.__translateItDocumentIdentityToken??null,
         started:window.__translateItFrameStartedToken??null,
         core:!!window.translateItContentCore?.initialized,
         allowed:window.translateItContentCore?._allowedRuntimeStarted===true,

@@ -45,7 +45,7 @@ describe('useContentAppNotifications presentation', () => {
     window.translateItDismissedNotifications = new Set();
     window.translateItToastStates = new Map();
     window.translateItFieldNotifications = new Map();
-    window.__translateItPageDocumentToken = 'test-page-document';
+    window.__translateItDocumentIdentityToken = 'test-page-document';
     delete window.__translateItFieldNotificationHostGeneration;
     delete window.pageEventBus;
   });

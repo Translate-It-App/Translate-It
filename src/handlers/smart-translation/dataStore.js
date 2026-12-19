@@ -281,7 +281,7 @@ export function storePendingTranslationData(target, mode, platform, tabId, selec
 
   if (toastId) {
     pendingTranslationByToastId.set(toastId, data);
-    const documentToken = window.__translateItFieldNotificationDocumentToken;
+    const documentToken = window.__translateItDocumentIdentityToken;
     if (documentToken && ownership?.notificationOperationId) {
       setFieldNotificationOwner(toastId, {
         documentToken,

@@ -1002,7 +1002,7 @@ export class FeatureManager extends ResourceTracker {
               manualContinuityAttemptId: manager.manualContinuityAttemptId,
               topDocumentEpoch: manager.manualContinuityTopDocumentEpoch,
               topDocumentToken: manager.manualContinuityTopDocumentToken,
-              documentToken: window.__translateItPageDocumentToken,
+              documentToken: window.__translateItDocumentIdentityToken,
               navigationCursor: navigationIdentity.navigationCursor,
             },
           }, { returnFailureResponse: true });

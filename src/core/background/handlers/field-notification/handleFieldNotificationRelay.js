@@ -117,8 +117,9 @@ async function probeCurrentDocument(tabId, frameId, documentToken, fieldNotifica
   pendingProbes.add(probe);
   try {
     const result = await withTimeout(browser.tabs.sendMessage(tabId, {
-      action: MessageActions.PAGE_TRANSLATE_FRAME_PROBE,
-      data: { fieldNotification },
+      action: fieldNotification
+        ? MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE
+        : MessageActions.DOCUMENT_IDENTITY_PROBE,
     }, { frameId }));
     if (!pendingProbes.has(probe) || !result
         || typeof result.documentToken !== 'string' || !result.documentToken.length) return null;

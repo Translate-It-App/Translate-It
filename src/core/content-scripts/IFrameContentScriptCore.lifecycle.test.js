@@ -67,7 +67,7 @@ vi.mock('@/shared/messaging/core/ContentScriptIntegration.js', () => ({
 vi.mock('@/shared/messaging/core/MessageActions.js', () => ({
   MessageActions: {
     SELECT_ELEMENT_FRAME_READY: 'selectElementFrameReady',
-    PAGE_TRANSLATE_FRAME_PROBE: 'page-translate-frame-probe',
+    DOCUMENT_IDENTITY_PROBE: 'document-identity-probe',
     PAGE_TRANSLATE_FRAME_READY: 'page-translate-frame-ready',
     PAGE_TRANSLATE_FRAME_START: 'page-translate-frame-start',
     SPA_NAVIGATION: 'spaNavigation',
@@ -140,7 +140,8 @@ describe('IFrameContentScriptCore lifecycle', () => {
     delete window.getGlobalPageTranslationStatus;
     delete window.translateItContentScriptLoaded;
     delete window._translateItBootstrapPromise;
-    delete window.__translateItPageDocumentToken;
+    delete window.__translateItDocumentIdentityToken;
+    delete window.__translateItDocumentIdentityProbeInstalled;
     delete window.__translateItFrameStartedToken;
     window.translateItContentScriptInitializing = false;
     window.translateItContentCore = undefined;
@@ -221,7 +222,7 @@ describe('IFrameContentScriptCore lifecycle', () => {
     // FRAME_READY sent after
     expect(mocks.frameReady).toHaveBeenCalledWith({ action: 'selectElementFrameReady', data: {} });
     expect(mocks.frameReady).toHaveBeenCalledWith({
-      action: 'page-translate-frame-ready', data: { documentToken: window.__translateItPageDocumentToken },
+      action: 'page-translate-frame-ready', data: { documentToken: window.__translateItDocumentIdentityToken },
     });
     expect(mocks.runtimeMessageListener).toHaveBeenCalledOnce();
     expect(mocks.frameReady.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.loadFeature.mock.invocationCallOrder[2]);
@@ -283,15 +284,15 @@ describe('IFrameContentScriptCore lifecycle', () => {
     await core.initializeCritical();
     const listener = mocks.runtimeMessageListener.mock.calls[0][0];
     const probeResponse = await new Promise(resolve => {
-      const keepAlive = listener({ action: 'page-translate-frame-probe' }, {}, resolve);
+      const keepAlive = listener({ action: 'document-identity-probe' }, {}, resolve);
       expect(keepAlive).toBe(true);
     });
     expect(probeResponse).toEqual({
-      documentToken: window.__translateItPageDocumentToken,
+      documentToken: window.__translateItDocumentIdentityToken,
     });
     await vi.waitFor(() => expect(mocks.frameReady).toHaveBeenCalledWith(expect.objectContaining({
       action: 'page-translate-frame-start',
-      data: expect.objectContaining({ documentToken: window.__translateItPageDocumentToken }),
+      data: expect.objectContaining({ documentToken: window.__translateItDocumentIdentityToken }),
     })));
   });
 
@@ -311,12 +312,12 @@ describe('IFrameContentScriptCore lifecycle', () => {
     });
 
     await core.ensureAllowedRuntime();
-    const token = window.__translateItPageDocumentToken;
+    const token = window.__translateItDocumentIdentityToken;
     await vi.waitFor(() => expect(mocks.frameReady.mock.calls.filter(
       ([message]) => message.action === 'page-translate-frame-start'
     )).toHaveLength(2));
 
-    expect(window.__translateItPageDocumentToken).toBe(token);
+    expect(window.__translateItDocumentIdentityToken).toBe(token);
     expect(mocks.frameReady.mock.calls.filter(
       ([message]) => message.action === 'page-translate-frame-ready'
     )).toHaveLength(2);
@@ -376,7 +377,7 @@ describe('IFrameContentScriptCore lifecycle', () => {
     expect(mocks.frameReady.mock.calls.filter(
       ([message]) => message.action === 'page-translate-frame-start'
     )).toHaveLength(1);
-    expect(window.__translateItFrameStartedToken).toBe(window.__translateItPageDocumentToken);
+    expect(window.__translateItFrameStartedToken).toBe(window.__translateItDocumentIdentityToken);
   });
 
   it('forwards restartFence through its registered SPA_NAVIGATION handler', async () => {

@@ -12,7 +12,10 @@ vi.mock('webextension-polyfill', () => ({
       getAllFrames: (...args) => getAllFrames(...args),
     },
     tabs: {
-      sendMessage: (...args) => args[1].action === 'page-translate-frame-probe' ? probe(...args) : forward(...args),
+      sendMessage: (...args) => [
+        MessageActions.FIELD_NOTIFICATION_SOURCE_PROBE,
+        MessageActions.DOCUMENT_IDENTITY_PROBE,
+      ].includes(args[1].action) ? probe(...args) : forward(...args),
       onRemoved: { addListener: vi.fn() },
     },
   },
@@ -416,7 +419,7 @@ describe('Field notification trusted relay', () => {
     let releaseOldProbe;
     let topProbeCount = 0;
     probe.mockImplementation((_id, message, { frameId }) => {
-      if (frameId !== 0 || message.data.fieldNotification !== false) {
+      if (frameId !== 0 || message.action !== MessageActions.DOCUMENT_IDENTITY_PROBE) {
         return Promise.resolve({ documentToken: 'doc-a' });
       }
       topProbeCount += 1;

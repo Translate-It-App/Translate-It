@@ -47,7 +47,8 @@ export class MessageActions {
   static PAGE_TRANSLATE = 'page-translate';
   static PAGE_TRANSLATE_ADMIT = 'page-translate-admit';
   static PAGE_TRANSLATE_FRAME_READY = 'page-translate-frame-ready';
-  static PAGE_TRANSLATE_FRAME_PROBE = 'page-translate-frame-probe';
+  static DOCUMENT_IDENTITY_PROBE = 'document-identity-probe';
+  static FIELD_NOTIFICATION_SOURCE_PROBE = 'field-notification-source-probe';
   static PAGE_TRANSLATE_FRAME_START = 'page-translate-frame-start';
   static PAGE_TRANSLATE_BATCH = 'page-translate-batch'; // For actual translation request
   static PAGE_TRANSLATE_START = 'page-translate-start';

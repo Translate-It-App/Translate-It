@@ -771,8 +771,8 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
   });
 
   it('deduplicates a document-bound iframe start before mutating navigation revision', async () => {
-    const previousDocumentToken = window.__translateItPageDocumentToken;
-    window.__translateItPageDocumentToken = 'child-document';
+    const previousDocumentToken = window.__translateItDocumentIdentityToken;
+    window.__translateItDocumentIdentityToken = 'child-document';
     const translatePage = vi.fn().mockResolvedValue({ success: true });
     handler.setPageTranslationManager({ isActive: true, translatePage });
     const admission = vi.spyOn(UnifiedMessaging, 'sendRegularMessage').mockResolvedValue({ success: true });
@@ -799,14 +799,14 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       expect(admission).toHaveBeenCalledTimes(admissionCount);
     } finally {
       admission.mockRestore();
-      if (previousDocumentToken === undefined) delete window.__translateItPageDocumentToken;
-      else window.__translateItPageDocumentToken = previousDocumentToken;
+      if (previousDocumentToken === undefined) delete window.__translateItDocumentIdentityToken;
+      else window.__translateItDocumentIdentityToken = previousDocumentToken;
     }
   });
 
   it('uses the current content document token for an initial child manual-start admission', async () => {
-    const previousDocumentToken = window.__translateItPageDocumentToken;
-    window.__translateItPageDocumentToken = 'initial-child-document';
+    const previousDocumentToken = window.__translateItDocumentIdentityToken;
+    window.__translateItDocumentIdentityToken = 'initial-child-document';
     const translatePage = vi.fn(async options => ({
       success: await options.validateNavigation({ phase: 'accept' }),
     }));
@@ -839,14 +839,14 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       expect(translatePage).toHaveBeenCalledOnce();
     } finally {
       admission.mockRestore();
-      if (previousDocumentToken === undefined) delete window.__translateItPageDocumentToken;
-      else window.__translateItPageDocumentToken = previousDocumentToken;
+      if (previousDocumentToken === undefined) delete window.__translateItDocumentIdentityToken;
+      else window.__translateItDocumentIdentityToken = previousDocumentToken;
     }
   });
 
   it('rejects a stale initial-frame nonce before changing restart revision', async () => {
-    const previousDocumentToken = window.__translateItPageDocumentToken;
-    window.__translateItPageDocumentToken = 'replacement-document';
+    const previousDocumentToken = window.__translateItDocumentIdentityToken;
+    window.__translateItDocumentIdentityToken = 'replacement-document';
     const translatePage = vi.fn().mockResolvedValue({ success: true });
     handler.setPageTranslationManager({ isActive: true, translatePage });
     const admission = vi.spyOn(UnifiedMessaging, 'sendRegularMessage').mockResolvedValue({ success: true });
@@ -862,8 +862,8 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       expect(translatePage).not.toHaveBeenCalled();
     } finally {
       admission.mockRestore();
-      if (previousDocumentToken === undefined) delete window.__translateItPageDocumentToken;
-      else window.__translateItPageDocumentToken = previousDocumentToken;
+      if (previousDocumentToken === undefined) delete window.__translateItDocumentIdentityToken;
+      else window.__translateItDocumentIdentityToken = previousDocumentToken;
     }
   });
 
@@ -879,14 +879,14 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       },
     };
     try {
-      window.__translateItPageDocumentToken = 'actual-document';
+      window.__translateItDocumentIdentityToken = 'actual-document';
       await expect(handler.handlePageTranslate(message)).resolves.toMatchObject({ success: false });
       expect(handler._pageRestartRevision).toBe(0);
       expect(handler._manualContinuityGeneration).toBeNull();
       expect(admission).not.toHaveBeenCalled();
       expect(translatePage).not.toHaveBeenCalled();
 
-      delete window.__translateItPageDocumentToken;
+      delete window.__translateItDocumentIdentityToken;
       await expect(handler.handlePageTranslate({
         ...message, data: { ...message.data, documentToken: 'actual-document' },
       })).resolves.toMatchObject({ success: false });
@@ -894,13 +894,13 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       expect(translatePage).not.toHaveBeenCalled();
     } finally {
       admission.mockRestore();
-      delete window.__translateItPageDocumentToken;
+      delete window.__translateItDocumentIdentityToken;
     }
   });
 
   it('releases failed iframe starts for retry and remembers only a positively accepted start', async () => {
-    const previousDocumentToken = window.__translateItPageDocumentToken;
-    window.__translateItPageDocumentToken = 'child-document';
+    const previousDocumentToken = window.__translateItDocumentIdentityToken;
+    window.__translateItDocumentIdentityToken = 'child-document';
     const translatePage = vi.fn()
       .mockResolvedValueOnce({ success: false, reason: ActionReasons.BUSY_OR_DONE })
       .mockResolvedValueOnce({ success: true });
@@ -924,14 +924,14 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
       expect(translatePage).toHaveBeenCalledTimes(2);
     } finally {
       admission.mockRestore();
-      if (previousDocumentToken === undefined) delete window.__translateItPageDocumentToken;
-      else window.__translateItPageDocumentToken = previousDocumentToken;
+      if (previousDocumentToken === undefined) delete window.__translateItDocumentIdentityToken;
+      else window.__translateItDocumentIdentityToken = previousDocumentToken;
     }
   });
 
   it('rejects an iframe start when its local document identity changes during async admission', async () => {
-    const previousDocumentToken = window.__translateItPageDocumentToken;
-    window.__translateItPageDocumentToken = 'child-document';
+    const previousDocumentToken = window.__translateItDocumentIdentityToken;
+    window.__translateItDocumentIdentityToken = 'child-document';
     const translatePage = vi.fn().mockResolvedValue({ success: true });
     handler.setPageTranslationManager({ isActive: true, translatePage });
     const admission = vi.spyOn(UnifiedMessaging, 'sendRegularMessage');
@@ -952,14 +952,14 @@ describe('ContentMessageHandler iframe Select Element activation', () => {
     try {
       const pending = handler.handlePageTranslate(message);
       await vi.waitFor(() => expect(releaseFinalAdmission).toBeTypeOf('function'));
-      window.__translateItPageDocumentToken = 'replacement-document';
+      window.__translateItDocumentIdentityToken = 'replacement-document';
       releaseFinalAdmission({ success: true });
       await expect(pending).resolves.toMatchObject({ success: false, reason: 'obsolete_navigation' });
       expect(translatePage).not.toHaveBeenCalled();
     } finally {
       admission.mockRestore();
-      if (previousDocumentToken === undefined) delete window.__translateItPageDocumentToken;
-      else window.__translateItPageDocumentToken = previousDocumentToken;
+      if (previousDocumentToken === undefined) delete window.__translateItDocumentIdentityToken;
+      else window.__translateItDocumentIdentityToken = previousDocumentToken;
     }
   });
 
