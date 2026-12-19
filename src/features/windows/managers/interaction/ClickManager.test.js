@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ClickManager } from './ClickManager.js';
 import { DismissalManager } from '../dismissal/DismissalManager.js';
 import { UI_HOST_IDS } from '@/shared/constants/ui.js';
+import { setUiHostElement } from '@/utils/ui/uiHost.js';
 import { WindowsConfig } from "../core/WindowsConfig.js";
 import ElementDetectionService from '@/shared/services/ElementDetectionService.js';
 
@@ -206,6 +207,25 @@ describe('ClickManager', () => {
       
       const shouldDismiss = clickManager._shouldDismissOnOutsideClick(event);
       expect(shouldDismiss).toBe(false);
+    });
+
+    it('should NOT dismiss when the composed path crosses the UI host inside a page shadow root', () => {
+      const pageHost = document.createElement('div');
+      document.body.appendChild(pageHost);
+      const host = document.createElement('div');
+      host.id = UI_HOST_IDS.MAIN;
+      pageHost.attachShadow({ mode: 'open' }).appendChild(host);
+
+      vi.mocked(ElementDetectionService.isUIElement).mockReturnValue(false);
+      setUiHostElement(host);
+
+      try {
+        const event = { target: pageHost, composedPath: () => [host, pageHost, document.body] };
+        expect(clickManager._shouldDismissOnOutsideClick(event)).toBe(false);
+        expect(clickManager._shouldDismissOnOutsideClick({ target: pageHost, composedPath: () => [pageHost] })).toBe(true);
+      } finally {
+        setUiHostElement(null);
+      }
     });
 
     it('should NOT dismiss if clicking inside Legacy Icon', () => {

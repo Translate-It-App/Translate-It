@@ -4,6 +4,8 @@
  * Used by features like FAB and Mobile Sheet to manage their own CSS lifecycle.
  */
 
+import { getUiHostElement } from '@/utils/ui/uiHost.js';
+
 /**
  * Injects a string of CSS into the UI Host's Shadow Root.
  * @param {string} css - The CSS content to inject.
@@ -28,8 +30,10 @@ export function injectStylesToShadowRoot(stylesData, styleId) {
 
     const isTopFrame = window === window.top;
     const hostId = isTopFrame ? 'translate-it-host-main' : 'translate-it-host-iframe';
-    const host = document.getElementById(hostId);
-    
+    // The registered host may sit inside a modal dialog's shadow root, out of getElementById's reach.
+    const registeredHost = getUiHostElement();
+    const host = registeredHost?.id === hostId ? registeredHost : document.getElementById(hostId);
+
     if (host?.shadowRoot && !host.shadowRoot.getElementById(styleId)) {
       const styleElement = document.createElement('style');
       styleElement.id = styleId;

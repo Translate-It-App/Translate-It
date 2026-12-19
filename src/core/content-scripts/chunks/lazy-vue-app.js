@@ -6,6 +6,7 @@ import { LOG_COMPONENTS } from "@/shared/logging/logConstants.js";
 import ExtensionContextManager from '@/core/extensionContext.js';
 import { utilsFactory } from '@/utils/UtilsFactory.js';
 import { UI_HOST_IDS } from '@/shared/constants/ui.js';
+import { setUiHostElement, isModalDialog } from '@/utils/ui/uiHost.js';
 
 // Import Vue and dependencies
 import { createApp } from 'vue';
@@ -36,7 +37,9 @@ let promotedRootHost = null;
 let vueAppLoadPromise = null;
 let activeMountHost = null;
 let mountGeneration = 0;
+let placedDialog = null;
 const ownedMountHosts = new WeakSet();
+const PLACEMENT_EVENTS = ['pointerdown', 'keydown', 'focusin'];
 
 function stopFocusInPropagation(event) {
   event.stopPropagation();
@@ -156,6 +159,58 @@ function ensureRootHostPromotion(host) {
   if (!promoteRootHost(host)) watchRootHostPromotion(host);
 }
 
+// A modal dialog makes everything outside its subtree inert, so the host must
+// live inside the active modal dialog while the user interacts with it.
+function syncHostPlacement(event) {
+  const host = activeMountHost;
+  if (!host) return;
+  const dialog = event.composedPath().find(isModalDialog);
+  if (dialog) {
+    if (host.parentNode !== dialog) placeHostInDialog(host, dialog);
+  } else if (placedDialog && (!placedDialog.isConnected || !isModalDialog(placedDialog))) {
+    restoreHostPlacement();
+  }
+}
+
+function placeHostInDialog(host, dialog) {
+  stopRootHostPromotionWatch(host);
+  if (placedDialog !== dialog) {
+    placedDialog?.removeEventListener('close', restoreHostPlacement);
+    dialog.addEventListener('close', restoreHostPlacement);
+    placedDialog = dialog;
+  }
+  dialog.appendChild(host);
+  promotedRootHost = null;
+  if (typeof host.showPopover !== 'function') return;
+  // The top layer keeps fixed positioning viewport-relative even if the dialog is transformed or clips overflow.
+  try {
+    host.setAttribute('popover', 'manual');
+    host.showPopover();
+  } catch {
+    host.removeAttribute('popover');
+  }
+}
+
+function restoreHostPlacement() {
+  const host = activeMountHost;
+  placedDialog?.removeEventListener('close', restoreHostPlacement);
+  placedDialog = null;
+  if (!host) return;
+  try { host.hidePopover?.(); } catch { /* not showing */ }
+  host.removeAttribute('popover');
+  document.documentElement.appendChild(host);
+  promotedRootHost = null;
+  ensureRootHostPromotion(host);
+}
+
+function setHostPlacementTracking(enabled) {
+  const method = enabled ? 'addEventListener' : 'removeEventListener';
+  PLACEMENT_EVENTS.forEach(type => document[method](type, syncHostPlacement, true));
+  if (enabled) return;
+  placedDialog?.removeEventListener('close', restoreHostPlacement);
+  placedDialog = null;
+}
+
 function isSuitableEnvironmentForVue() {
   if (!document.body) return false;
   const isBrowserXMLViewer =
@@ -245,6 +300,8 @@ async function mountVueApp(component, contentCore, iframeIconOnly, isCurrent = (
     }
     vueApp = app;
     vueAppCore = iframeIconOnly ? null : contentCore;
+    setUiHostElement(mountHost);
+    setHostPlacementTracking(true);
     if (!iframeIconOnly && contentCore) {
       contentCore.vueLoaded = true;
       contentCore.dispatchEvent(new CustomEvent('vue-loaded'));
@@ -376,6 +433,8 @@ export function cleanupVueApp() {
   vueAppLoadPromise = null;
   const hostElement = activeMountHost || vueApp?._container?.getRootNode?.().host || null;
   stopRootHostPromotionWatch(hostElement);
+  setHostPlacementTracking(false);
+  setUiHostElement(null);
   try {
     vueApp?.unmount();
   } catch (error) {

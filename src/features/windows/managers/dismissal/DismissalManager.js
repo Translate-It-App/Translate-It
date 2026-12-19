@@ -3,7 +3,7 @@ import { LOG_COMPONENTS } from "@/shared/logging/logConstants.js";
 import { WindowsManagerEvents, pageEventBus } from '@/core/PageEventBus.js';
 import { SELECTION_EVENTS } from '@/features/text-selection/events/SelectionEvents.js';
 import ExtensionContextManager from "@/core/extensionContext.js";
-import { UI_HOST_IDS } from '@/shared/constants/ui.js';
+import { isEventInsideUiHost, isUiHostInModalDialog } from '@/utils/ui/uiHost.js';
 import { TRANSLATION_HTML } from '@/shared/constants/translation.js';
 import { state as globalState } from "@/shared/config/config.js";
 
@@ -297,11 +297,7 @@ export class DismissalManager {
       if (event.__translateItGestureCompletion) return;
 
       const target = event.target;
-      const vueUIHostMain = document.getElementById(UI_HOST_IDS.MAIN);
-      const vueUIHostIframe = document.getElementById(UI_HOST_IDS.IFRAME);
-      const vueUIHost = vueUIHostMain || vueUIHostIframe;
-
-      const isInsideVueUIHost = vueUIHost && vueUIHost.contains(target);
+      const isInsideVueUIHost = isEventInsideUiHost(event);
       const iconElement = document.getElementById(TRANSLATION_HTML.ICON_ID);
       const isInsideLegacyIcon = iconElement && iconElement.contains(target);
 
@@ -334,6 +330,8 @@ export class DismissalManager {
 
     this.facade._escapeKeyHandler = (event) => {
       if (event.key === 'Escape' && (this.state.isIconMode || this.state.isVisible)) {
+        // Let this Escape dismiss only our UI; the next one closes the native modal dialog.
+        if (isUiHostInModalDialog()) event.preventDefault();
         this.dismiss();
       }
     };
