@@ -8,7 +8,7 @@ import { WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import ExtensionContextManager from '@/core/extensionContext.js';
-import { UI_HOST_IDS } from '@/shared/constants/ui.js';
+import { getUiHostElement } from '@/utils/ui/uiHost.js';
 import { applyTheme } from '@/utils/ui/theme.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.CONTENT_APP, 'useContentAppLifecycle');
@@ -39,7 +39,7 @@ export function useContentAppLifecycle({
   let mountGeneration = null;
   const isCurrentMount = () => isMounted && mountGeneration === latestMountGeneration;
 
-  const getHostElement = () => document.getElementById(UI_HOST_IDS.MAIN) || document.getElementById(UI_HOST_IDS.IFRAME);
+  const getHostElement = getUiHostElement;
 
   // Apply theme specifically to our shadow host element, not the host page document root
   const host = getHostElement();

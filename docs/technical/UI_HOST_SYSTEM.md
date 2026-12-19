@@ -10,6 +10,11 @@ Eligible iframe text-field icons use this document-local host for a minimal icon
 
 The root is checked when the host is created. If it does not initially need promotion, a bounded monitor watches root `style`/`class` changes; stylesheet insertion, removal, text edits, and `href`/`rel`/`media`/`disabled` attribute changes in the current head; stylesheet-link load events; and viewport resize (including width-driven media-query changes). A later qualifying change promotes the existing host once; it does not remount the Vue app, and the host is not demoted if the root style later changes. Monitoring ends on promotion, load failure, or cleanup. A missing Popover API is not monitored; a failed promotion can retry on a later watched change. CSSOM-only rule edits, adopted or imported stylesheet changes after insertion, preference-only media changes, and replacement of the observed `head` without a watched stylesheet event are not detected.
 
+### Native modal dialogs
+
+A dialog opened with `showModal()` makes everything outside its subtree inert, so stacking or top-layer tweaks alone cannot make a root-level host usable. While a Vue app is mounted, `lazy-vue-app.js` watches capture-phase `pointerdown`, `keydown`, and `focusin` on the document. When the composed path contains a `<dialog>` matching `:modal` (including dialogs inside open Shadow DOM), the host is appended to that dialog and shown as a manual popover so fixed positioning stays viewport-relative; root-promotion monitoring stops meanwhile. A later interaction re-appends the host if the page removed it from the dialog. On the dialog's `close` event—or on the next interaction once the dialog is no longer modal or connected—the host is returned to `documentElement` and the normal root-promotion check runs again. Pages without modal dialogs are unaffected.
+
+Because the host may then live in another shadow tree, code must look it up with `getUiHostElement()` from `src/utils/ui/uiHost.js` rather than `document.getElementById`, and classify events with `isEventInsideUiHost()`, which checks `composedPath()` because document-level targets are retargeted to the page's shadow host.
 ## Architecture
 
 ### Components

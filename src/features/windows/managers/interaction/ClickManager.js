@@ -5,7 +5,7 @@ import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { WindowsConfig } from "../core/WindowsConfig.js";
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import ElementDetectionService from '@/shared/services/ElementDetectionService.js';
-import { UI_HOST_IDS } from '@/shared/constants/ui.js';
+import { getUiHostElement, isEventInsideUiHost } from '@/utils/ui/uiHost.js';
 
 // Root class of a floating translation window. Used to scope gesture
 // protection to the window element itself, not the broad Vue UI host which
@@ -378,20 +378,16 @@ export class ClickManager extends ResourceTracker {
     }
     
     // Check if click is inside Vue UI Host (Shadow DOM contains both icons and windows)
-    // Try both possible host IDs (main and iframe)
-    const vueUIHostMain = document.getElementById(UI_HOST_IDS.MAIN);
-    const vueUIHostIframe = document.getElementById(UI_HOST_IDS.IFRAME);
-    const vueUIHost = vueUIHostMain || vueUIHostIframe;
-    
-    this.logger.debug('Outside click check:', { 
-      target: e.target.tagName, 
-      vueUIHostMainExists: !!vueUIHostMain,
-      vueUIHostIframeExists: !!vueUIHostIframe,
-      vueUIHostExists: !!vueUIHost,
-      isInsideVueHost: vueUIHost && vueUIHost.contains(e.target)
+    const vueUIHost = getUiHostElement();
+    const isInsideVueHost = isEventInsideUiHost(e, vueUIHost);
+
+    this.logger.debug('Outside click check:', {
+      target: e.target.tagName,
+      vueUIHostId: vueUIHost?.id || null,
+      isInsideVueHost
     });
-    
-    if (vueUIHost && vueUIHost.contains(e.target)) {
+
+    if (isInsideVueHost) {
       // Click is inside Vue UI Host, don't dismiss (let Vue components handle it)
       this.logger.debug('Click is inside Vue UI Host, not dismissing');
       return false;
