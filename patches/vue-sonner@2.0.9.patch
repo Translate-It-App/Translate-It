@@ -1,0 +1,12 @@
+diff --git a/lib/index.js b/lib/index.js
+index cd01bb1f1563571946c1470dfdea9d009655d9cd..8cc2e03c805f3c8f647f313a9953bf47f518a8dd 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -609,6 +609,7 @@ var Toast_vue_vue_type_script_setup_true_lang_default = /* @__PURE__ */ defineCo
+ 			if (toastRef.value) emit("removeToast", props.toast);
+ 		});
+ 		watchEffect((onInvalidate) => {
++			if (remainingTime.value === Infinity && duration.value !== Infinity) remainingTime.value = duration.value;
+ 			if (props.toast.promise && toastType.value === "loading" || props.toast.duration === Infinity || props.toast.type === "loading") return;
+ 			let timeoutId;
+ 			const pauseTimer = () => {

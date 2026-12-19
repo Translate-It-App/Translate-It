@@ -12,6 +12,7 @@ const sourceFilesAndDirs = [
   "config",
   "scripts",
   "src",
+  "patches",
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
@@ -57,10 +58,11 @@ function shouldInclude(entry) {
 }
 
 function getTrackedSourceFiles(rootPath) {
-  const result = spawnSync("git", ["ls-files", "-z", "--", "config", "scripts", "src"], {
-    cwd: rootPath,
-    encoding: "buffer",
-  });
+  const result = spawnSync(
+    "git",
+    ["ls-files", "-z", "--", "config", "scripts", "src", "patches"],
+    { cwd: rootPath, encoding: "buffer" }
+  );
   if (result.error || result.status !== 0) {
     const details = result.error?.message || result.stderr?.toString("utf8").trim();
     throw new Error(

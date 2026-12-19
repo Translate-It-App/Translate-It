@@ -181,6 +181,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  vue-sonner@2.0.9: 5e12833e9dd3441c72536f731b0f735b17278c334248494d85c697891c7d1349
+
 importers:
 
   .:
@@ -235,7 +238,7 @@ importers:
         version: 5.4.0(@vue/compiler-sfc@3.5.44)(pinia@4.1.0(@vue/devtools-api@8.2.1)(vue@3.5.44))(rolldown@1.2.14)(rollup@4.60.1)(vite@8.3.4(@types/node@25.5.0)(sass-embedded@1.105.2)(sass@1.105.2)(terser@5.51.2)(yaml@2.8.3))(vue@3.5.44)
       vue-sonner:
         specifier: ^2.0.9
-        version: 2.0.9
+        version: 2.0.9(patch_hash=5e12833e9dd3441c72536f731b0f735b17278c334248494d85c697891c7d1349)
       webextension-polyfill:
         specifier: ^0.12.0
         version: 0.12.0
@@ -10887,7 +10890,7 @@ snapshots:
       - unloader
       - webpack
 
-  vue-sonner@2.0.9: {}
+  vue-sonner@2.0.9(patch_hash=5e12833e9dd3441c72536f731b0f735b17278c334248494d85c697891c7d1349): {}
 
   vue@3.5.44:
     dependencies:

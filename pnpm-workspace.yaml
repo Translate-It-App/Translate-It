@@ -5,3 +5,5 @@ allowBuilds:
   tesseract.js: true
   core-js: false
   spawn-sync: false
+patchedDependencies:
+  vue-sonner@2.0.9: patches/vue-sonner@2.0.9.patch
