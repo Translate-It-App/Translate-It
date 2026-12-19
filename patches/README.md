@@ -2,8 +2,7 @@
 
 This document tracks local dependency patches managed through `pnpm patch`.
 
-Patches are automatically applied during dependency installation
-and must be reviewed when upgrading the affected dependencies.
+Patches are automatically applied during dependency installation and must be reviewed when upgrading the affected dependencies.
 
 ## Active Patches
 
