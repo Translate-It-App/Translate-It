@@ -129,6 +129,7 @@ Modes: hover / mouse-on-hover inline tooltip.
 
 Modes: `Select_Element`.
 
+- **Select Element notification listeners stay active until the last owner leaves.** The top-frame ContentApp and Select Element handler share one listener set. In an iframe only the handler owns it. Cancelling selection keeps the handler registered. Unmounting the app or discarding a handler releases only that owner's interest.
 - **DOM mutation owned by `DomTranslatorAdapter`** (via `_applyTranslationToNode`; block groups via `BlockGroupReconstructor.apply`).
 - **Accepted units are applied independently and immediately** (synchronously within the stream/direct loop; no batch flush/commit phase).
 - **Source-equal accepted units preserve their source presentation.** Exact or functionally equivalent output remains accepted and participates in progress and conversation accounting, but Select Element does not add BiDi marks, translation fonts, or direction styles for that unit. A shared rendered ancestor receives direction formatting only when every extracted unit beneath it has committed changed output; unchanged, pending, failed, or cancelled units keep it unformatted.

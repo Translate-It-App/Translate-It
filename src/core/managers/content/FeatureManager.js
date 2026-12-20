@@ -285,7 +285,7 @@ export class FeatureManager extends ResourceTracker {
       if (existingHandler && typeof existingHandler.deactivate === 'function') {
         await existingHandler.deactivate().catch(() => {});
       }
-      this.featureHandlers.delete(featureName);
+      if (!this._removeFeatureHandler(featureName, existingHandler)) return;
       try {
         const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
         notifyFeatureDeactivated(featureName);
@@ -407,6 +407,11 @@ export class FeatureManager extends ResourceTracker {
       if (handler && typeof handler.deactivate === 'function') {
         try { await handler.deactivate(); } catch { /* ignore */ }
       }
+    } finally {
+      // A superseded activation never registers its handler for normal teardown.
+      if (featureName === 'selectElement' && this.featureHandlers.get(featureName) !== handler) {
+        handler?.releaseSelectElementNotifications?.();
+      }
     }
     })();
 
@@ -418,6 +423,17 @@ export class FeatureManager extends ResourceTracker {
         this._activationPromises.delete(featureName);
       }
     }
+  }
+
+  _removeFeatureHandler(featureName, handler) {
+    // Cancelling selection mode keeps the handler. Only disposal ends its ownership.
+    if (featureName === 'selectElement') {
+      handler?.releaseSelectElementNotifications?.();
+      // The handler may have been replaced while deactivation was in flight.
+      if (this.featureHandlers.get(featureName) !== handler) return false;
+    }
+    this.featureHandlers.delete(featureName);
+    return true;
   }
 
   async deactivateFeature(featureName) {
@@ -432,8 +448,8 @@ export class FeatureManager extends ResourceTracker {
       if (!ok) {
         logger.warn('Select Element local cleanup completed, but Background authority remains unconfirmed');
       }
+      if (!this._removeFeatureHandler(featureName)) return;
       this.activeFeatures.delete(featureName);
-      this.featureHandlers.delete(featureName);
       try {
         const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
         notifyFeatureDeactivated(featureName);
@@ -518,7 +534,7 @@ export class FeatureManager extends ResourceTracker {
         }
       }
 
-      this.featureHandlers.delete(featureName);
+      if (!this._removeFeatureHandler(featureName, handler)) return;
       this.activeFeatures.delete(featureName);
 
       // CRITICAL: Notify lazy-features cache to clear
@@ -753,7 +769,7 @@ export class FeatureManager extends ResourceTracker {
                 await staleHandler.deactivate().catch(() => {});
                 if (isEvaluationStale()) break;
               }
-              this.featureHandlers.delete(feature);
+              if (!this._removeFeatureHandler(feature, staleHandler)) continue;
               try {
                 const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
                 if (isEvaluationStale()) break;
@@ -1224,7 +1240,7 @@ export class FeatureManager extends ResourceTracker {
           if (handler && typeof handler.deactivate === 'function') {
             try { await handler.deactivate(); } catch { /* ignore */ }
           }
-          this.featureHandlers.delete(feature);
+          if (!this._removeFeatureHandler(feature, handler)) continue;
           try {
             const { notifyFeatureDeactivated } = await import('@/core/content-scripts/chunks/lazy-features.js');
             notifyFeatureDeactivated(feature);

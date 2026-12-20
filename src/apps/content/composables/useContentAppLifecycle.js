@@ -34,6 +34,7 @@ export function useContentAppLifecycle({
 }) {
   let toastIntegration = null;
   let selectElementNotificationManager = null;
+  let selectElementNotificationOwner = null;
   const toastOwner = Symbol('content-app-toast-owner');
   let isMounted = false;
   let mountGeneration = null;
@@ -95,8 +96,12 @@ export function useContentAppLifecycle({
         logger.debug('ContentApp: Initializing SelectElementNotificationManager...');
         const notificationManager = new NotificationManager();
         const manager = await getSelectElementNotificationManager(notificationManager);
-        if (!isCurrentMount()) return;
+        if (!isCurrentMount()) {
+          manager.release(notificationManager);
+          return;
+        }
         selectElementNotificationManager = manager;
+        selectElementNotificationOwner = notificationManager;
         logger.debug('ContentApp: SelectElementNotificationManager initialized');
       } catch (error) {
         logger.warn('Failed to initialize SelectElementNotificationManager:', error);
@@ -199,11 +204,7 @@ export function useContentAppLifecycle({
 
     // Cleanup SelectElement Notification Manager
     try {
-      if (selectElementNotificationManager) {
-        await selectElementNotificationManager.cleanup();
-        const { SelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
-        SelectElementNotificationManager.clearInstance();
-      }
+      selectElementNotificationManager?.release(selectElementNotificationOwner);
     } catch (error) {
       logger.warn('Error cleaning up SelectElementNotificationManager:', error);
     }

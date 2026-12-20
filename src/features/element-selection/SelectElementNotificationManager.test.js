@@ -84,6 +84,43 @@ describe('SelectElementNotificationManager', () => {
       const instance2 = await SelectElementNotificationManager.getInstance();
       expect(manager).toBe(instance2);
     });
+
+    it('keeps the surviving owner active and starts fresh after the last release', async () => {
+      const second = { show: vi.fn(), dismiss: vi.fn() };
+      const shared = await SelectElementNotificationManager.getInstance(second);
+      expect(shared).toBe(manager);
+      shared.release(second);
+      shared.release(second);
+
+      manager.showInfoNotification({ message: 'Still active' });
+      expect(mockNotificationManager.show).toHaveBeenCalledOnce();
+      expect(second.show).not.toHaveBeenCalled();
+      expect(manager.isInitialized).toBe(true);
+
+      manager.release(mockNotificationManager);
+      expect(manager.isInitialized).toBe(false);
+      const remounted = await SelectElementNotificationManager.getInstance(second);
+      expect(remounted).not.toBe(manager);
+      expect(remounted.isInitialized).toBe(true);
+    });
+
+    it('keeps a replacement handler when its predecessor releases late', async () => {
+      const replacement = { show: vi.fn(), dismiss: vi.fn() };
+      await SelectElementNotificationManager.getInstance(replacement);
+      manager.release(mockNotificationManager);
+      manager.showInfoNotification({ message: 'Replaced' });
+      expect(replacement.show).toHaveBeenCalledOnce();
+      expect(manager.isInitialized).toBe(true);
+    });
+
+    it('retries listener setup after a failed initialization', async () => {
+      await manager.cleanup();
+      pageEventBus.on.mockImplementationOnce(() => { throw new Error('listener failed'); });
+      await expect(SelectElementNotificationManager.getInstance(mockNotificationManager))
+        .rejects.toThrow('listener failed');
+      const retry = await SelectElementNotificationManager.getInstance(mockNotificationManager);
+      expect(retry.isInitialized).toBe(true);
+    });
   });
 
   describe('Event Listeners', () => {

@@ -107,6 +107,7 @@ describe('FeatureManager lifecycle regressions', () => {
     const handler = {
       activate: vi.fn(() => activateDeferred.promise),
       deactivate: vi.fn().mockResolvedValue(true),
+      releaseSelectElementNotifications: vi.fn(),
     };
     vi.spyOn(manager, 'loadFeatureHandler').mockResolvedValue(handler);
     vi.spyOn(manager, 'shouldActivateFeature').mockResolvedValue(true);
@@ -126,11 +127,13 @@ describe('FeatureManager lifecycle regressions', () => {
     expect(manager.isFeatureActive('selectElement')).toBe(false);
     expect(manager.getFeatureHandler('selectElement')).toBeUndefined();
     expect(handler.deactivate).toHaveBeenCalled();
+    expect(handler.releaseSelectElementNotifications).toHaveBeenCalledOnce();
   });
 
   it('requests authoritative Select Element shutdown before releasing its handler', async () => {
     const handler = {
       deactivate: vi.fn().mockResolvedValue({ success: true, cleanupCompleted: true }),
+      releaseSelectElementNotifications: vi.fn(),
     };
     manager.featureHandlers.set('selectElement', handler);
     manager.activeFeatures.add('selectElement');
@@ -142,8 +145,28 @@ describe('FeatureManager lifecycle regressions', () => {
       reason: 'manual',
       requestGlobalDeactivation: true,
     });
+    expect(handler.releaseSelectElementNotifications).toHaveBeenCalledOnce();
     expect(manager.isFeatureActive('selectElement')).toBe(false);
     expect(manager.getFeatureHandler('selectElement')).toBeUndefined();
+  });
+
+  it('keeps the replacement when a previous Select Element handler finishes shutdown late', async () => {
+    const shutdown = deferred();
+    const previous = {
+      deactivate: vi.fn(() => shutdown.promise),
+      releaseSelectElementNotifications: vi.fn(),
+    };
+    const replacement = { releaseSelectElementNotifications: vi.fn() };
+    manager.featureHandlers.set('selectElement', previous);
+    manager.activeFeatures.add('selectElement');
+    const pending = manager.deactivateFeature('selectElement');
+    manager.featureHandlers.set('selectElement', replacement);
+    shutdown.resolve({ success: true, cleanupCompleted: true });
+    await pending;
+    expect(previous.releaseSelectElementNotifications).toHaveBeenCalledOnce();
+    expect(replacement.releaseSelectElementNotifications).not.toHaveBeenCalled();
+    expect(manager.getFeatureHandler('selectElement')).toBe(replacement);
+    expect(manager.isFeatureActive('selectElement')).toBe(true);
   });
 
   it('concurrent activation dedupes to one effective activation', async () => {

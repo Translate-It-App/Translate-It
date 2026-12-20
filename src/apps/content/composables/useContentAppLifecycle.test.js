@@ -36,11 +36,8 @@ vi.mock('@/core/managers/core/NotificationManager.js', () => ({
 
 vi.mock('@/features/element-selection/SelectElementNotificationManager.js', () => ({
   getSelectElementNotificationManager: vi.fn().mockResolvedValue({
-    cleanup: vi.fn(),
+    release: vi.fn(),
   }),
-  SelectElementNotificationManager: {
-    clearInstance: vi.fn(),
-  },
 }));
 
 vi.mock('@/shared/logging/logger.js', () => ({
@@ -292,6 +289,23 @@ describe('useContentAppLifecycle', () => {
     }
   });
 
+  it('releases the pending notification owner if unmounted during setup', async () => {
+    const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
+    let finish;
+    const release = vi.fn();
+    getSelectElementNotificationManager.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const wrapper = mount(createLifecycleHarness({
+      settingsStore: reactive({ isInitialized: true, settings: {} }),
+      tracker: { addEventListener: vi.fn() },
+    }));
+    await flushPromises();
+    const [owner] = getSelectElementNotificationManager.mock.calls[0];
+    wrapper.unmount();
+    finish({ release });
+    await flushPromises();
+    expect(release).toHaveBeenCalledExactlyOnceWith(owner);
+  });
+
   it('shuts down and reinitializes ToastIntegration across a normal remount', async () => {
     const settingsStore = reactive({
       isInitialized: true,
@@ -321,6 +335,9 @@ describe('useContentAppLifecycle', () => {
     secondMount.unmount();
     await flushPromises();
     expect(ToastIntegration.integration.shutdown).toHaveBeenCalledTimes(2);
+    const { getSelectElementNotificationManager } = await import('@/features/element-selection/SelectElementNotificationManager.js');
+    const { release } = await getSelectElementNotificationManager.mock.results[0].value;
+    expect(release.mock.calls).toEqual(getSelectElementNotificationManager.mock.calls);
   });
 });
 
