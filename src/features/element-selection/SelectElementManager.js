@@ -246,6 +246,7 @@ class SelectElementManager extends ResourceTracker {
 
       this.isInitialized = true;
     } catch (error) {
+      this.releaseSelectElementNotifications();
       this.logger.warn('Error initializing SelectElementManager:', error);
       throw error;
     }
@@ -1188,11 +1189,19 @@ class SelectElementManager extends ResourceTracker {
     } catch { /* ignore */ }
   }
 
-  async cleanup() {
-    if (this.isActive) await this.deactivate({ reason: 'manual' });
+  releaseSelectElementNotifications() {
+    this.notificationManager?.release(this.baseNotificationManager);
     this.notificationManager = null;
     this.baseNotificationManager = null;
-    super.cleanup();
+  }
+
+  async cleanup() {
+    try {
+      if (this.isActive) await this.deactivate({ reason: 'manual' });
+    } finally {
+      this.releaseSelectElementNotifications();
+      super.cleanup();
+    }
   }
 }
 

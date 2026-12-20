@@ -300,7 +300,7 @@ vi.mock('./SelectElementNotificationManager.js', () => ({
     showSuccess: vi.fn(),
     showError: vi.fn(),
     hide: vi.fn(),
-    cleanup: vi.fn()
+    release: vi.fn()
   }))
 }));
 
@@ -461,6 +461,27 @@ describe('SelectElementManager', () => {
     expect(manager.isInitialized).toBe(true);
     expect(manager.domTranslatorAdapter.initialize).toHaveBeenCalled();
     expect(manager.elementSelector.initialize).toHaveBeenCalled();
+  });
+
+  it('releases notifications if initialization fails after acquiring them', async () => {
+    const { getSelectElementNotificationManager } = await import('./SelectElementNotificationManager.js');
+    const release = vi.fn();
+    getSelectElementNotificationManager.mockResolvedValueOnce({ release });
+    vi.spyOn(manager, 'setupKeyboardListeners').mockImplementation(() => { throw new Error('setup failed'); });
+    await expect(manager.initialize()).rejects.toThrow('setup failed');
+    const [owner] = getSelectElementNotificationManager.mock.calls[0];
+    expect(release).toHaveBeenCalledExactlyOnceWith(owner);
+    expect(manager.notificationManager).toBeNull();
+  });
+
+  it('keeps notifications on cancellation and releases them once on disposal', async () => {
+    await manager.initialize();
+    const { notificationManager, baseNotificationManager } = manager;
+    await manager.deactivate({ reason: 'cancel' });
+    expect(notificationManager.release).not.toHaveBeenCalled();
+    await manager.cleanup();
+    manager.releaseSelectElementNotifications();
+    expect(notificationManager.release).toHaveBeenCalledExactlyOnceWith(baseNotificationManager);
   });
 
   it('should activate select element mode', async () => {

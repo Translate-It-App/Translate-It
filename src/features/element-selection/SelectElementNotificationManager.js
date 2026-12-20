@@ -14,6 +14,8 @@ class SelectElementNotificationManager extends ResourceTracker {
     super('select-element-notification-manager');
     
     this.notificationManager = notificationManager;
+    // Each ContentApp mount and SelectElementManager creates its own notification adapter.
+    this.owners = new Set();
     this.toastId = null;
     this.toastGeneration = null;
     this.notificationGeneration = 0;
@@ -27,16 +29,24 @@ class SelectElementNotificationManager extends ResourceTracker {
   static instance = null;
   
   static async getInstance(notificationManager) {
-    if (!SelectElementNotificationManager.instance) {
-      SelectElementNotificationManager.instance = new SelectElementNotificationManager(notificationManager);
-      await SelectElementNotificationManager.instance.initialize();
-    } else if (notificationManager) {
-      SelectElementNotificationManager.instance.notificationManager = notificationManager;
+    if (!this.instance) {
+      const manager = new SelectElementNotificationManager(notificationManager);
+      try {
+        manager.initialize();
+      } catch (error) {
+        manager.cleanup();
+        throw error;
+      }
+      this.instance = manager;
     }
-    return SelectElementNotificationManager.instance;
+    if (notificationManager) {
+      this.instance.owners.add(notificationManager);
+      this.instance.notificationManager = notificationManager;
+    }
+    return this.instance;
   }
   
-  async initialize() {
+  initialize() {
     if (this.isInitialized) return;
     
     // Listen for cross-module events
@@ -205,10 +215,26 @@ class SelectElementNotificationManager extends ResourceTracker {
     this.notificationManager.show(message, 'info', 4000, { id: toastId });
   }
   
-  async cleanup() {
-    this.dismissNotification();
-    super.cleanup();
+  release(owner) {
+    if (!this.owners.delete(owner)) return;
+    if (!this.owners.size) {
+      this.cleanup();
+    } else if (this.notificationManager === owner) {
+      this.notificationManager = [...this.owners].at(-1);
+    }
+  }
+
+  cleanup() {
+    if (SelectElementNotificationManager.instance === this) {
+      SelectElementNotificationManager.instance = null;
+    }
+    this.owners.clear();
     this.isInitialized = false;
+    try {
+      this.dismissNotification();
+    } finally {
+      super.cleanup();
+    }
   }
 }
 
