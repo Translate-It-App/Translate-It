@@ -4,6 +4,7 @@ import { settingsManager } from '@/shared/managers/SettingsManager.js';
 import { registerTranslation, sendUnifiedTranslation } from '@/shared/messaging/core/ContentScriptIntegration.js';
 import { pageEventBus, WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { TranslationMode } from '@/shared/config/config.js';
 
 // Mock ALL dependencies
 vi.mock('@/shared/logging/logger.js', () => ({
@@ -146,6 +147,7 @@ describe('TranslationHandler', () => {
       targetLanguage: 'fa'
     });
     expect(sendUnifiedTranslation).toHaveBeenCalled();
+    expect(sendUnifiedTranslation.mock.calls[0][0].data.mode).toBe(TranslationMode.Selection);
   });
 
   it('keeps request identity callbacks out of the serialized translation payload', async () => {

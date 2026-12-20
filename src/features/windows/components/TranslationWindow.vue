@@ -181,6 +181,7 @@
         :mode="'compact'"
         :placeholder="t('window_translation_placeholder')"
         :target-language="props.targetLanguage"
+        :translation-mode="props.translationMode"
         :show-fade-in-animation="true"
         :enable-markdown="true"
         :show-toolbar="false"
@@ -416,14 +417,8 @@ const errorMessage = computed(() => props.isError ? props.initialTranslatedText 
 
 // Check if current translation is in dictionary mode
 const isDictionary = computed(() => {
-  if (props.translationMode === TranslationMode.Dictionary_Translation || props.translationMode === TranslationMode.LEGACY_DICTIONARY) {
-    return true;
-  }
-  
-  // Robust fallbacks
-  return props.provider === 'vajehyab' || 
-         (props.initialTranslatedText && props.initialTranslatedText.includes('**')) || 
-         (props.initialTranslatedText && props.initialTranslatedText.startsWith('###'));
+  return props.translationMode === TranslationMode.Dictionary_Translation
+    || props.translationMode === TranslationMode.LEGACY_DICTIONARY;
 });
 
 const detectedLanguageName = computed(() => {

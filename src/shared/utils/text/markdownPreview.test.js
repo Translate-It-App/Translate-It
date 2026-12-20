@@ -203,6 +203,98 @@ describe("renderMarkdownPreview", () => {
     expect(document.body.querySelector("input")).toBeNull();
   });
 
+  it("reproduces collapsed consecutive bold dictionary labels", () => {
+    const content = "پروژه ها\n\n**اسم**: پروژه, طرح, نقشه\n**فعل**: طرح ریختن, نقشه کشیدن";
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect([...document.querySelectorAll("p")].map((paragraph) => paragraph.textContent)).toEqual([
+      "پروژه ها",
+      "اسم: پروژه, طرح, نقشهفعل: طرح ریختن, نقشه کشیدن",
+    ]);
+    expect(document.querySelectorAll("p br")).toHaveLength(1);
+    expect(document.querySelectorAll("p span[dir='auto']")).toHaveLength(2);
+  });
+
+  it.each([
+    ["Persian labels", "**اسم**: پروژه\n**فعل:** طرح"],
+    ["English labels", "**Noun**: plan\n**Verb:** plan"],
+    ["mixed RTL/LTR labels", "**اسم**: project\n**Verb:** نقشه"],
+  ])("separates consecutive %s", (_name, content) => {
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    const paragraph = document.querySelector("p");
+    expect(document.querySelectorAll("p")).toHaveLength(1);
+    expect(paragraph?.querySelectorAll("br")).toHaveLength(1);
+    expect(paragraph?.querySelectorAll("span[dir='auto']")).toHaveLength(2);
+    expect(paragraph?.textContent).toBe(content.replaceAll("**", "").replace("\n", ""));
+  });
+
+  it("leaves identical consecutive bold labels unchanged outside dictionary mode", () => {
+    const content = "**Noun**: plan\n**Verb:** plan";
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: false }));
+
+    expect(document.querySelectorAll("p")).toHaveLength(1);
+    expect(document.querySelector("p br")).toBeNull();
+    expect(document.querySelector("p")?.textContent).toContain("\n");
+  });
+
+  it("tracks source lines consumed by multiline emphasis before dictionary labels", () => {
+    const content = "*first\nemphasis*\n**Noun**: item\n**Verb**: action\n**Adjective**: quality";
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect(document.querySelectorAll("p br.dictionary-label-break")).toHaveLength(2);
+    expect(document.querySelectorAll("p span[dir='auto']")).toHaveLength(3);
+  });
+
+  it("tracks source lines consumed by existing Markdown hard breaks", () => {
+    const content = "Introduction  \n**Noun**: item\n**Verb**: action\n**Adjective**: quality";
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect(document.querySelectorAll("p br")).toHaveLength(3);
+    expect(document.querySelectorAll("p br.dictionary-label-break")).toHaveLength(2);
+    expect(document.querySelectorAll("p span[dir='auto']")).toHaveLength(3);
+  });
+
+  it("preserves rich dictionary Markdown and standard Markdown semantics", () => {
+    const dictionary = "**Noun:** item\nDefinition: a *useful* thing\nExample: [link](https://example.com)\n\n- first\n- second";
+    const dictionaryDocument = parsePreview(renderMarkdownPreview(dictionary, { isDictionary: true }));
+    expect(dictionaryDocument.querySelector("em")?.textContent).toBe("useful");
+    expect(dictionaryDocument.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
+    expect([...dictionaryDocument.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["first", "second"]);
+
+    const standardDocument = parsePreview(renderMarkdownPreview(
+      "one\ntwo\n\n- first\n- second\n\n| left | right |\n| --- | --- |\n| A | B |\n\n~~~md\n**Noun**: kept in code\n**Verb**: kept in code\n~~~",
+      { isDictionary: true },
+    ));
+    expect(standardDocument.querySelectorAll("p")).toHaveLength(1);
+    expect(standardDocument.querySelector("p")?.textContent).toBe("one\ntwo");
+    expect(standardDocument.querySelectorAll("li")).toHaveLength(2);
+    expect(standardDocument.querySelectorAll("table tbody tr")).toHaveLength(1);
+    expect(standardDocument.querySelector("pre code")?.textContent).toBe(
+      "**Noun**: kept in code\n**Verb**: kept in code\n",
+    );
+  });
+
+  it("preserves indented and nested fenced code containing dictionary labels", () => {
+    const content = [
+      "**Noun**: item",
+      "",
+      "    **Verb**: indented code",
+      "",
+      "> ~~~md",
+      "> **Noun**: fenced code",
+      "> **Verb**: fenced code",
+      "> ~~~",
+    ].join("\n");
+    const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
+
+    expect(document.querySelector("pre code")?.textContent).toContain("**Verb**: indented code");
+    expect(document.querySelector("blockquote pre code")?.textContent.trimEnd()).toBe(
+      "**Noun**: fenced code\n**Verb**: fenced code",
+    );
+    expect(document.querySelectorAll("blockquote br.dictionary-label-break")).toHaveLength(0);
+  });
+
   it("preserves inline code and emphasis after an incomplete same-line HTML token", () => {
     const content = "Noun: `<input` and *example* > 0";
     const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
