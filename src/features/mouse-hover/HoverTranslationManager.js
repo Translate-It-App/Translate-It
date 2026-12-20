@@ -745,6 +745,7 @@ export class HoverTranslationManager extends ResourceTracker {
               translatedText: partialText,
               position: { x: event.clientX, y: event.clientY },
               direction: data.direction || 'ltr',
+              mode: data.mode,
               isStreaming: true,
               hoverId,
               frameId: 0
@@ -771,6 +772,7 @@ export class HoverTranslationManager extends ResourceTracker {
       // Defensive result check (consistent with other features)
       const translatedText = result?.translatedText ?? result?.data?.translatedText ?? result?.result?.translatedText;
       const direction = result?.direction ?? result?.data?.direction ?? result?.result?.direction ?? 'ltr';
+      const mode = result?.mode ?? result?.data?.mode ?? result?.result?.mode;
 
       if (translatedText && this.currentMessageId === messageId) {
         // Check if translation is redundant (same as original text)
@@ -787,6 +789,7 @@ export class HoverTranslationManager extends ResourceTracker {
           translatedText: translatedText,
           position: { x: event.clientX, y: event.clientY },
           direction: direction,
+          mode,
           isStreaming: false,
           hoverId,
           frameId: 0

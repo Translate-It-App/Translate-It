@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { TranslationMode } from '@/shared/config/config.js';
 
 const matchErrorToTypeMock = vi.hoisted(() => vi.fn(() => 'TRANSLATION_ERROR'));
 
@@ -150,6 +151,18 @@ describe('StreamingManager', () => {
   });
 
   describe('streamBatchResults', () => {
+    it('keeps effective mode with the messageId-scoped stream update', async () => {
+      const { default: browser } = await import('webextension-polyfill');
+      streamingManager.initializeStream(
+        'msg-dictionary', { tab: { id: 999 } }, { providerName: 'TestProvider' },
+        ['s1'], null, false, TranslationMode.Dictionary_Translation
+      );
+
+      await streamingManager.streamBatchResults('msg-dictionary', ['result'], ['s1'], 0);
+
+      expect(browser.tabs.sendMessage.mock.calls[0][1].data.mode).toBe(TranslationMode.Dictionary_Translation);
+    });
+
     it('should send TRANSLATION_STREAM_UPDATE message and update results', async () => {
       const { default: browser } = await import('webextension-polyfill');
       const { statsManager } = await import('@/features/translation/core/TranslationStatsManager.js');

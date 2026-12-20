@@ -444,7 +444,10 @@ describe('ProviderCoordinator', () => {
         longText,
         'en',
         'fa',
-        { messageId, engine, sender, languagePairResolved: true },
+        {
+          messageId, engine, sender, languagePairResolved: true,
+          mode: TranslationMode.Dictionary_Translation,
+        },
       );
 
       expect(engine.registerStreamingSender).toHaveBeenCalledWith(messageId, sender);
@@ -454,6 +457,8 @@ describe('ProviderCoordinator', () => {
         expect.objectContaining({ providerName: 'TestAI' }),
         [longText],
         undefined,
+        false,
+        TranslationMode.Dictionary_Translation,
       );
 
       initializeStream.mockRestore();
