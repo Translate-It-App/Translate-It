@@ -4,6 +4,7 @@ import { setActivePinia, createPinia } from 'pinia';
 import MouseHoverTooltip from './MouseHoverTooltip.vue';
 import { pageEventBus } from '@/core/PageEventBus.js';
 import { useSettingsStore } from '@/features/settings/stores/settings.js';
+import { TranslationMode } from '@/shared/config/config.js';
 
 // Mock dependencies
 vi.mock('@/core/PageEventBus.js', () => ({
@@ -33,7 +34,7 @@ vi.mock('@/shared/logging/logger.js', () => ({
 vi.mock('@/components/shared/TranslationDisplay.vue', () => ({
   default: {
     name: 'TranslationDisplay',
-    props: ['content', 'direction'],
+    props: ['content', 'direction', 'translationMode'],
     template: '<div class="translation-display">{{ content }}</div>'
   }
 }));
@@ -72,6 +73,29 @@ describe('MouseHoverTooltip', () => {
 
     expect(wrapper.vm.isVisible).toBe(true);
     expect(wrapper.text()).toContain('سلام');
+  });
+
+  it('updates effective mode and clears it when the next result has no mode', async () => {
+    const wrapper = mount(MouseHoverTooltip);
+    await wrapper.vm.showTooltip({
+      translatedText: 'dictionary result', mode: TranslationMode.Dictionary_Translation,
+      hoverId: 'hover-dictionary', position: { x: 10, y: 10 }, isStreaming: true
+    });
+    expect(wrapper.findComponent({ name: 'TranslationDisplay' }).props('translationMode'))
+      .toBe(TranslationMode.Dictionary_Translation);
+
+    await wrapper.vm.showTooltip({
+      translatedText: 'ordinary result', mode: TranslationMode.MouseHover,
+      hoverId: 'hover-ordinary', position: { x: 10, y: 10 }, isStreaming: false
+    });
+    expect(wrapper.findComponent({ name: 'TranslationDisplay' }).props('translationMode'))
+      .toBe(TranslationMode.MouseHover);
+
+    await wrapper.vm.showTooltip({
+      translatedText: 'mode unavailable', hoverId: 'hover-no-mode',
+      position: { x: 10, y: 10 }, isStreaming: false
+    });
+    expect(wrapper.findComponent({ name: 'TranslationDisplay' }).props('translationMode')).toBe(null);
   });
 
   it('renders only message and type from adapted hover error payload', async () => {

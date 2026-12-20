@@ -45,9 +45,10 @@ export class StreamingManager extends ResourceTracker {
    * @param {string[]} segments - Text segments to translate
    * @param {string|null} sessionId - Conversation/session identifier
    * @param {boolean} conversationAcceptanceRegistered - Whether Background registered an acceptance handle
+   * @param {string|null} mode - Effective translation mode for this request
    * @returns {object} - Stream session info
    */
-  initializeStream(messageId, sender, provider, segments, sessionId = null, conversationAcceptanceRegistered = false) {
+  initializeStream(messageId, sender, provider, segments, sessionId = null, conversationAcceptanceRegistered = false, mode = null) {
     if (this.activeStreams.has(messageId)) {
       logger.debug(`[StreamingManager] Stream already exists for messageId: ${messageId}`);
       return this.activeStreams.get(messageId);
@@ -63,7 +64,8 @@ export class StreamingManager extends ResourceTracker {
       status: 'active',
       batches: [],
       results: [],
-      conversationAcceptanceRegistered: conversationAcceptanceRegistered === true
+      conversationAcceptanceRegistered: conversationAcceptanceRegistered === true,
+      mode
     };
 
     // Store sender information for streaming updates
@@ -173,6 +175,7 @@ export class StreamingManager extends ResourceTracker {
           originalData: Array.isArray(originalBatch) ? originalBatch : [originalBatch],
           batchIndex: batchIndex,
           provider: streamInfo.providerName,
+          mode: streamInfo.mode,
           processedSegments: streamInfo.processedSegments,
           totalSegments: streamInfo.totalSegments,
           sourceLanguage,
@@ -309,6 +312,7 @@ export class StreamingManager extends ResourceTracker {
           duration: streamInfo.duration,
           timestamp: Date.now(),
           ...completionData,
+          ...(streamInfo.mode && { mode: streamInfo.mode, translationMode: streamInfo.mode }),
           ...(success && streamInfo.conversationAcceptanceRegistered && { conversationAcceptance: true })
         },
         'background-streaming',

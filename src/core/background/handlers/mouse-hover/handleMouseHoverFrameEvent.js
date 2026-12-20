@@ -1,6 +1,7 @@
 import browser from 'webextension-polyfill';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { MessageFormat, isStructuredTranslationError } from '@/shared/messaging/core/MessagingCore.js';
+import { TranslationMode } from '@/shared/config/config.js';
 
 const HOVER_EVENTS = new Set([
   'MOUSE_HOVER_TRANSLATION_READY',
@@ -20,6 +21,7 @@ function projectHoverEvent({ type, detail }) {
   if (!validHoverId(detail.hoverId)) return null;
   if (type === 'MOUSE_HOVER_TRANSLATION_READY') {
     if (typeof detail.translatedText !== 'string' || detail.translatedText.length > MAX_TEXT_LENGTH) return null;
+    if (detail.mode != null && !Object.values(TranslationMode).includes(detail.mode)) return null;
     if (detail.originalText !== undefined && (typeof detail.originalText !== 'string' || detail.originalText.length > MAX_TEXT_LENGTH)) return null;
     if (detail.direction !== undefined && (typeof detail.direction !== 'string' || detail.direction.length > 32)) return null;
     const position = detail.position;
@@ -30,6 +32,7 @@ function projectHoverEvent({ type, detail }) {
       translatedText: detail.translatedText,
       position: { x: position.x, y: position.y },
       ...(detail.direction !== undefined ? { direction: detail.direction } : {}),
+      ...(detail.mode != null ? { mode: detail.mode } : {}),
       isStreaming: detail.isStreaming === true,
     };
   }

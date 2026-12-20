@@ -212,8 +212,8 @@ export class ProviderCoordinator {
       if (engine && typeof engine.registerStreamingSender === 'function') {
         engine.registerStreamingSender(messageId, options.sender);
       }
-      const streamingArgs = [provider, text, messageId, engine, sessionId, options.sender];
-      if (options.executionContext?.conversationAcceptanceRegistered === true) streamingArgs.push(true);
+      const streamingArgs = [provider, text, messageId, engine, sessionId, options.sender,
+        options.executionContext?.conversationAcceptanceRegistered === true, translateMode];
       await this._initializeStreaming(...streamingArgs);
     }
     if (recoveryScope) checkCancellation();
@@ -426,14 +426,13 @@ export class ProviderCoordinator {
    * Initializes the streaming session using the global streaming manager.
    * @private
    */
-  async _initializeStreaming(provider, text, messageId, engine, sessionId, sender, conversationAcceptanceRegistered = false) {
+  async _initializeStreaming(provider, text, messageId, engine, sessionId, sender, conversationAcceptanceRegistered = false, mode = null) {
     if (!messageId || !engine) return;
 
     try {
       const segments = Array.isArray(text) ? text : [text];
       
-      const streamArgs = [messageId, sender, provider, segments, sessionId];
-      if (conversationAcceptanceRegistered) streamArgs.push(true);
+      const streamArgs = [messageId, sender, provider, segments, sessionId, conversationAcceptanceRegistered, mode];
       streamingManager.initializeStream(...streamArgs);
       logger.debug(`[Coordinator] Streaming initialized for messageId: ${messageId}`);
     } catch (error) {

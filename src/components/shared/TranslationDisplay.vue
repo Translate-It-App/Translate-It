@@ -270,6 +270,10 @@ const props = defineProps({
         "mobile",
       ].includes(value),
   },
+  translationMode: {
+    type: String,
+    default: null,
+  },
   placeholder: {
     type: String,
     default: "Translation will appear here...",
@@ -383,7 +387,7 @@ const hasError = computed(() => !!props.error && !props.isLoading);
 
 // Check if current translation is in dictionary mode
 const isDictionary = computed(() => {
-  const mode = props.lastTranslation?.mode || props.mode;
+  const mode = props.lastTranslation?.mode || props.translationMode || props.mode;
   return (
     mode === TranslationMode.Dictionary_Translation ||
     mode === TranslationMode.LEGACY_DICTIONARY

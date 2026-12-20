@@ -93,8 +93,7 @@ export class BaseTranslateProvider extends BaseProvider {
       try {
         const sender = typeof engine.getStreamingSender === 'function' ? engine.getStreamingSender(messageId) : null;
         if (sender) {
-          const streamArgs = [messageId, sender, this, texts, sessionId];
-          if (options.executionContext?.conversationAcceptanceRegistered === true) streamArgs.push(true);
+          const streamArgs = [messageId, sender, this, texts, sessionId, options.executionContext?.conversationAcceptanceRegistered === true, translateMode];
           streamingManager.initializeStream(...streamArgs);
         } else {
           logger.debug(`[${this.providerName}] No sender found for streaming messageId: ${messageId}`);

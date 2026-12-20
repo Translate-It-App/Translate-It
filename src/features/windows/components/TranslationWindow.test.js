@@ -4,6 +4,8 @@ import { nextTick, reactive, ref } from 'vue';
 import TranslationWindow from './TranslationWindow.vue';
 import { pageEventBus } from '@/core/PageEventBus.js';
 import { DismissalManager } from '@/features/windows/managers/dismissal/DismissalManager.js';
+import { ExtractionStrategy, SimpleMarkdown } from '@/shared/utils/text/markdown.js';
+import { TranslationMode } from '@/shared/config/config.js';
 
 let currentMediaQueryList = null;
 let sourceResizeObservers = [];
@@ -192,6 +194,7 @@ vi.mock('@/components/shared/TranslationDisplay.vue', () => ({
     props: {
       content: { type: String, default: '' },
       mode: { type: String, default: '' },
+      translationMode: { type: String, default: null },
       lastTranslation: { type: Object, default: null },
     },
     template: '<div class="translation-display-stub" />',
@@ -296,10 +299,11 @@ describe('TranslationWindow.vue', () => {
     const display = wrapper.findComponent({ name: 'TranslationDisplay' });
     expect(display.exists()).toBe(true);
     expect(display.props('mode')).toBe('compact');
+    expect(display.props('translationMode')).toBeNull();
     expect(display.props('lastTranslation')).toBeNull();
   });
 
-  it('keeps language selection available for dictionary presentation unless provider auto-detects', async () => {
+  it('uses translation mode rather than provider or content to select dictionary presentation', async () => {
     const vueWarning = vi.spyOn(console, 'warn');
     const wrapper = mount(TranslationWindow, {
       props: {
@@ -310,19 +314,50 @@ describe('TranslationWindow.vue', () => {
       },
     });
     const toolbar = wrapper.findComponent({ name: 'TranslationWindowToolbar' });
-    expect(toolbar.props('isDictionary')).toBe(true);
-    expect(toolbar.props('languageSelectionEnabled')).toBe(true);
+    expect(toolbar.props('isDictionary')).toBe(false);
     expect(vueWarning.mock.calls.flat().join(' ')).not.toContain(
       'Invalid prop: type check failed for prop "languageSelectionEnabled"',
     );
     expect(wrapper.find('[data-testid="translation-window-language-pair"]').exists()).toBe(true);
 
-    await wrapper.setProps({ provider: 'vajehyab' });
+    await wrapper.setProps({ translationMode: TranslationMode.Dictionary_Translation });
     expect(toolbar.props('isDictionary')).toBe(true);
     expect(toolbar.props('languageSelectionEnabled')).toBe(true);
+
+    await wrapper.setProps({ provider: 'vajehyab', translationMode: null });
+    expect(toolbar.props('isDictionary')).toBe(false);
     expect(wrapper.find('[data-testid="translation-window-language-pair"]').exists()).toBe(false);
     wrapper.unmount();
     vueWarning.mockRestore();
+  });
+
+  it('uses explicit translation mode for copy extraction, not provider or content fallbacks', async () => {
+    const extraction = vi.spyOn(SimpleMarkdown, 'getCleanTranslation');
+    const wrapper = mount(TranslationWindow, {
+      props: {
+        ...baseProps,
+        initialTranslatedText: '**Noun**: plan\n**Verb**: plan',
+        translationMode: TranslationMode.Dictionary_Translation,
+      },
+    });
+    const toolbar = wrapper.findComponent({ name: 'TranslationWindowToolbar' });
+
+    toolbar.vm.$emit('copy');
+    await flushPromises();
+    expect(extraction).toHaveBeenLastCalledWith(
+      '**Noun**: plan\n**Verb**: plan',
+      ExtractionStrategy.CLEAN_DICT,
+    );
+
+    await wrapper.setProps({ provider: 'vajehyab', translationMode: null });
+    toolbar.vm.$emit('copy');
+    await flushPromises();
+    expect(extraction).toHaveBeenLastCalledWith(
+      '**Noun**: plan\n**Verb**: plan',
+      ExtractionStrategy.FULL_TEXT,
+    );
+
+    wrapper.unmount();
   });
 
   it('passes and drafts the requested target when the effective target differs', async () => {

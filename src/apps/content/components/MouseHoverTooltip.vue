@@ -12,6 +12,7 @@
     <TranslationDisplay
       :content="translatedText"
       :target-language="targetLanguage"
+      :translation-mode="translationMode"
       mode="standard"
       :show-toolbar="false"
       max-height="40vh"
@@ -37,6 +38,7 @@ const logger = getScopedLogger(LOG_COMPONENTS.ON_HOVER, "MouseHoverTooltip");
 const settingsStore = useSettingsStore();
 const isVisible = ref(false);
 const translatedText = ref("");
+const translationMode = ref(null);
 const errorMessage = ref("");
 const errorType = ref(null);
 const position = ref({ x: 0, y: 0 });
@@ -79,6 +81,7 @@ const showTooltip = async (detail) => {
   hoverId.value = token ?? hoverId.value;
   frameId.value = detail.frameId ?? 0;
   isStreaming.value = !!detail.isStreaming;
+  translationMode.value = detail.mode ?? null;
 
   // Only hide and reset if it wasn't already visible (new hover)
   // This prevents flickering during streaming updates
@@ -138,6 +141,7 @@ const showError = (detail) => {
   errorMessage.value = detail.error?.message || "Translation failed";
   errorType.value = detail.error?.type || null;
   translatedText.value = "";
+  translationMode.value = null;
 
   tracker.clearAllTimers();
   const token = hoverId.value;
@@ -155,6 +159,7 @@ const hideTooltip = (detail) => {
   isError.value = false;
   errorMessage.value = "";
   errorType.value = null;
+  translationMode.value = null;
   hoverId.value = null;
   frameId.value = 0;
 
@@ -205,6 +210,7 @@ const calculatePosition = (pos) => {
 defineExpose({
   isVisible,
   translatedText,
+  translationMode,
   position,
   showTooltip,
   hideTooltip,

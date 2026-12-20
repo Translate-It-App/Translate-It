@@ -11,6 +11,7 @@ import { mapCanonicalTranslationError } from '@/shared/error-management/PublicTr
 import { createLegacyDisplayError } from '@/shared/error-management/PublicTranslationErrorAdapter.js';
 import browser from 'webextension-polyfill';
 import { ElementDetectionService } from '@/shared/services/ElementDetectionService.js';
+import { TranslationMode } from '@/shared/config/config.js';
 
 const { mockErrorHandler } = vi.hoisted(() => ({
   mockErrorHandler: {
@@ -1515,7 +1516,8 @@ describe('HoverTranslationManager', () => {
 
       contentScriptIntegration.sendTranslationRequest.mockResolvedValue({
         translatedText: 'سلام دنیا',
-        direction: 'rtl'
+        direction: 'rtl',
+        mode: TranslationMode.MouseHover
       });
 
       const emitSpy = vi.spyOn(pageEventBus, 'emit');
@@ -1529,8 +1531,43 @@ describe('HoverTranslationManager', () => {
       expect(emitSpy).toHaveBeenCalledWith('MOUSE_HOVER_TRANSLATION_READY', expect.objectContaining({
         originalText: 'Hello world',
         translatedText: 'سلام دنیا',
-        direction: 'rtl'
+        direction: 'rtl',
+        mode: TranslationMode.MouseHover
       }));
+    });
+
+    it('propagates effective dictionary mode from streaming updates and final responses', async () => {
+      await manager.activate();
+      HoverTextDetector.detect.mockReturnValue({
+        text: 'word', rect: { top: 10, left: 10, bottom: 20, right: 100 },
+        element: document.createElement('p')
+      });
+
+      let callbacks;
+      let resolveRequest;
+      registerTranslation.mockImplementationOnce((_id, value) => { callbacks = value; });
+      contentScriptIntegration.sendTranslationRequest.mockImplementationOnce(
+        () => new Promise(resolve => { resolveRequest = resolve; })
+      );
+      const emitSpy = vi.spyOn(pageEventBus, 'emit');
+      const request = manager._processHover({ clientX: 15, clientY: 15 });
+
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+      callbacks.onStreamUpdate({ data: ['meaning'], mode: TranslationMode.Dictionary_Translation });
+      expect(emitSpy).toHaveBeenCalledWith('MOUSE_HOVER_TRANSLATION_READY', expect.objectContaining({
+        translatedText: 'meaning',
+        mode: TranslationMode.Dictionary_Translation,
+        isStreaming: true
+      }));
+
+      resolveRequest({ translatedText: 'meaning', mode: TranslationMode.Dictionary_Translation });
+      await request;
+      expect(emitSpy).toHaveBeenCalledWith('MOUSE_HOVER_TRANSLATION_READY', expect.objectContaining({
+        translatedText: 'meaning',
+        mode: TranslationMode.Dictionary_Translation,
+        isStreaming: false
+      }));
+      emitSpy.mockRestore();
     });
 
     it('sanitizes generic HTTP errors before local presentation', async () => {

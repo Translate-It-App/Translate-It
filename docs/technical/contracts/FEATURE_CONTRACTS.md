@@ -121,6 +121,7 @@ Modes: hover / mouse-on-hover inline tooltip.
 - **Loading UI settles on success / error / timeout / cancel.** Streaming settles via `isStreaming`; error → `showError`; timeout → `showError`; cancel → ignored (no UI error) and the tooltip hides.
 - **Duplicate result/display prevented.** Ready only emitted when message id matches; a redundant (source-equal) result hides the tooltip rather than displaying.
 - **Late result cannot recreate a dismissed box.** `_cancelPendingHover` bumps `messageId`; old resolve/reject does not match.
+- **Presentation follows the effective mode of the accepted request.** Stream and final results carry their request's resolved mode into the tooltip's shared renderer; a new result without mode metadata does not inherit the previous result's mode.
 - **Modifier trigger intent is standalone.** `primary`, `control`, `alt`, and `shift` modes activate only after a standalone modifier press is released; `primary` resolves to Control on Windows/Linux and Command on macOS, while `control` remains explicit Control. Normal keyboard shortcuts invalidate the gesture. Mouse movement updates position but does not independently schedule modifier-mode translation.
 
 ---

@@ -250,6 +250,18 @@ describe('TranslationDisplay.vue', () => {
     expect(markdown.find('ul.md-label-list > li').attributes('dir')).toBe('ltr');
   });
 
+  it('uses translation mode separately from compact presentation mode', async () => {
+    const wrapper = await mountDisplay({
+      content: '**Noun**: plan\n**Verb:** plan',
+      mode: 'compact',
+      translationMode: TranslationMode.Dictionary_Translation,
+    });
+
+    expect(wrapper.findAll('.simple-markdown > p')).toHaveLength(1);
+    expect(wrapper.findAll('.simple-markdown > p br')).toHaveLength(1);
+    expect(wrapper.findAll('.simple-markdown > p span[dir="auto"]')).toHaveLength(2);
+  });
+
   it('keeps pronunciation labels and IPA text on the same rendered line', async () => {
     const wrapper = await mountDisplay({
       content: pronunciationMarkdown,

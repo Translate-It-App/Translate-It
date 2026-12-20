@@ -241,10 +241,10 @@ describe('MainFrameCoordinator trusted hover relay', () => {
     window.dispatchEvent(new MessageEvent('message', { source: iframe.contentWindow, data: { source: 'translate-it-iframe', type: 'MOUSE_HOVER_POSITION_HINT', hoverId: 'slow-first-ready' } }));
     vi.advanceTimersByTime(61_000);
 
-    const result = coordinator.handleHoverFrameEvent({ frameId: 24, type: 'MOUSE_HOVER_TRANSLATION_READY', detail: { hoverId: 'slow-first-ready', translatedText: 'late result', position: { x: 4, y: 5 } } });
+    const result = coordinator.handleHoverFrameEvent({ frameId: 24, type: 'MOUSE_HOVER_TRANSLATION_READY', detail: { hoverId: 'slow-first-ready', translatedText: 'late result', position: { x: 4, y: 5 }, mode: 'dictionary' } });
 
     expect(result).toEqual({ success: true });
-    expect(emitSpy).toHaveBeenCalledWith('MOUSE_HOVER_TRANSLATION_READY', expect.objectContaining({ frameId: 24, position: expect.objectContaining({ x: 74, y: 85 }) }));
+    expect(emitSpy).toHaveBeenCalledWith('MOUSE_HOVER_TRANSLATION_READY', expect.objectContaining({ frameId: 24, mode: 'dictionary', position: expect.objectContaining({ x: 74, y: 85 }) }));
     expect(coordinator.hoverOwner).toMatchObject({ frameId: 24, hoverId: 'slow-first-ready', iframe });
     iframe.remove();
     vi.useRealTimers();

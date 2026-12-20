@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { TranslationMode } from '@/shared/config/config.js';
 
 const matchErrorToTypeMock = vi.hoisted(() => vi.fn(() => 'TRANSLATION_ERROR'));
 
@@ -150,6 +151,18 @@ describe('StreamingManager', () => {
   });
 
   describe('streamBatchResults', () => {
+    it('keeps effective mode with the messageId-scoped stream update', async () => {
+      const { default: browser } = await import('webextension-polyfill');
+      streamingManager.initializeStream(
+        'msg-dictionary', { tab: { id: 999 } }, { providerName: 'TestProvider' },
+        ['s1'], null, false, TranslationMode.Dictionary_Translation
+      );
+
+      await streamingManager.streamBatchResults('msg-dictionary', ['result'], ['s1'], 0);
+
+      expect(browser.tabs.sendMessage.mock.calls[0][1].data.mode).toBe(TranslationMode.Dictionary_Translation);
+    });
+
     it('should send TRANSLATION_STREAM_UPDATE message and update results', async () => {
       const { default: browser } = await import('webextension-polyfill');
       const { statsManager } = await import('@/features/translation/core/TranslationStatsManager.js');
@@ -368,10 +381,10 @@ describe('StreamingManager', () => {
       const messageId = 'msg-complete';
       const sender = { tab: { id: 123 } };
       
-      streamingManager.initializeStream(messageId, sender, { providerName: 'P' }, ['s1']);
+      streamingManager.initializeStream(messageId, sender, { providerName: 'P' }, ['s1'], null, false, 'mouse_hover');
       
       await streamingManager.completeStream(messageId, true, {
-        translationMode: 'select-element', sourceLanguage: 'fa', targetLanguage: 'en',
+        mode: 'stale-mode', translationMode: 'stale-mode', sourceLanguage: 'fa', targetLanguage: 'en',
       });
 
       const info = streamingManager.getStreamInfo(messageId);
@@ -384,7 +397,8 @@ describe('StreamingManager', () => {
         data: expect.objectContaining({
           success: true,
           completed: true,
-          translationMode: 'select-element',
+          mode: 'mouse_hover',
+          translationMode: 'mouse_hover',
           sourceLanguage: 'fa',
           targetLanguage: 'en',
         })

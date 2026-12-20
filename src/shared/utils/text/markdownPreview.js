@@ -309,6 +309,32 @@ const normalizeRenderedHtml = (html, wrapWithSimpleMarkdown = false, fallbackDir
       applyBlockDirection(element, fallbackDir);
     });
 
+  const dictionaryLabelBreaks = Array.from(root.querySelectorAll("br.dictionary-label-break"));
+  const parents = new Set(dictionaryLabelBreaks.map((lineBreak) => lineBreak.parentNode));
+  for (const parent of parents) {
+    let firstNode = parent.firstChild;
+    const wrapLine = (endNode) => {
+      if (!firstNode || firstNode === endNode) return;
+      const line = document.createElement("span");
+      line.setAttribute("dir", "auto");
+      parent.insertBefore(line, firstNode);
+      let node = firstNode;
+      while (node && node !== endNode) {
+        const nextNode = node.nextSibling;
+        line.appendChild(node);
+        node = nextNode;
+      }
+    };
+
+    dictionaryLabelBreaks
+      .filter((lineBreak) => lineBreak.parentNode === parent)
+      .forEach((lineBreak) => {
+        wrapLine(lineBreak);
+        firstNode = lineBreak.nextSibling;
+      });
+    wrapLine(null);
+  }
+
   root.querySelectorAll("a").forEach((link) => {
     const href = (link.getAttribute("href") || "").trim();
 
@@ -364,11 +390,15 @@ export function renderMarkdownPreview(content, options = {}) {
 
       const renderer = new Renderer();
       renderer.html = ({ text }) => escapeRawHtmlToken(text);
+      renderer.br = (token) => token.dictionaryLabelBreak
+        ? '<br class="dictionary-label-break">'
+        : "<br>\n";
       const markedHtml = marked.parse(content, {
         gfm: true,
         breaks: false,
         mangle: false,
         renderer,
+        walkTokens: isDictionary ? addDictionaryLabelBreaks : undefined,
       });
 
       return normalizeRenderedHtml(markedHtml, true, fallbackDir);
@@ -378,6 +408,41 @@ export function renderMarkdownPreview(content, options = {}) {
   }
 
   return normalizeRenderedHtml(escapeRawHtmlForText(content).replace(/\n/g, "<br>"), true, fallbackDir);
+}
+
+function addDictionaryLabelBreaks(token) {
+  if (token.type !== "paragraph" || !token.tokens?.length) {
+    return;
+  }
+
+  const lines = token.text.split("\n");
+  const labelLine = /^\*\*[^*\n]+?\*\*\s*:|^\*\*[^*\n]+?:\*\*/;
+  const breakAfterLines = new Set(
+    lines.slice(0, -1).flatMap((line, index) =>
+      labelLine.test(line) && labelLine.test(lines[index + 1]) ? [index] : []),
+  );
+  let lineIndex = 0;
+
+  for (let index = 0; index < token.tokens.length; index += 1) {
+    const current = token.tokens[index];
+    const newlines = (current.raw?.match(/\n/g) || []).length;
+
+    if (current.type === "text") {
+      if (
+        newlines > 0 &&
+        current.text.endsWith("\n") &&
+        breakAfterLines.has(lineIndex + newlines - 1) &&
+        token.tokens[index + 1]?.type === "strong"
+      ) {
+        current.text = current.text.slice(0, -1);
+        current.raw = current.raw.slice(0, -1);
+        token.tokens.splice(index + 1, 0, { type: "br", dictionaryLabelBreak: true });
+        index += 1;
+      }
+    }
+
+    lineIndex += newlines;
+  }
 }
 
 function shouldUseLegacySimpleMarkdown(content, isDictionary) {
