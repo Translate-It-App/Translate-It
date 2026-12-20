@@ -428,6 +428,11 @@ export class FeatureManager extends ResourceTracker {
   _removeFeatureHandler(featureName, handler) {
     // Cancelling selection mode keeps the handler. Only disposal ends its ownership.
     if (featureName === 'selectElement') {
+      // Let the next message load a fresh handler instead of reusing a released adapter.
+      const messages = this.featureHandlers.get('contentMessageHandler');
+      if (handler && messages?.selectElementManager === handler) {
+        messages.setSelectElementManager(null);
+      }
       handler?.releaseSelectElementNotifications?.();
       // The handler may have been replaced while deactivation was in flight.
       if (this.featureHandlers.get(featureName) !== handler) return false;

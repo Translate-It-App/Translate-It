@@ -135,6 +135,8 @@ describe('FeatureManager lifecycle regressions', () => {
       deactivate: vi.fn().mockResolvedValue({ success: true, cleanupCompleted: true }),
       releaseSelectElementNotifications: vi.fn(),
     };
+    const messages = { selectElementManager: handler, setSelectElementManager: vi.fn() };
+    manager.featureHandlers.set('contentMessageHandler', messages);
     manager.featureHandlers.set('selectElement', handler);
     manager.activeFeatures.add('selectElement');
 
@@ -146,6 +148,7 @@ describe('FeatureManager lifecycle regressions', () => {
       requestGlobalDeactivation: true,
     });
     expect(handler.releaseSelectElementNotifications).toHaveBeenCalledOnce();
+    expect(messages.setSelectElementManager).toHaveBeenCalledExactlyOnceWith(null);
     expect(manager.isFeatureActive('selectElement')).toBe(false);
     expect(manager.getFeatureHandler('selectElement')).toBeUndefined();
   });
@@ -157,14 +160,18 @@ describe('FeatureManager lifecycle regressions', () => {
       releaseSelectElementNotifications: vi.fn(),
     };
     const replacement = { releaseSelectElementNotifications: vi.fn() };
+    const messages = { selectElementManager: previous, setSelectElementManager: vi.fn() };
+    manager.featureHandlers.set('contentMessageHandler', messages);
     manager.featureHandlers.set('selectElement', previous);
     manager.activeFeatures.add('selectElement');
     const pending = manager.deactivateFeature('selectElement');
     manager.featureHandlers.set('selectElement', replacement);
+    messages.selectElementManager = replacement;
     shutdown.resolve({ success: true, cleanupCompleted: true });
     await pending;
     expect(previous.releaseSelectElementNotifications).toHaveBeenCalledOnce();
     expect(replacement.releaseSelectElementNotifications).not.toHaveBeenCalled();
+    expect(messages.setSelectElementManager).not.toHaveBeenCalled();
     expect(manager.getFeatureHandler('selectElement')).toBe(replacement);
     expect(manager.isFeatureActive('selectElement')).toBe(true);
   });

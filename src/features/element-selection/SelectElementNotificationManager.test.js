@@ -1,24 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SelectElementNotificationManager } from './SelectElementNotificationManager.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
 import { deviceDetector } from '@/utils/browser/compatibility.js';
 
 // Mock dependencies
-vi.mock('@/core/memory/ResourceTracker.js', () => ({
-  default: class {
-    constructor(id) { this.id = id; }
-    addEventListener(emitter, event, handler) { emitter.on(event, handler); }
-    cleanup() {}
-  }
-}));
-
-vi.mock('@/core/PageEventBus.js', () => ({
-  pageEventBus: {
-    on: vi.fn(),
-    emit: vi.fn(),
-    removeListener: vi.fn()
-  }
-}));
+vi.mock('@/core/PageEventBus.js', async () => {
+  const { EventEmitter } = await import('node:events');
+  const pageEventBus = new EventEmitter();
+  vi.spyOn(pageEventBus, 'on');
+  return { pageEventBus };
+});
 
 vi.mock('@/utils/UtilsFactory.js', () => ({
   utilsFactory: {
@@ -74,9 +65,11 @@ describe('SelectElementNotificationManager', () => {
       show: vi.fn(() => 'info-toast-id')
     };
     
-    // Reset singleton instance
-    SelectElementNotificationManager.instance = null;
     manager = await SelectElementNotificationManager.getInstance(mockNotificationManager);
+  });
+
+  afterEach(() => {
+    SelectElementNotificationManager.instance?.cleanup();
   });
 
   describe('Singleton Pattern', () => {
@@ -124,6 +117,30 @@ describe('SelectElementNotificationManager', () => {
   });
 
   describe('Event Listeners', () => {
+    it('tracks one listener set until the last release and installs one on remount', async () => {
+      const events = [
+        'show-select-element-notification',
+        'update-select-element-notification',
+        'dismiss-select-element-notification',
+        'cancel-select-element-mode',
+        'show-select-element-info',
+      ];
+      const expectListeners = count => {
+        for (const event of events) expect(pageEventBus.listenerCount(event), event).toBe(count);
+      };
+      const second = { show: vi.fn(), dismiss: vi.fn() };
+      await SelectElementNotificationManager.getInstance(second);
+      expectListeners(1);
+      manager.release(mockNotificationManager);
+      expectListeners(1);
+      manager.release(second);
+      expectListeners(0);
+      await SelectElementNotificationManager.getInstance(second);
+      expectListeners(1);
+      pageEventBus.emit('show-select-element-info', { message: 'Remounted' });
+      expect(second.show).toHaveBeenCalledOnce();
+    });
+
     it('should setup listeners on initialization', () => {
       expect(pageEventBus.on).toHaveBeenCalledWith('show-select-element-notification', expect.any(Function));
       expect(pageEventBus.on).toHaveBeenCalledWith('dismiss-select-element-notification', expect.any(Function));
