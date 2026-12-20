@@ -1048,8 +1048,7 @@ export class BaseAIProvider extends BaseProvider {
         if (sender) {
           // If we have sender info, we can safely initialize the stream even if coordinator skipped it
           const { streamingManager } = await import("@/features/translation/core/StreamingManager.js");
-          const streamArgs = [messageId, sender, this, texts, sessionId];
-          if (options.executionContext?.conversationAcceptanceRegistered === true) streamArgs.push(true);
+          const streamArgs = [messageId, sender, this, texts, sessionId, options.executionContext?.conversationAcceptanceRegistered === true, translateMode];
           streamingManager.initializeStream(...streamArgs);
           logger.debug(`[${this.providerName}] Late-initialized stream for messageId: ${messageId}`);
         }

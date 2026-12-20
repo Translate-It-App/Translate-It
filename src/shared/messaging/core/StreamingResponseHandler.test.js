@@ -53,13 +53,14 @@ describe('StreamingResponseHandler', () => {
     const onStreamEnd = vi.fn();
     handler.registerHandler(messageId, { onStreamEnd });
     
-    const message = { action: MessageActions.TRANSLATION_STREAM_END, messageId, data: { success: true } };
+    const message = { action: MessageActions.TRANSLATION_STREAM_END, messageId, data: { success: true, mode: 'mouse_hover' } };
     handler.handleMessage(message);
     
     expect(onStreamEnd).toHaveBeenCalledWith(message.data);
     expect(mockCoordinator.completeStreamingOperation).toHaveBeenCalledWith(messageId, expect.objectContaining({
       success: true,
-      type: 'stream_end'
+      type: 'stream_end',
+      data: expect.objectContaining({ mode: 'mouse_hover' }),
     }));
   });
 

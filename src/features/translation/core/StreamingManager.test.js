@@ -381,10 +381,10 @@ describe('StreamingManager', () => {
       const messageId = 'msg-complete';
       const sender = { tab: { id: 123 } };
       
-      streamingManager.initializeStream(messageId, sender, { providerName: 'P' }, ['s1']);
+      streamingManager.initializeStream(messageId, sender, { providerName: 'P' }, ['s1'], null, false, 'mouse_hover');
       
       await streamingManager.completeStream(messageId, true, {
-        translationMode: 'select-element', sourceLanguage: 'fa', targetLanguage: 'en',
+        mode: 'stale-mode', translationMode: 'stale-mode', sourceLanguage: 'fa', targetLanguage: 'en',
       });
 
       const info = streamingManager.getStreamInfo(messageId);
@@ -397,7 +397,8 @@ describe('StreamingManager', () => {
         data: expect.objectContaining({
           success: true,
           completed: true,
-          translationMode: 'select-element',
+          mode: 'mouse_hover',
+          translationMode: 'mouse_hover',
           sourceLanguage: 'fa',
           targetLanguage: 'en',
         })

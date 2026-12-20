@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import browser from 'webextension-polyfill';
 import { handleMouseHoverFrameEvent, handleMouseHoverFrameFeedback } from './handleMouseHoverFrameEvent.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { TranslationMode } from '@/shared/config/config.js';
 
 vi.mock('webextension-polyfill', () => ({
   default: {
@@ -20,10 +21,35 @@ describe('trusted mouse hover frame relay', () => {
   const ready = { type: 'MOUSE_HOVER_TRANSLATION_READY', detail: { hoverId: 'h1', translatedText: 'text', position: { x: 2, y: 3 } } };
 
   it('relays only a verified direct child event to the top frame with background frame identity', async () => {
-    const result = await handleMouseHoverFrameEvent({ action: MessageActions.MOUSE_HOVER_FRAME_EVENT, data: ready }, { tab: { id: 3 }, frameId: 7 });
+    const event = { ...ready, detail: { ...ready.detail, mode: TranslationMode.Dictionary_Translation } };
+    const result = await handleMouseHoverFrameEvent({ action: MessageActions.MOUSE_HOVER_FRAME_EVENT, data: event }, { tab: { id: 3 }, frameId: 7 });
     expect(result).toEqual({ success: true });
     expect(browser.webNavigation.getFrame).toHaveBeenCalledWith({ tabId: 3, frameId: 7 });
-    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(3, expect.objectContaining({ data: expect.objectContaining({ frameId: 7, type: ready.type }) }), { frameId: 0 });
+    expect(browser.tabs.sendMessage).toHaveBeenCalledWith(3, expect.objectContaining({
+      data: expect.objectContaining({ frameId: 7, type: ready.type, detail: expect.objectContaining({ mode: TranslationMode.Dictionary_Translation }) }),
+    }), { frameId: 0 });
+  });
+
+  it('rejects an invalid supplied mode instead of relaying an unvalidated READY event', async () => {
+    const result = await handleMouseHoverFrameEvent({
+      data: { ...ready, detail: { ...ready.detail, mode: 'unknown-mode' } },
+    }, { tab: { id: 3 }, frameId: 7 });
+
+    expect(result).toEqual({ success: false, error: 'Invalid hover event' });
+    expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['null', { mode: null }],
+    ['omitted', {}],
+  ])('relays a READY event when mode metadata is %s', async (_name, modeMetadata) => {
+    const result = await handleMouseHoverFrameEvent({
+      data: { ...ready, detail: { ...ready.detail, ...modeMetadata } },
+    }, { tab: { id: 3 }, frameId: 7 });
+
+    expect(result).toEqual({ success: true });
+    const relayedDetail = browser.tabs.sendMessage.mock.calls[0][1].data.detail;
+    expect(relayedDetail).not.toHaveProperty('mode');
   });
 
   it('accepts a valid top-frame event without frame lookup', async () => {

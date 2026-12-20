@@ -1732,6 +1732,7 @@ describe('UnifiedTranslationService', () => {
         [{ i: 'n1', t: 'Hello' }],
         'session-1',
         false,
+        'select-element',
       );
       expect(streamingManagerMock.completeStream).toHaveBeenCalledWith(
         message.messageId,

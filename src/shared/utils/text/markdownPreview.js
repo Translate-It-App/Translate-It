@@ -416,7 +416,7 @@ function addDictionaryLabelBreaks(token) {
   }
 
   const lines = token.text.split("\n");
-  const labelLine = /^\*\*[^*\n]+?\*\*:|^\*\*[^*\n]+?:\*\*/;
+  const labelLine = /^\*\*[^*\n]+?\*\*\s*:|^\*\*[^*\n]+?:\*\*/;
   const breakAfterLines = new Set(
     lines.slice(0, -1).flatMap((line, index) =>
       labelLine.test(line) && labelLine.test(lines[index + 1]) ? [index] : []),

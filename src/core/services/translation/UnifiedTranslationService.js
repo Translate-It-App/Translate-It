@@ -614,6 +614,7 @@ export class UnifiedTranslationService {
       segments,
       request.sessionId || request.data?.sessionId,
       conversationAcceptanceRegistered,
+      request.mode,
     );
   }
 

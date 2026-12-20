@@ -219,6 +219,7 @@ describe("renderMarkdownPreview", () => {
     ["Persian labels", "**اسم**: پروژه\n**فعل:** طرح"],
     ["English labels", "**Noun**: plan\n**Verb:** plan"],
     ["mixed RTL/LTR labels", "**اسم**: project\n**Verb:** نقشه"],
+    ["spaced labels", "**Noun** : plan\n**Verb** : action"],
   ])("separates consecutive %s", (_name, content) => {
     const document = parsePreview(renderMarkdownPreview(content, { isDictionary: true }));
 

@@ -213,7 +213,7 @@ describe('BaseTranslateProvider', () => {
       );
 
       expect(streamingManager.initializeStream).toHaveBeenCalledWith(
-        'msg-1', expect.anything(), provider, texts, 'session-1'
+        'msg-1', expect.anything(), provider, texts, 'session-1', false, 'popup'
       );
       expect(TraditionalStreamManager.streamChunkResults).toHaveBeenCalled();
       expect(result).toEqual(['translated-Hello']);

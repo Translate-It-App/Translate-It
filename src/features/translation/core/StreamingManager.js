@@ -312,6 +312,7 @@ export class StreamingManager extends ResourceTracker {
           duration: streamInfo.duration,
           timestamp: Date.now(),
           ...completionData,
+          ...(streamInfo.mode && { mode: streamInfo.mode, translationMode: streamInfo.mode }),
           ...(success && streamInfo.conversationAcceptanceRegistered && { conversationAcceptance: true })
         },
         'background-streaming',
