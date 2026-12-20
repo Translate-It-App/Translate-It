@@ -9,10 +9,21 @@ vi.mock('webextension-polyfill', () => ({
     tabs: { sendMessage: vi.fn() },
     i18n: {
       getUILanguage: () => 'en',
-      detectLanguage: vi.fn(async text => settings.detectionResult || ({
-        isReliable: true,
-        languages: [{ language: /[\u3040-\u30ff]/.test(text) ? 'ja' : /[\u0600-\u06ff]/.test(text) ? 'fa' : 'en', percentage: 100 }],
-      })),
+      detectLanguage: vi.fn(async text => {
+        if (typeof settings.detectionResult === 'function') return settings.detectionResult(text);
+        if (settings.detectionResult) return settings.detectionResult;
+        const language = /[\u3040-\u30ff]/.test(text) ? 'ja'
+          : /[\uac00-\ud7af]/.test(text) ? 'ko'
+            : /[\u0400-\u04ff]/.test(text) ? 'ru'
+              : /[\u0600-\u06ff]/.test(text) ? 'fa'
+                : /[\u0900-\u097f]/.test(text) ? 'hi'
+                  : /[\u0370-\u03ff]/.test(text) ? 'el'
+                    : 'en';
+        return {
+          isReliable: true,
+          languages: [{ language, percentage: 100 }],
+        };
+      }),
     },
   },
 }));
@@ -149,7 +160,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
       const content = body.messages.at(-1).content;
       let units;
       try { units = JSON.parse(content).translations; } catch { units = [{ id: '0', text: content }]; }
-      const record = { units, start: Date.now(), end: null, aborted: options.signal?.aborted };
+      const record = { units, systemPrompt: body.messages[0]?.content, start: Date.now(), end: null, aborted: options.signal?.aborted };
       attempts.push(record);
       active++;
       maximum = Math.max(maximum, active);
@@ -398,24 +409,21 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     expect(attempts).toHaveLength(4);
   });
 
-  it('accepts an already-Japanese first AUTO batch and hands detection to English siblings once', async () => {
+  it('keeps an already-Japanese AUTO batch on AUTO while resolving English siblings independently in parallel', async () => {
     installHttp();
     const provider = await engine.getProvider();
     const calls = vi.spyOn(provider, 'translate');
-    const finalized = vi.spyOn(coordinator, '_finalizePageSourceResolution');
-    const acquires = vi.spyOn(coordinator, '_acquirePageSourceResolution');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const pending = Array.from({ length: 4 }, (_, index) => runBatch(index, { sourceLanguage: 'auto', alreadyTranslated: index === 0 }));
-    await advance(0);
-    expect(acquires).toHaveBeenCalledTimes(4);
-    expect(attempts).toHaveLength(1);
-    // Let real lazy module loading settle between synthetic HTTP completion steps.
+    for (let step = 0; step < 20 && attempts.length < 4; step++) await advance(0);
+    expect(attempts).toHaveLength(4);
     for (let step = 0; step < 20; step++) await advance(50);
     const results = await Promise.all(pending);
     expect(results.every(result => result.success)).toBe(true);
     expect(attempts).toHaveLength(4);
-    expect(finalized.mock.calls[0][2]).toMatchObject({ sourceLanguage: 'auto', targetLanguage: 'ja' });
-    expect(finalized.mock.calls[1][2]).toMatchObject({ sourceLanguage: 'en', targetLanguage: 'ja' });
-    expect(calls.mock.calls.map(call => call[1])).toEqual(['auto', 'auto', 'en', 'en']);
+    expect(calls.mock.calls.map(call => call[1])).toEqual(['auto', 'en', 'en', 'en']);
+    expect(calls.mock.calls.every(call => call[3]?.languagePairResolved === true)).toBe(true);
+    expect(detections).toHaveBeenCalledTimes(4);
     results.forEach((result, index) => {
       const original = index === 0 ? `すでに翻訳されたナビゲーション項目 ${index}/0` : `Source ${index}/0`;
       expect(JSON.parse(result.translatedText)[0]).toEqual({ id: `unit-${index}-0`, text: `訳 ${original}` });
@@ -447,6 +455,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     await advance(25000);
     expect((await Promise.all(pending)).every(result => result.success)).toBe(true);
     expect(attempts).toHaveLength(8);
+    expect(detections).toHaveBeenCalledTimes(8);
     expect(state.activeRequests).toBe(0);
   });
 
@@ -455,7 +464,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     ['unreliable browser detection', 'A reliable English source sentence. '.repeat(8)],
     ['mixed-script text', 'English words mixed with 日本語 markers. '.repeat(8)],
     ['ambiguous browser detection', 'A reliable English source sentence. '.repeat(8)],
-  ])('keeps the first provider AUTO gate for %s', async (reason, text) => {
+  ])('preserves AUTO per batch without redundant detection or serialization for %s', async (reason, text) => {
     if (reason === 'unreliable browser detection') {
       settings.detectionResult = { isReliable: false, languages: [{ language: 'en', percentage: 70 }] };
     }
@@ -473,14 +482,16 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const pending = Array.from({ length: 4 }, (_, index) => runBatch(index, { sourceLanguage: 'auto', text, texts }));
 
-    await advance(0);
-    expect(attempts).toHaveLength(1);
-    expect(attempts[0].end).toBeNull();
-    expect(calls.mock.calls[0].slice(1, 3)).toEqual(['auto', 'ja']);
+    for (let step = 0; step < 20 && attempts.length < 4; step++) await advance(0);
+    expect(attempts).toHaveLength(4);
+    expect(calls.mock.calls.map(call => call.slice(1, 3))).toEqual(Array(4).fill(['auto', 'ja']));
+    expect(calls.mock.calls.every(call => call[3]?.languagePairResolved === true)).toBe(true);
+    if (reason === 'mixed-script text') {
+      expect(calls.mock.calls.every(call => call[3]?.mixedLanguageRisk === true)).toBe(true);
+      expect(attempts.every(attempt => attempt.systemPrompt.includes('multiple source languages'))).toBe(true);
+    }
     const detection = await detections.mock.results[0].value;
-    if (reason === 'unreliable browser detection') {
-      expect(detection).toMatchObject({ language: 'en', confidence: 'low', reliable: false, provenance: 'statistical' });
-    } else if (reason === 'ambiguous browser detection') {
+    if (reason === 'unreliable browser detection' || reason === 'ambiguous browser detection') {
       expect(detection).toMatchObject({ language: 'en', confidence: 'low', reliable: false, provenance: 'statistical' });
     } else if (reason === 'mixed-script text') {
       expect(detection).toMatchObject({ language: 'ja', provenance: 'statistical', confidence: 'high', reliable: true });
@@ -488,6 +499,47 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     for (let step = 0; step < 20; step++) await advance(50);
     expect((await Promise.all(pending)).every(result => result.success)).toBe(true);
     expect(attempts).toHaveLength(4);
+    expect(detections).toHaveBeenCalledTimes(4);
+    expect(state.activeRequests).toBe(0);
+  });
+
+  it('resolves multilingual AI Page batches independently across scripts with isolated mixed-language prompts', async () => {
+    installHttp();
+    const provider = await engine.getProvider();
+    const calls = vi.spyOn(provider, 'translate');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
+    const batches = [
+      runBatch(0, { sourceLanguage: 'auto', targetLanguage: 'fa', text: 'This paragraph is written in English for testing.' }),
+      runBatch(1, { sourceLanguage: 'auto', targetLanguage: 'fa', text: 'این پاراگراف به زبان فارسی نوشته شده است.' }),
+      runBatch(2, { sourceLanguage: 'auto', targetLanguage: 'fa', text: 'これは日本語のテスト文章です。' }),
+      runBatch(3, { sourceLanguage: 'auto', targetLanguage: 'fa', text: 'Это предложение написано на русском языке.' }),
+      runBatch(4, { sourceLanguage: 'auto', targetLanguage: 'fa', text: '한국어로 작성된 페이지 문단입니다.' }),
+      runBatch(5, { sourceLanguage: 'auto', targetLanguage: 'fa', texts: ['English heading', 'متن فارسی ترکیبی'] }),
+    ];
+
+    for (let step = 0; step < 20; step++) await advance(100);
+    const results = await Promise.all(batches);
+    expect(results.every(result => result.success)).toBe(true);
+
+    const callByPayload = snippet => calls.mock.calls.find(([payload]) => payload.some(item => item.includes(snippet)));
+    expect(callByPayload('English for testing').slice(1, 3)).toEqual(['en', 'fa']);
+    expect(callByPayload('زبان فارسی').slice(1, 3)).toEqual(['auto', 'fa']);
+    expect(callByPayload('日本語のテスト').slice(1, 3)).toEqual(['ja', 'fa']);
+    expect(callByPayload('русском языке').slice(1, 3)).toEqual(['ru', 'fa']);
+    expect(callByPayload('한국어로 작성된').slice(1, 3)).toEqual(['ko', 'fa']);
+    expect(callByPayload('English heading').slice(1, 3)).toEqual(['auto', 'fa']);
+
+    expect(callByPayload('English heading')[3]?.mixedLanguageRisk).toBe(true);
+    ['English for testing', 'زبان فارسی', '日本語のテスト', 'русском языке', '한국어로 작성된'].forEach(snippet => {
+      expect(callByPayload(snippet)[3]?.mixedLanguageRisk).toBeUndefined();
+    });
+    expect(calls.mock.calls.every(call => call[3]?.languagePairResolved === true)).toBe(true);
+    expect(detections).toHaveBeenCalledTimes(6);
+
+    const mixedAttempt = attempts.find(attempt => attempt.units.some(unit => unit.text === 'English heading'));
+    const russianAttempt = attempts.find(attempt => attempt.units.some(unit => unit.text.includes('русском')));
+    expect(mixedAttempt.systemPrompt).toContain('multiple source languages');
+    expect(russianAttempt.systemPrompt).not.toContain('multiple source languages');
     expect(state.activeRequests).toBe(0);
   });
 
@@ -512,6 +564,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     await advance(15000);
     expect((await Promise.all(pending)).every(result => result.success)).toBe(true);
     expect(attempts).toHaveLength(4);
+    expect(detections).toHaveBeenCalledTimes(4);
     expect(state.activeRequests).toBe(0);
   });
 
@@ -521,6 +574,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     installHttp();
     const provider = await engine.getProvider();
     const translate = vi.spyOn(provider, 'translate');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const result = runBatch(0, {
       sourceLanguage: 'auto',
       targetLanguage: 'fa',
@@ -531,19 +585,23 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
     expect((await result).success).toBe(true);
     expect(translate).toHaveBeenCalled();
     expect(translate.mock.calls[0].slice(1, 3)).toEqual(['auto', 'fa']);
+    expect(detections).toHaveBeenCalledTimes(1);
   });
 
-  it('bounds repeated successful no-pair AUTO handoffs to one transport per batch', async () => {
+  it('dispatches repeated same-as-target AUTO batches concurrently with one transport and one detection per batch', async () => {
     installHttp();
     const provider = await engine.getProvider();
     const calls = vi.spyOn(provider, 'translate');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const pending = Array.from({ length: 8 }, (_, index) => runBatch(index, { sourceLanguage: 'auto', alreadyTranslated: true }));
     await advance(5000);
     const results = await Promise.all(pending);
     expect(results.every(result => result.success)).toBe(true);
     expect(attempts).toHaveLength(8);
     expect(calls.mock.calls.map(call => call[1])).toEqual(Array(8).fill('auto'));
-    expect(maximum).toBe(1);
+    expect(detections).toHaveBeenCalledTimes(8);
+    expect(maximum).toBeGreaterThan(1);
+    expect(maximum).toBeLessThanOrEqual(4);
     results.forEach((result, index) => {
       expect(JSON.parse(result.translatedText)[0]).toEqual({ id: `unit-${index}-0`, text: `訳 すでに翻訳されたナビゲーション項目 ${index}/0` });
     });
@@ -743,7 +801,7 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
 
   it('keeps Page AUTO per-item on Edge wire across concurrent batches despite local and response detection', async () => {
     settings.detectionResult = { isReliable: true, languages: [{ language: 'en', percentage: 100 }] };
-    const acquire = vi.spyOn(coordinator, '_acquirePageSourceResolution');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const provider = await engine.getProvider();
     const translate = vi.spyOn(provider, 'translate');
     const firstTexts = ['English-first content', '简体中文内容', 'mixed English 内容', 'x'];
@@ -754,7 +812,7 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     ];
     await pumpUntil(() => requests.length === 2, 'both AUTO Page batches should dispatch independently');
 
-    expect(acquire).not.toHaveBeenCalled();
+    expect(detections).not.toHaveBeenCalled();
     expect(translate.mock.calls.map(call => call.slice(1, 3))).toEqual([
       ['auto', 'ja'],
       ['auto', 'zh-TW'],
@@ -769,7 +827,6 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     expect((await Promise.all(batches)).every(result => result.success)).toBe(true);
     expect(requests).toHaveLength(2);
     expect(providerState.activeRequests).toBe(0);
-    expect(coordinator.pageSourceResolvers.has('edge-per-item')).toBe(false);
   });
 
   it.each([
@@ -785,7 +842,7 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     },
   ])('keeps sequential Page AUTO batches independent on Edge ($order)', async ({ firstTexts, secondTexts }) => {
     const sessionId = 'edge-sequential-per-item';
-    const acquire = vi.spyOn(coordinator, '_acquirePageSourceResolution');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const provider = await engine.getProvider();
     const translate = vi.spyOn(provider, 'translate');
     const assertBatchResult = (result, index, texts) => {
@@ -804,7 +861,6 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     const firstResult = await first;
     expect(firstResult.success).toBe(true);
     assertBatchResult(firstResult, 24, firstTexts);
-    expect(coordinator.pageSourceResolvers.has(sessionId)).toBe(false);
 
     const second = pageRequest(25, { sourceLanguage: 'auto', sessionId, texts: secondTexts });
     await pumpUntil(() => requests.length === 2, 'the later different-language batch should reach Edge');
@@ -816,13 +872,12 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     expect(secondResult.success).toBe(true);
     assertBatchResult(secondResult, 25, secondTexts);
 
-    expect(acquire).not.toHaveBeenCalled();
+    expect(detections).not.toHaveBeenCalled();
     expect(translate.mock.calls.map(call => call.slice(1, 3))).toEqual([
       ['auto', 'fa'],
       ['auto', 'fa'],
     ]);
     expect(requests).toHaveLength(2);
-    expect(coordinator.pageSourceResolvers.has(sessionId)).toBe(false);
   });
 
   it('retains explicit Edge source on the wire', async () => {
@@ -854,7 +909,6 @@ describe('Page and Subtitle → MicrosoftEdgeProvider shared physical concurrenc
     requests[0].release();
     await pumpUntil(() => providerState.activeRequests === 0, 'cancelled transport should release its physical slot');
     expect(requests).toHaveLength(1);
-    expect(coordinator.pageSourceResolvers.has('edge-auto-cancel-session')).toBe(false);
   });
 
   it('uses the bounded Edge HTTP 429 retry for AUTO without extra successful requests', async () => {
@@ -1012,9 +1066,17 @@ describe('Page → Google Classic bounded physical concurrency', () => {
     maximum = 0;
     requests = [];
     vi.useFakeTimers();
-    proxyManager.fetch.mockImplementation(async (_url, options) => {
+    proxyManager.fetch.mockImplementation(async (url, options) => {
+      const parsedUrl = new URL(url);
       const query = new URLSearchParams(options.body).get('q');
-      const request = { query, signal: options.signal, released: false, startedAt: Date.now() };
+      const request = {
+        query,
+        sl: parsedUrl.searchParams.get('sl'),
+        tl: parsedUrl.searchParams.get('tl'),
+        signal: options.signal,
+        released: false,
+        startedAt: Date.now(),
+      };
       requests.push(request);
       active++;
       maximum = Math.max(maximum, active);
@@ -1206,26 +1268,48 @@ describe('Page → Google Classic bounded physical concurrency', () => {
     expect(queueManager.getQueueStatus('GoogleTranslate').total).toBe(0);
   });
 
-  it('keeps one AUTO owner and serially hands off an unresolved language pair', async () => {
+  it('preserves AUTO per batch in parallel without redundant detection when browser detection is unreliable', async () => {
     settings.detectionResult = {
       isReliable: false,
       languages: [{ language: 'en', percentage: 50 }],
     };
     const provider = await engine.getProvider();
     const translate = vi.spyOn(provider, 'translate');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const pages = [
       pageRequest(0, 'An ambiguous sample.', 'auto'),
       pageRequest(1, 'Another ambiguous sample.', 'auto'),
     ];
-    await pumpUntil(() => requests.length === 1, 'only the AUTO owner should call the provider while the pair is unresolved');
-    expect(translate).toHaveBeenCalledTimes(1);
-    expect(translate.mock.calls[0][1]).toBe('auto');
-    requests[0].release();
-    await pumpUntil(() => requests.length === 2, 'a waiter should dispatch after the owner response resolves the pair');
-    expect(translate.mock.calls[1][1]).toBe('auto');
-    requests[1].release();
+    await pumpUntil(() => requests.length === 2, 'unresolved AUTO batches should dispatch independently without serialization');
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(translate.mock.calls.map(call => call[1])).toEqual(['auto', 'auto']);
+    expect(requests.map(request => request.sl)).toEqual(['auto', 'auto']);
+    expect(detections).toHaveBeenCalledTimes(2);
+    requests.forEach(request => request.release());
     expect((await Promise.all(pages)).every(result => result.success)).toBe(true);
-    expect(maximum).toBe(1);
+    expect(maximum).toBe(2);
+    expect(providerState.activeRequests).toBe(0);
+  });
+
+  it('prevents sequential Google Classic Page AUTO batches from inheriting an earlier batch language across scripts', async () => {
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
+    const sequence = [
+      { text: 'English header text on a multilingual page.', expectedSl: 'en' },
+      { text: 'متن فارسی در ادامه همان صفحه باید با AUTO ارسال شود.', expectedSl: 'auto' },
+      { text: '同じページの日本語セクションです。', expectedSl: 'ja' },
+      { text: 'Раздел на русском языке на той же странице.', expectedSl: 'ru' },
+    ];
+
+    for (let index = 0; index < sequence.length; index++) {
+      const pending = pageRequest(index, sequence[index].text, 'auto', 'fa');
+      await pumpUntil(() => requests.length === index + 1, `batch ${index} should reach Google Classic`);
+      expect(requests[index].sl).toBe(sequence[index].expectedSl);
+      expect(requests[index].tl).toBe('fa');
+      requests[index].release();
+      expect((await pending).success).toBe(true);
+    }
+
+    expect(detections).toHaveBeenCalledTimes(sequence.length);
     expect(providerState.activeRequests).toBe(0);
   });
 
@@ -1472,18 +1556,18 @@ describe('Page → YandexTranslateProvider bounded physical concurrency', () => 
     expect(queueManager.getQueueStatus('YandexTranslate::parallel').total).toBe(0);
   });
 
-  it('serializes unresolved AUTO batches behind the owner and settles waiter after resolution', async () => {
+  it('dispatches unresolved AUTO batches independently in parallel without redundant detection', async () => {
     settings.detectionResult = { isReliable: false, languages: [{ language: 'en', percentage: 50 }] };
     const provider = await engine.getProvider();
     const translate = vi.spyOn(provider, 'translate');
+    const detections = vi.spyOn(LanguageDetectionService, 'detectDetailed');
     const pages = [pageRequest(0, 'auto'), pageRequest(1, 'auto')];
-    await pumpUntil(() => requests.length === 1);
-    expect(translate).toHaveBeenCalledTimes(1);
-    expect(translate.mock.calls[0][1]).toBe('auto');
-    requests[0].release();
     await pumpUntil(() => requests.length === 2);
-    expect(translate.mock.calls[1][1]).toBe('auto');
-    requests[1].release();
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(translate.mock.calls.map(call => call[1])).toEqual(['auto', 'auto']);
+    expect(requests.map(request => request.lang)).toEqual(['fa', 'fa']);
+    expect(detections).toHaveBeenCalledTimes(2);
+    requests.forEach(request => request.release());
     expect((await Promise.all(pages)).every(result => result.success)).toBe(true);
     expect(providerState.activeRequests).toBe(0);
   });
@@ -1590,16 +1674,17 @@ describe('Page → YandexTranslateProvider bounded physical concurrency', () => 
     expect(queueManager.getQueueStatus('YandexTranslate::parallel').total).toBe(0);
   });
 
-  it('cancels an unresolved AUTO waiter while the owner is awaiting transport', async () => {
+  it('cancels a queued unresolved AUTO batch while its sibling is awaiting transport', async () => {
+    providerState.config.maxConcurrent = 1;
     settings.detectionResult = { isReliable: false, languages: [{ language: 'en', percentage: 50 }] };
-    const owner = pageRequest(0, 'auto');
-    const waiter = pageRequest(1, 'auto');
+    const first = pageRequest(0, 'auto');
+    const second = pageRequest(1, 'auto');
     await pumpUntil(() => requests.length === 1);
     controllers.get('yandex-page-1').abort('user-cancelled');
-    expect((await waiter).success).toBe(false);
+    expect((await second).success).toBe(false);
     expect(requests).toHaveLength(1);
     requests[0].release();
-    expect((await owner).success).toBe(true);
+    expect((await first).success).toBe(true);
     expect(requests).toHaveLength(1);
     expect(providerState.activeRequests).toBe(0);
     await pumpUntil(() => queueManager.getQueueStatus('YandexTranslate::parallel').total === 0);
@@ -1719,9 +1804,16 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
     releases = [];
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    proxyManager.fetch.mockImplementation(async (_url, options) => {
+    proxyManager.fetch.mockImplementation(async (url, options) => {
+      const parsedUrl = new URL(url);
       const source = new URLSearchParams(options.body).get('q');
-      const record = { source, start: Date.now(), end: null };
+      const record = {
+        source,
+        sl: parsedUrl.searchParams.get('sl'),
+        tl: parsedUrl.searchParams.get('tl'),
+        start: Date.now(),
+        end: null,
+      };
       attempts.push(record);
       active++;
       maximum = Math.max(maximum, active);
@@ -1751,15 +1843,17 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
     vi.useRealTimers();
   });
 
-  const pageRequest = (messageId, { sessionId = 'google-page-session', sourceLanguage = 'en', text = messageId } = {}) => coordinator.processRequest({
+  const pageRequest = (messageId, { sessionId = 'google-page-session', sourceLanguage = 'en', targetLanguage = 'ja', text = messageId, texts } = {}) => coordinator.processRequest({
     mode: TranslationMode.Page,
     messageId,
     data: {
       provider: 'googlev2',
       sessionId,
       sourceLanguage,
-      targetLanguage: 'ja',
-      text: JSON.stringify([{ id: messageId, text }]),
+      targetLanguage,
+      text: JSON.stringify(texts
+        ? texts.map((value, idx) => ({ id: `${messageId}-${idx}`, text: value }))
+        : [{ id: messageId, text }]),
     },
   }, { translationEngine: engine });
 
@@ -1771,11 +1865,8 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
     expect(predicate(), JSON.stringify({
       active,
       maximum,
-      attempts: attempts.map(attempt => ({ source: attempt.source, end: attempt.end })),
+      attempts: attempts.map(attempt => ({ source: attempt.source, sl: attempt.sl, tl: attempt.tl, end: attempt.end })),
       providerActiveRequests: providerState.activeRequests,
-      sourceResolvers: [...coordinator.pageSourceResolvers.entries()].map(([key, state]) => ({
-        key, source: state.effectiveSourceLanguage, target: state.effectiveTargetLanguage,
-      })),
     })).toBe(true);
   };
 
@@ -1946,28 +2037,101 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
     expect(attempts.every(attempt => attempt.source === attempts[0].source)).toBe(true);
   });
 
-  it('keeps unresolved AUTO sibling batches behind the first Google V2 provider batch', async () => {
+  it('keeps sequential Google V2 Page AUTO batches scoped to each batch (live audit: English then Persian)', async () => {
+    const detection = vi.spyOn(LanguageDetectionService, 'detectDetailed');
+    const sessionId = 'google-v2-live-audit';
+
+    const englishBatch = pageRequest('audit-en', {
+      sessionId,
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      text: 'This English batch resolves to English into Persian.',
+    });
+    await pumpUntil(() => attempts.length === 1);
+    expect(attempts[0]).toMatchObject({ sl: 'en', tl: 'fa' });
+    releases[0]();
+    expect((await englishBatch).success).toBe(true);
+
+    const persianBatch = pageRequest('audit-fa', {
+      sessionId,
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      text: 'این متن فارسی در همان نشست نباید زبان مبدا انگلیسی را به ارث ببرد.',
+    });
+    await pumpUntil(() => attempts.length === 2);
+    expect(attempts[1]).toMatchObject({ sl: 'auto', tl: 'fa' });
+    releases[1]();
+    expect((await persianBatch).success).toBe(true);
+
+    const japaneseBatch = pageRequest('audit-ja', {
+      sessionId,
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      text: '同じページの日本語テキストは日本語として解決されます。',
+    });
+    await pumpUntil(() => attempts.length === 3);
+    expect(attempts[2]).toMatchObject({ sl: 'ja', tl: 'fa' });
+    releases[2]();
+    expect((await japaneseBatch).success).toBe(true);
+
+    expect(detection).toHaveBeenCalledTimes(3);
+    expect(providerState.activeRequests).toBe(0);
+  });
+
+  it('resolves concurrent Google V2 Page AUTO batches independently across scripts, mixed batches, and uncertain detection', async () => {
+    providerState.config.maxConcurrent = 6;
+    settings.detectionResult = text => {
+      if (text.includes('ambiguous')) {
+        return { isReliable: false, languages: [{ language: 'en', percentage: 55 }, { language: 'de', percentage: 45 }] };
+      }
+      if (/[\u0400-\u04ff]/.test(text)) return { isReliable: true, languages: [{ language: 'ru', percentage: 100 }] };
+      if (/[\u0900-\u097f]/.test(text)) return { isReliable: true, languages: [{ language: 'hi', percentage: 100 }] };
+      if (/[\u0600-\u06ff]/.test(text)) return { isReliable: true, languages: [{ language: 'fa', percentage: 100 }] };
+      return { isReliable: true, languages: [{ language: 'en', percentage: 100 }] };
+    };
+    const detection = vi.spyOn(LanguageDetectionService, 'detectDetailed');
+    const sessionId = 'google-v2-concurrent-multi';
+    const requests = [
+      pageRequest('multi-en', { sessionId, sourceLanguage: 'auto', targetLanguage: 'fa', text: 'English concurrent section' }),
+      pageRequest('multi-fa', { sessionId, sourceLanguage: 'auto', targetLanguage: 'fa', text: 'بخش همزمان فارسی در همین صفحه' }),
+      pageRequest('multi-ru', { sessionId, sourceLanguage: 'auto', targetLanguage: 'fa', text: 'Параллельный раздел на русском языке' }),
+      pageRequest('multi-hi', { sessionId, sourceLanguage: 'auto', targetLanguage: 'fa', text: 'यह हिंदी भाषा का अनुभाग है' }),
+      pageRequest('multi-mixed', { sessionId, sourceLanguage: 'auto', targetLanguage: 'fa', texts: ['English line', 'خط فارسی'] }),
+      pageRequest('multi-uncertain', { sessionId, sourceLanguage: 'auto', targetLanguage: 'fa', text: 'ambiguous text sample' }),
+    ];
+
+    await pumpUntil(() => attempts.length === 6);
+    expect(maximum).toBe(6);
+    expect(detection).toHaveBeenCalledTimes(6);
+
+    const byPrefix = prefix => attempts.find(attempt => attempt.source.includes(prefix));
+    expect(byPrefix('English concurrent')).toMatchObject({ sl: 'en', tl: 'fa' });
+    expect(byPrefix('بخش همزمان فارسی')).toMatchObject({ sl: 'auto', tl: 'fa' });
+    expect(byPrefix('Параллельный раздел')).toMatchObject({ sl: 'ru', tl: 'fa' });
+    expect(byPrefix('यह हिंदी भाषा')).toMatchObject({ sl: 'hi', tl: 'fa' });
+    expect(byPrefix('English line')).toMatchObject({ sl: 'auto', tl: 'fa' });
+    expect(byPrefix('ambiguous text')).toMatchObject({ sl: 'auto', tl: 'fa' });
+
+    releases.forEach(release => release());
+    await pumpUntil(() => providerState.activeRequests === 0);
+    const results = await Promise.all(requests);
+    expect(results.every(result => result.success)).toBe(true);
+  });
+
+  it('preserves AUTO without serialization or redundant detection when local detection is unknown or insufficient', async () => {
     const detection = vi.spyOn(LanguageDetectionService, 'detectDetailed')
-      .mockResolvedValueOnce({ language: null, confidence: 'unknown', provenance: 'unknown', reliable: false })
-      .mockResolvedValue({ language: 'en', confidence: 'high', provenance: 'statistical', reliable: true });
-    const finalizePair = vi.spyOn(coordinator, '_finalizePageSourceResolution');
+      .mockResolvedValue({ language: null, confidence: 'unknown', provenance: 'unknown', reliable: false });
     const requests = [
       pageRequest('auto-first', { sourceLanguage: 'auto', text: 'x' }),
       pageRequest('auto-sibling-1', { sourceLanguage: 'auto', text: 'y' }),
       pageRequest('auto-sibling-2', { sourceLanguage: 'auto', text: 'z' }),
     ];
 
-    await pumpUntil(() => attempts.length === 1);
-    expect(attempts[0].source).toBe('x');
-    expect(providerState.activeRequests).toBe(1);
-    releases[0]();
     await pumpUntil(() => attempts.length === 3);
-    expect(detection).toHaveBeenCalledTimes(2);
-    expect(finalizePair).toHaveBeenCalledWith(expect.any(String), expect.anything(), expect.objectContaining({
-      sourceLanguage: 'en', targetLanguage: 'ja',
-    }));
+    expect(attempts.map(attempt => attempt.sl)).toEqual(['auto', 'auto', 'auto']);
+    expect(detection).toHaveBeenCalledTimes(3);
 
-    releases.slice(1).forEach(release => release());
+    releases.forEach(release => release());
     await pumpUntil(() => providerState.activeRequests === 0);
     const results = await Promise.all(requests);
     expect(results.map(result => JSON.parse(result.translatedText))).toEqual([
@@ -1975,6 +2139,40 @@ describe('Page → GoogleTranslateV2Provider physical concurrency', () => {
       [{ id: 'auto-sibling-1', text: 'translated:y' }],
       [{ id: 'auto-sibling-2', text: 'translated:z' }],
     ]);
+  });
+
+  it('incurs zero detection calls for explicit source language and exactly one call per AUTO batch across 20 batches', async () => {
+    providerState.config.maxConcurrent = 6;
+    const detection = vi.spyOn(LanguageDetectionService, 'detectDetailed');
+
+    // Explicit source: 0 detection calls
+    const explicitBatch = pageRequest('explicit-0', { sourceLanguage: 'de', targetLanguage: 'fa', text: 'Hallo Welt aus Berlin' });
+    await pumpUntil(() => attempts.length === 1);
+    expect(attempts[0]).toMatchObject({ sl: 'de', tl: 'fa' });
+    expect(detection).not.toHaveBeenCalled();
+    releases[0]();
+    expect((await explicitBatch).success).toBe(true);
+
+    // 20 AUTO batches: exactly 20 detection calls (1 per batch, 0 redundant ProviderCoordinator calls)
+    const batchCount = 20;
+    const pending = Array.from({ length: batchCount }, (_, idx) => pageRequest(`perf-${idx}`, {
+      sessionId: 'perf-session',
+      sourceLanguage: 'auto',
+      targetLanguage: 'fa',
+      text: idx % 2 === 0 ? `English benchmark batch number ${idx}` : `متن فارسی آزمون کارایی شماره ${idx}`,
+    }));
+    while (attempts.length < 1 + batchCount) {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+      while (releases.length > 1) releases.pop()();
+    }
+    while (releases.length > 0) releases.pop()();
+    const results = await Promise.all(pending);
+    expect(results.every(result => result.success)).toBe(true);
+    expect(detection).toHaveBeenCalledTimes(batchCount);
+    expect(attempts.slice(1).filter(attempt => attempt.sl === 'en')).toHaveLength(batchCount / 2);
+    expect(attempts.slice(1).filter(attempt => attempt.sl === 'auto')).toHaveLength(batchCount / 2);
+    expect(providerState.activeRequests).toBe(0);
   });
 
   it('cancels queued Google V2 parallel work without taking or leaking a physical slot', async () => {
@@ -2260,7 +2458,6 @@ describe('Page → DeepLTranslateProvider bounded physical concurrency', () => {
     expect(active).toBe(0);
     expect(providerState.activeRequests).toBe(0);
     expect(queueManager.getQueueStatus('DeepLTranslate::parallel').total).toBe(0);
-    expect(coordinator.pageSourceResolvers.has('deepl-independent-auto-session')).toBe(false);
     expect(engine.lifecycleRegistry.unregisterRequest).toHaveBeenCalledTimes(3);
   });
 
