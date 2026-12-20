@@ -1,4 +1,4 @@
-import { isCustom400ProbeWindowRequest, selectResolvedCustom400Batch, validateCustom400Evidence } from '../resilience-probes.mjs';
+import { isConcreteBatchResolution, isCustom400ProbeWindowRequest, selectResolvedCustom400Batch, validateCustom400Evidence } from '../resilience-probes.mjs';
 import { fulfillPausedFetch } from '../network-interception.mjs';
 
 export function createCustom400Protocol() {
@@ -29,22 +29,27 @@ export function recordCustom400FailedTargetDOM(protocol, evidence) {
 
 export async function armCustom400({ protocol, resilienceEvidence, initialIds, sessionId, chrome, workerSession, pageSession, contentContext, evaluate, until, now }) {
   const armed = await until(async () => {
-    const [resources, pageState] = await Promise.all([
+    const [snapshot, pageState] = await Promise.all([
       evaluate(chrome, workerSession,
-        `globalThis.__pageTranslationBenchmark.resourceSnapshot([], [${JSON.stringify(sessionId)}])`, undefined, false),
+        `globalThis.__pageTranslationBenchmark.cancellationSnapshot(${JSON.stringify(sessionId)})`, undefined, false),
       evaluate(chrome, pageSession, 'window.__pageTranslationBenchmark.pageSessionSnapshot()', contentContext, false),
     ]);
-    const resolver = resources?.sourceResolvers?.[sessionId];
-    if (!resolver?.present || resolver.resolutionPending !== false
-        || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-        || !resolver.effectiveTargetLanguage || pageState?.translationSessionId !== sessionId) return null;
-    return { resolver, pageState };
+    const resolvedRoot = (snapshot?.providerRoots ?? []).find(root => root.sessionId === sessionId && isConcreteBatchResolution(root));
+    if (!resolvedRoot || pageState?.translationSessionId !== sessionId) return null;
+    return {
+      batchResolution: {
+        messageId: resolvedRoot.messageId ?? null,
+        sourceLanguage: resolvedRoot.sourceLanguage,
+        targetLanguage: resolvedRoot.targetLanguage,
+      },
+      pageState,
+    };
   }, 60_000);
   protocol.armed = true;
   protocol.armedWallMs = now();
   protocol.initialTargetIds = [...initialIds];
   resilienceEvidence.arm = {
-    atWallMs: now(), sessionId, resolver: armed.resolver,
+    atWallMs: now(), sessionId, batchResolution: armed.batchResolution,
     pageTranslationSessionId: armed.pageState.translationSessionId, initialAcceptedTargetIds: initialIds,
   };
   protocol.evidence.arm = resilienceEvidence.arm;
@@ -59,18 +64,15 @@ export async function executeCustom400({
   if (consider400) protocol.considered = true;
   const networkId = event.params.networkId ?? null;
   const startedWallMs = providerNetworkEvents.get(`${event.sessionId}:${networkId}`)?.wallTime ?? null;
-  const resources = await evaluate(chrome, workerSession,
-    `globalThis.__pageTranslationBenchmark.resourceSnapshot([], [${JSON.stringify(sessionId)}])`, undefined, false);
   const snapshot = await evaluate(chrome, workerSession,
     'globalThis.__pageTranslationBenchmark.cancellationSnapshot()', undefined, false);
-  const resolver = resources?.sourceResolvers?.[sessionId];
   const targetIds = texts.map(text => fixtureConfig.targets.find(target => target.source === text)?.id ?? null);
   const selection = consider400 ? selectResolvedCustom400Batch({
     request: {
       networkId, sessionId, texts, targetIds,
       physicalStartedWallMs: Number.isFinite(startedWallMs) ? startedWallMs : requestRecord.startedAt,
     },
-    classification, resolver, roots: snapshot?.providerRoots ?? [],
+    classification, roots: snapshot?.providerRoots ?? [],
     failedCount: protocol.injected ? 1 : 0, initialTargetIds: protocol.initialTargetIds,
     armedWallMs: protocol.armedWallMs,
   }) : { selected: false, reason: 'request-started-before-arm' };

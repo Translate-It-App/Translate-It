@@ -16,7 +16,7 @@ import { createGoogleV2_503Evidence, executeGoogleV2_503, finalizeGoogleV2_503Ev
 import { createGoogleV2TimeoutProtocol, armGoogleV2Timeout, executeGoogleV2Timeout, collectGoogleV2TimeoutEvidence, recordGoogleTimeoutFailedTargetDOM, validateGoogleV2TimeoutEvidence } from './resilience/googlev2-timeout.mjs';
 import { createCustom429Protocol, armCustom429, claimCustom429Request, executeCustom429Request, collectCustom429Evidence, validateCustom429ProbeEvidence } from './resilience/custom-429.mjs';
 import { createCustom400Protocol, armCustom400, executeCustom400, collectCustom400Evidence, recordCustom400PreRestorePreArmDrain, recordCustom400FailedTargetDOM, validateCustom400ProbeEvidence } from './resilience/custom-400.mjs';
-import { createCustomCancellationProtocol, awaitConcreteCustomCancellationResolver, armCustomCancellation, admitCustomCancellationRequest, executeCustomCancellation, captureCustomCancellationPreRestore, collectCustomCancellationEvidence, validateCustomCancellationProbeEvidence } from './resilience/custom-cancellation.mjs';
+import { createCustomCancellationProtocol, awaitConcreteCustomCancellationBatch, armCustomCancellation, admitCustomCancellationRequest, executeCustomCancellation, captureCustomCancellationPreRestore, collectCustomCancellationEvidence, validateCustomCancellationProbeEvidence } from './resilience/custom-cancellation.mjs';
 import { createGeminiStructuredRecoveryEvidence, executeGeminiStructuredRecovery, collectGeminiStructuredRecoveryEvidence, validateGeminiStructuredRecoveryEvidence } from './resilience/gemini-structured-recovery.mjs';
 import { runCancellationProbe } from './cancellation-runner.mjs';
 import { cleanupStaleSuccessProbe, runStaleSuccessProbe } from './stale-success-runner.mjs';
@@ -999,11 +999,11 @@ export async function runTrial({ mode, scenario, ordinal, globalRunOrder, phase,
     if (!trial.effectiveSettingsValidation.ok) throw new Error(trial.effectiveSettingsValidation.issues.join('; '));
     if (fixtureConfig.scenario === 'scroll-through' && !staleSuccessProbe) {
       const initialIds = fixtureConfig.scrollBands[0].ids;
-      const customCancellationResources = customCancellationProtocol
-        ? await awaitConcreteCustomCancellationResolver({
+      const customCancellationBatch = customCancellationProtocol
+        ? await awaitConcreteCustomCancellationBatch({
           sessionId,
-          readResources: () => evaluate(chrome, workerSession,
-            `globalThis.__pageTranslationBenchmark.resourceSnapshot([], [${JSON.stringify(sessionId)}])`, undefined, false),
+          readSnapshot: () => evaluate(chrome, workerSession,
+            `globalThis.__pageTranslationBenchmark.cancellationSnapshot(${JSON.stringify(sessionId)})`, undefined, false),
           until,
         })
         : null;
@@ -1020,7 +1020,7 @@ export async function runTrial({ mode, scenario, ordinal, globalRunOrder, phase,
       }
       if (customCancellationProtocol) {
         armCustomCancellation({
-          protocol: customCancellationProtocol, sessionId, resolver: customCancellationResources?.sourceResolvers?.[sessionId],
+          protocol: customCancellationProtocol, sessionId, batchResolution: customCancellationBatch,
           initialIds, fixtureConfig, now,
         });
       }
@@ -2436,8 +2436,6 @@ const resourceValidation = validateRuntimeResources(resources, { terminalMessage
         const activeRate = resources.rateLimit
           ? Object.values(resources.rateLimit).reduce((total, state) =>
             total + (state.activeRequests ?? 0) + (state.queuedRequests ?? 0) + (state.isProcessingQueue ? 1 : 0), 0) : null;
-        const activeResolvers = resources.sourceResolvers
-          ? Object.values(resources.sourceResolvers).filter(state => state?.present !== false).length : null;
         const activeScheduler = pageScheduler ? (pageScheduler.queueIds?.length ?? 0)
           + (pageScheduler.activeFlushes ?? 0) + (pageScheduler.pendingSettlementCount ?? 0)
           + Number(pageScheduler.managerTranslating === true)
@@ -2473,7 +2471,6 @@ const resourceValidation = validateRuntimeResources(resources, { terminalMessage
           resourceSnapshot: {
             'QueueManager': { active: activeQueue, history: history.operations },
             'RateLimitManager': { active: activeRate, history: history.operations },
-            'source resolver': { active: activeResolvers, history: sessionIds.length },
             'lifecycle registry': { active: count(resources.lifecycle?.activeIds), history: history.operations },
             'scheduler': { active: activeScheduler, history: history.schedulerBatches },
             'active promises': { active: activePromises, history: history.roots + history.operations },

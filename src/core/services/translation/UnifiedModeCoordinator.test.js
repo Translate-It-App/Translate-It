@@ -392,16 +392,23 @@ describe('UnifiedModeCoordinator', () => {
     });
   });
 
-  describe('per-session auto source-language resolution', () => {
-    function pageBatchRequest({ sessionId, messageId, sourceLanguage, provider = 'google' }) {
+  describe('per-batch Page AUTO source-language resolution', () => {
+    function pageBatchRequest({
+      sessionId = 's1',
+      messageId,
+      sourceLanguage,
+      targetLanguage = 'fa',
+      provider = 'google',
+      items = [{ text: 'p1' }, { text: 'p2' }],
+    }) {
       return {
         mode: TranslationMode.Page,
         messageId,
         sessionId,
         data: {
-          text: JSON.stringify([{ text: 'p1' }, { text: 'p2' }]),
+          text: JSON.stringify(items),
           provider,
-          targetLanguage: 'fa',
+          targetLanguage,
           ...(sourceLanguage ? { sourceLanguage } : {})
         }
       };
@@ -416,18 +423,19 @@ describe('UnifiedModeCoordinator', () => {
       return { promise, resolve, reject };
     }
 
-    // Records each provider source argument and holds its response promise so
-    // tests can orchestrate the exact resolution timing of concurrent batches.
-    function deferredProvider() {
+    function deferredProvider({ isAI = false } = {}) {
       return {
+        constructor: { isAI },
         sources: [],
         targets: [],
         options: [],
+        payloads: [],
         pending: [],
-        translate() {
-          this.sources.push(arguments[1]);
-          this.targets.push(arguments[2]);
-          this.options.push(arguments[3]);
+        translate(payload, source, target, options) {
+          this.payloads.push(payload);
+          this.sources.push(source);
+          this.targets.push(target);
+          this.options.push(options);
           const next = deferred();
           this.pending.push(next);
           return next.promise;
@@ -443,682 +451,394 @@ describe('UnifiedModeCoordinator', () => {
       };
     }
 
-    // Deterministic concurrency oracle: counts how many batches acquired the
-    // per-session resolution slot, guaranteeing waiters are seated before tests
-    // force a resolution outcome instead of racing against async startup.
-    function spyAcquires(coordinator, sessionIds) {
-      const original = coordinator._acquirePageSourceResolution.bind(coordinator);
-      const counts = new Map(sessionIds.map(key => [key, 0]));
-      coordinator._acquirePageSourceResolution = (...args) => {
-        const outcome = original(...args);
-        if (counts.has(args[0])) counts.set(args[0], counts.get(args[0]) + 1);
-        return outcome;
-      };
-      return {
-        countAt: (key) => counts.get(key) || 0,
-        restore: () => { coordinator._acquirePageSourceResolution = original; }
-      };
-    }
+    describe('Per-item AUTO capability providers', () => {
+      it.each(['edge', 'deepl'])(
+        'dispatches concurrent %s Page AUTO batches without local source resolution',
+        async (providerName) => {
+          const provider = deferredProvider();
+          mockEngine.getProvider.mockResolvedValue(provider);
 
-    async function waitForAcquires(spy, key, count) {
-      for (let i = 0; i < 400 && spy.countAt(key) < count; i++) {
-        await flush();
-      }
-      expect(spy.countAt(key)).toBe(count);
-      await flush();
-    }
+          const batches = ['m1', 'm2'].map(messageId => coordinator.processRequest(
+            pageBatchRequest({ sessionId: `${providerName}-auto`, messageId, provider: providerName }),
+            { translationEngine: mockEngine }
+          ));
 
-    describe('Concurrency race', () => {
-      it('dispatches concurrent DeepL Page AUTO batches without session source resolution', async () => {
+          await vi.waitFor(() => expect(provider.sources).toEqual(['auto', 'auto']));
+          expect(provider.targets).toEqual(['fa', 'fa']);
+          expect(provider.options.every(options => options.languagePairResolved === undefined)).toBe(true);
+          expect(provider.options.every(options => options.mixedLanguageRisk === undefined)).toBe(true);
+          expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+
+          provider.pending.forEach(pending => pending.resolve(provider.success('en')));
+          const results = await Promise.all(batches);
+          expect(results.every(result => result.success)).toBe(true);
+        }
+      );
+    });
+
+    describe('Sequential and concurrent multilingual batches', () => {
+      it('resolves sequential batches independently across different languages and scripts without inheriting earlier batches', async () => {
         const provider = deferredProvider();
         mockEngine.getProvider.mockResolvedValue(provider);
+        const batchPlan = [
+          {
+            messageId: 'seq-en',
+            items: [{ text: 'First English section on the page.' }],
+            resolution: { canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fa', mixedLanguageRisk: false },
+            expectedSource: 'en',
+          },
+          {
+            messageId: 'seq-fa',
+            items: [{ text: 'بخش دوم به زبان فارسی در همان صفحه است.' }],
+            resolution: { canBypassSequentialGate: false, effectiveSourceLanguage: 'auto', effectiveTargetLanguage: 'fa', mixedLanguageRisk: false },
+            expectedSource: 'auto',
+          },
+          {
+            messageId: 'seq-ja',
+            items: [{ text: '同じページの日本語セクションです。' }],
+            resolution: { canBypassSequentialGate: true, effectiveSourceLanguage: 'ja', effectiveTargetLanguage: 'fa', mixedLanguageRisk: false },
+            expectedSource: 'ja',
+          },
+          {
+            messageId: 'seq-ru',
+            items: [{ text: 'Четвертый раздел страницы на русском языке.' }],
+            resolution: { canBypassSequentialGate: true, effectiveSourceLanguage: 'ru', effectiveTargetLanguage: 'fa', mixedLanguageRisk: false },
+            expectedSource: 'ru',
+          },
+        ];
 
-        const batches = ['m1', 'm2'].map(messageId => coordinator.processRequest(
-          pageBatchRequest({ sessionId: 'deepl-auto', messageId, provider: 'deepl' }),
-          { translationEngine: mockEngine }
-        ));
+        for (let index = 0; index < batchPlan.length; index++) {
+          const step = batchPlan[index];
+          resolveOperationSourceLanguage.mockResolvedValueOnce(step.resolution);
+          const pending = coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'multilingual-seq', messageId: step.messageId, provider: 'googlev2', items: step.items }),
+            { translationEngine: mockEngine }
+          );
+          await vi.waitFor(() => expect(provider.pending).toHaveLength(index + 1));
+          expect(provider.sources[index]).toBe(step.expectedSource);
+          expect(provider.targets[index]).toBe('fa');
+          expect(provider.options[index].languagePairResolved).toBe(true);
+          provider.pending[index].resolve({ translatedText: [`translated-${index}`], sourceLanguage: step.expectedSource, targetLanguage: 'fa' });
+          expect((await pending).success).toBe(true);
+        }
 
-        await vi.waitFor(() => expect(provider.sources).toEqual(['auto', 'auto']));
-        expect(provider.targets).toEqual(['fa', 'fa']);
-        expect(provider.options.every(options => options.languagePairResolved === undefined)).toBe(true);
-        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
-
-        provider.pending.forEach(pending => pending.resolve(provider.success('en')));
-        await Promise.all(batches);
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
+        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(batchPlan.length);
+        expect(provider.sources).toEqual(['en', 'auto', 'ja', 'ru']);
       });
 
-      it('resolves one local operation sample before dispatch and releases all same-session batches', async () => {
-        const provider = deferredProvider();
-        const detection = deferred();
-        resolveOperationSourceLanguage.mockReturnValue(detection.promise);
+      it('resolves concurrent multilingual batches independently without serialization or cross-batch leakage', async () => {
+        const provider = deferredProvider({ isAI: true });
+        const detections = new Map([
+          ['en-batch', deferred()],
+          ['de-batch', deferred()],
+          ['ko-batch', deferred()],
+          ['mixed-batch', deferred()],
+        ]);
+        resolveOperationSourceLanguage.mockImplementation(({ items }) => detections.get(items[0].id).promise);
         mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
 
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 's1', 2);
+        const requests = [
+          coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'concurrent-multi', messageId: 'c1', provider: 'openai', targetLanguage: 'es', items: [{ id: 'en-batch', text: 'English section' }] }),
+            { translationEngine: mockEngine }
+          ),
+          coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'concurrent-multi', messageId: 'c2', provider: 'openai', targetLanguage: 'es', items: [{ id: 'de-batch', text: 'Deutscher Abschnitt' }] }),
+            { translationEngine: mockEngine }
+          ),
+          coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'concurrent-multi', messageId: 'c3', provider: 'openai', targetLanguage: 'es', items: [{ id: 'ko-batch', text: '한국어 섹션' }] }),
+            { translationEngine: mockEngine }
+          ),
+          coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'concurrent-multi', messageId: 'c4', provider: 'openai', targetLanguage: 'es', items: [{ id: 'mixed-batch', text: 'English 日本語' }] }),
+            { translationEngine: mockEngine }
+          ),
+        ];
 
+        await vi.waitFor(() => expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(4));
+        expect(provider.sources).toEqual([]);
+
+        // Resolve out of order to verify batches do not wait on an "owner" batch.
+        detections.get('ko-batch').resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'ko', effectiveTargetLanguage: 'es', mixedLanguageRisk: false });
+        detections.get('mixed-batch').resolve({ canBypassSequentialGate: false, effectiveSourceLanguage: 'auto', effectiveTargetLanguage: 'es', mixedLanguageRisk: true });
+        detections.get('de-batch').resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'de', effectiveTargetLanguage: 'es', mixedLanguageRisk: false });
+        detections.get('en-batch').resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'es', mixedLanguageRisk: false });
+
+        await vi.waitFor(() => expect(provider.pending).toHaveLength(4));
+        expect(provider.sources).toEqual(['ko', 'auto', 'de', 'en']);
+        expect(provider.targets).toEqual(['es', 'es', 'es', 'es']);
+        expect(provider.options.map(({ languagePairResolved }) => languagePairResolved)).toEqual([true, true, true, true]);
+        expect(provider.options.map(({ mixedLanguageRisk }) => mixedLanguageRisk)).toEqual([undefined, true, undefined, undefined]);
+        expect(provider.options.every(({ parallelExecution }) => parallelExecution === true)).toBe(true);
+
+        provider.pending.forEach((pending, idx) => pending.resolve({ translatedText: [`out-${idx}`], sourceLanguage: provider.sources[idx], targetLanguage: 'es' }));
+        const results = await Promise.all(requests);
+        expect(results.every(result => result.success)).toBe(true);
+      });
+
+      it('passes batch items, Page mode, provider name, and cancellation hook to OperationSourceLanguageResolver', async () => {
+        const provider = deferredProvider();
+        resolveOperationSourceLanguage.mockResolvedValue({
+          canBypassSequentialGate: true,
+          effectiveSourceLanguage: 'fr',
+          effectiveTargetLanguage: 'ja',
+          mixedLanguageRisk: false,
+        });
+        mockEngine.getProvider.mockResolvedValue(provider);
+
+        const items = [{ id: 'u1', text: 'Bonjour tout le monde' }, { id: 'u2', text: 'Merci beaucoup' }];
+        const pending = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 's-args', messageId: 'm-args', provider: 'yandex', targetLanguage: 'ja', items }),
+          { translationEngine: mockEngine }
+        );
+
+        await vi.waitFor(() => expect(provider.pending).toHaveLength(1));
         expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
         expect(resolveOperationSourceLanguage).toHaveBeenCalledWith(expect.objectContaining({
-          items: [{ text: 'p1' }, { text: 'p2' }],
+          items,
           sourceLanguage: 'auto',
           originalSourceLanguage: 'auto',
+          targetLanguage: 'ja',
           mode: TranslationMode.Page,
+          providerName: 'yandex',
+          supportsBilingual: true,
+          checkCancellation: expect.any(Function),
         }));
-        expect(provider.sources).toEqual([]);
+        expect(provider.sources).toEqual(['fr']);
+        expect(provider.targets).toEqual(['ja']);
+        expect(provider.options[0]).toMatchObject({ languagePairResolved: true, parallelExecution: true });
 
-        detection.resolve({
-          canBypassSequentialGate: true,
-          effectiveSourceLanguage: 'en',
-          effectiveTargetLanguage: 'ja',
-        });
-        await flush();
-        await flush();
-
-        expect(provider.sources).toEqual(['en', 'en']);
-        expect(provider.targets).toEqual(['ja', 'ja']);
-        expect(provider.options.map(({ languagePairResolved }) => languagePairResolved)).toEqual([true, true]);
-        expect(coordinator.pageSourceResolvers.get('s1')).toMatchObject({
-          effectiveSourceLanguage: 'en',
-          effectiveTargetLanguage: 'ja',
-        });
-
-        provider.pending.forEach(pending => pending.resolve(provider.success('en', 'en', 'ja')));
-        await Promise.all([owner, waiter]);
-        spy.restore();
+        provider.pending[0].resolve(provider.success('fr', 'fr', 'ja'));
+        expect((await pending).success).toBe(true);
       });
+    });
 
-      it('preserves a locally resolved target-changing bilingual pair for owner and waiter', async () => {
-        const provider = deferredProvider();
-        resolveOperationSourceLanguage.mockResolvedValue({
-          canBypassSequentialGate: true,
-          effectiveSourceLanguage: 'fa',
-          effectiveTargetLanguage: 'en',
-        });
+    describe('Mixed-language and uncertain detection preservation', () => {
+      it('keeps AUTO and forwards mixedLanguageRisk only for the mixed batch', async () => {
+        const provider = deferredProvider({ isAI: true });
         mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['bilingual']);
+        resolveOperationSourceLanguage
+          .mockResolvedValueOnce({
+            canBypassSequentialGate: false,
+            effectiveSourceLanguage: 'auto',
+            effectiveTargetLanguage: 'fa',
+            mixedLanguageRisk: true,
+            bypassReason: 'MIXED_LANGUAGE_RISK',
+          })
+          .mockResolvedValueOnce({
+            canBypassSequentialGate: true,
+            effectiveSourceLanguage: 'de',
+            effectiveTargetLanguage: 'fa',
+            mixedLanguageRisk: false,
+          });
 
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 'bilingual', messageId: 'b1' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 'bilingual', messageId: 'b2' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 'bilingual', 3);
-        await flush();
-        await flush();
+        const mixed = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'mixed-iso', messageId: 'm-mixed', provider: 'gemini' }),
+          { translationEngine: mockEngine }
+        );
+        const german = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'mixed-iso', messageId: 'm-de', provider: 'gemini' }),
+          { translationEngine: mockEngine }
+        );
 
-        expect(provider.sources).toEqual(['fa', 'fa']);
-        expect(provider.targets).toEqual(['en', 'en']);
-        expect(provider.options.map(({ languagePairResolved }) => languagePairResolved)).toEqual([true, true]);
-        provider.pending.forEach(pending => pending.resolve(provider.success('fa', 'fa', 'en')));
-        await Promise.all([owner, waiter]);
-        spy.restore();
+        await vi.waitFor(() => expect(provider.pending).toHaveLength(2));
+        expect(provider.sources).toEqual(['auto', 'de']);
+        expect(provider.options[0]).toMatchObject({ languagePairResolved: true, mixedLanguageRisk: true });
+        expect(provider.options[1].languagePairResolved).toBe(true);
+        expect(provider.options[1].mixedLanguageRisk).toBeUndefined();
+
+        provider.pending.forEach(pending => pending.resolve(provider.success('en')));
+        expect((await Promise.all([mixed, german])).every(result => result.success)).toBe(true);
       });
 
-      it('keeps local resolution isolated by session', async () => {
-        const providers = [deferredProvider(), deferredProvider()];
-        let detectionCalls = 0;
-        resolveOperationSourceLanguage.mockImplementation(async () => ({
-          canBypassSequentialGate: true,
-          effectiveSourceLanguage: ++detectionCalls === 1 ? 'en' : 'sv',
-          effectiveTargetLanguage: 'ja',
-        }));
-        mockEngine.getProvider.mockImplementation(async () => providers[mockEngine.getProvider.mock.calls.length - 1]);
-
-        const first = coordinator.processRequest(pageBatchRequest({ sessionId: 'session-a', messageId: 'sa' }), { translationEngine: mockEngine });
-        const second = coordinator.processRequest(pageBatchRequest({ sessionId: 'session-b', messageId: 'sb' }), { translationEngine: mockEngine });
-        await vi.waitFor(() => {
-          expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(2);
-          expect(providers.map(provider => provider.sources)).toEqual([['en'], ['sv']]);
-        });
-
-        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(2);
-        expect(providers.map(provider => provider.sources)).toEqual([['en'], ['sv']]);
-        providers.forEach(provider => provider.pending[0].resolve(provider.success('en')));
-        await Promise.all([first, second]);
-      });
-
-      it('does not dispatch or restore a session after clearing during local resolution', async () => {
-        const detection = deferred();
+      it.each([
+        ['non-concrete source with bypass flag', { canBypassSequentialGate: true, effectiveSourceLanguage: 'auto', effectiveTargetLanguage: 'ja', mixedLanguageRisk: false }],
+        ['mixed risk even if concrete source present', { canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'ja', mixedLanguageRisk: true }],
+        ['low confidence / gate denied', { canBypassSequentialGate: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'ja', mixedLanguageRisk: false }],
+        ['unknown language', { canBypassSequentialGate: false, effectiveSourceLanguage: 'auto', effectiveTargetLanguage: 'ja', mixedLanguageRisk: false }],
+      ])('preserves AUTO with languagePairResolved for %s', async (_label, candidate) => {
         const provider = deferredProvider();
-        resolveOperationSourceLanguage.mockReturnValue(detection.promise);
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['cleared']);
-        const pending = coordinator.processRequest(pageBatchRequest({ sessionId: 'cleared', messageId: 'clear-local' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 'cleared', 1);
-        coordinator.clearPageSourceLanguage('cleared');
-        await pending;
-        detection.resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'ja' });
-        await flush();
-
-        expect(mockEngine.getProvider.mock.results).toHaveLength(1);
-        expect(provider.sources).toEqual([]);
-        expect(coordinator.pageSourceResolvers.has('cleared')).toBe(false);
-        spy.restore();
-      });
-
-      it('ignores local completion after owner cancellation', async () => {
-        const detection = deferred();
-        const provider = deferredProvider();
-        const controller = new AbortController();
-        resolveOperationSourceLanguage.mockReturnValue(detection.promise);
-        mockEngine.getProvider.mockResolvedValue(provider);
-        mockEngine.lifecycleRegistry.registerRequest.mockReturnValue(controller);
-        const spy = spyAcquires(coordinator, ['cancel-local']);
-        const pending = coordinator.processRequest(pageBatchRequest({ sessionId: 'cancel-local', messageId: 'cancel-local' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 'cancel-local', 1);
-
-        controller.abort('user-cancelled');
-        await expect(pending).resolves.toMatchObject({ success: false });
-        detection.resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'ja' });
-        await flush();
-
-        expect(coordinator.pageSourceResolvers.get('cancel-local')).toMatchObject({
-          localResolutionAttempted: true,
-          effectiveSourceLanguage: null,
-        });
-        expect(provider.sources).toEqual([]);
-        spy.restore();
-      });
-
-      it('requires a concrete local pair before bypassing AUTO', async () => {
-        const provider = deferredProvider();
-        resolveOperationSourceLanguage.mockResolvedValue({
-          canBypassSequentialGate: true,
-          effectiveSourceLanguage: 'auto',
-          effectiveTargetLanguage: 'ja',
-        });
+        resolveOperationSourceLanguage.mockResolvedValue(candidate);
         mockEngine.getProvider.mockResolvedValue(provider);
 
-        const pending = coordinator.processRequest(pageBatchRequest({ sessionId: 'non-concrete', messageId: 'nc' }), { translationEngine: mockEngine });
-        await flush();
-        await flush();
+        const pending = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'uncertain', messageId: 'm-uncertain', targetLanguage: 'ja' }),
+          { translationEngine: mockEngine }
+        );
+
+        await vi.waitFor(() => expect(provider.pending).toHaveLength(1));
         expect(provider.sources).toEqual(['auto']);
-        expect(provider.options[0].languagePairResolved).toBeUndefined();
-        provider.pending[0].resolve(provider.success('en'));
-        await pending;
+        expect(provider.targets).toEqual(['ja']);
+        expect(provider.options[0].languagePairResolved).toBe(true);
+        if (candidate.mixedLanguageRisk) {
+          expect(provider.options[0].mixedLanguageRisk).toBe(true);
+        } else {
+          expect(provider.options[0].mixedLanguageRisk).toBeUndefined();
+        }
+
+        provider.pending[0].resolve(provider.success('auto', 'auto', 'ja'));
+        expect((await pending).success).toBe(true);
       });
 
-      it('aborts pending local resolution at the existing batch deadline', async () => {
+      it('falls back to AUTO when local resolution throws a non-abort error without failing the batch', async () => {
+        const provider = deferredProvider();
+        resolveOperationSourceLanguage.mockRejectedValueOnce(new Error('detector unavailable'));
+        mockEngine.getProvider.mockResolvedValue(provider);
+
+        const pending = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'detector-err', messageId: 'm-det-err', targetLanguage: 'fa' }),
+          { translationEngine: mockEngine }
+        );
+
+        await vi.waitFor(() => expect(provider.pending).toHaveLength(1));
+        expect(provider.sources).toEqual(['auto']);
+        expect(provider.targets).toEqual(['fa']);
+        expect(provider.options[0].languagePairResolved).toBe(true);
+
+        provider.pending[0].resolve(provider.success('en'));
+        expect((await pending).success).toBe(true);
+      });
+    });
+
+    describe('Recoverable failures, cancellation, and timeouts', () => {
+      it('isolates a recoverable provider failure to that batch without rejecting concurrent or subsequent batches', async () => {
+        const provider = deferredProvider();
+        resolveOperationSourceLanguage
+          .mockResolvedValueOnce({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fa', mixedLanguageRisk: false })
+          .mockResolvedValueOnce({ canBypassSequentialGate: true, effectiveSourceLanguage: 'ar', effectiveTargetLanguage: 'fa', mixedLanguageRisk: false })
+          .mockResolvedValueOnce({ canBypassSequentialGate: true, effectiveSourceLanguage: 'ja', effectiveTargetLanguage: 'fa', mixedLanguageRisk: false });
+        mockEngine.getProvider.mockResolvedValue(provider);
+
+        const failing = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'recoverable', messageId: 'm-fail' }),
+          { translationEngine: mockEngine }
+        );
+        const sibling = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'recoverable', messageId: 'm-ok' }),
+          { translationEngine: mockEngine }
+        );
+
+        await vi.waitFor(() => expect(provider.pending).toHaveLength(2));
+        expect(provider.sources).toEqual(['en', 'ar']);
+
+        provider.pending[0].reject(new Error('temporary network error'));
+        provider.pending[1].resolve(provider.success('ar'));
+
+        const [failResult, siblingResult] = await Promise.all([failing, sibling]);
+        expect(failResult.success).toBe(false);
+        expect(siblingResult.success).toBe(true);
+
+        const subsequent = coordinator.processRequest(
+          pageBatchRequest({ sessionId: 'recoverable', messageId: 'm-next' }),
+          { translationEngine: mockEngine }
+        );
+        await vi.waitFor(() => expect(provider.pending).toHaveLength(3));
+        expect(provider.sources).toEqual(['en', 'ar', 'ja']);
+        provider.pending[2].resolve(provider.success('ja'));
+        expect((await subsequent).success).toBe(true);
+      });
+
+      it.each(['user-cancelled', 'document-replaced'])(
+        'aborts only the cancelled batch during local detection (%s) without dispatching or affecting siblings',
+        async (reason) => {
+          const provider = deferredProvider();
+          const detections = [deferred(), deferred()];
+          resolveOperationSourceLanguage
+            .mockReturnValueOnce(detections[0].promise)
+            .mockReturnValueOnce(detections[1].promise);
+          mockEngine.getProvider.mockResolvedValue(provider);
+          const controllers = new Map();
+          mockEngine.lifecycleRegistry.registerRequest.mockImplementation(messageId => {
+            const controller = new AbortController();
+            controllers.set(messageId, controller);
+            return controller;
+          });
+
+          const cancelled = coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'cancel-local', messageId: 'c-0' }),
+            { translationEngine: mockEngine }
+          );
+          const healthy = coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'cancel-local', messageId: 'c-1' }),
+            { translationEngine: mockEngine }
+          );
+
+          await vi.waitFor(() => expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(2));
+          const signal = controllers.get('c-0').signal;
+          const removeListener = vi.spyOn(signal, 'removeEventListener');
+
+          controllers.get('c-0').abort(reason);
+          const cancelledResult = await cancelled;
+          expect(cancelledResult.success).toBe(false);
+          if (reason === 'document-replaced') expect(cancelledResult.suppressed).toBe(true);
+          else expect(cancelledResult.errorType).toBe(ErrorTypes.USER_CANCELLED);
+          expect(mockEngine.lifecycleRegistry.unregisterRequest).toHaveBeenCalledWith('c-0');
+          expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+
+          // Late resolution of the cancelled batch must not dispatch to the provider.
+          detections[0].resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fa' });
+          detections[1].resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'fr', effectiveTargetLanguage: 'fa' });
+          await vi.waitFor(() => expect(provider.pending).toHaveLength(1));
+          expect(provider.sources).toEqual(['fr']);
+
+          provider.pending[0].resolve(provider.success('fr'));
+          expect((await healthy).success).toBe(true);
+        }
+      );
+
+      it('aborts pending local resolution at the canonical batch deadline without dispatching on late settlement', async () => {
         vi.useFakeTimers();
         try {
           const detection = deferred();
           resolveOperationSourceLanguage.mockReturnValue(detection.promise);
           const provider = deferredProvider();
           mockEngine.getProvider.mockResolvedValue(provider);
-          const pending = coordinator.processRequest(pageBatchRequest({ sessionId: 'local-timeout', messageId: 'local-timeout' }), { translationEngine: mockEngine });
+
+          const pending = coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'local-timeout', messageId: 'local-timeout' }),
+            { translationEngine: mockEngine }
+          );
           const result = pending.then(value => value);
           for (let index = 0; index < 20 && !resolveOperationSourceLanguage.mock.calls.length; index++) {
             await Promise.resolve();
           }
           expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
+
           await vi.advanceTimersByTimeAsync(TRANSLATION_BATCH_EXECUTION_TIMEOUT_MS);
-          await expect(result).resolves.toMatchObject({ errorType: ErrorTypes.TRANSLATION_TIMEOUT });
+          await expect(result).resolves.toMatchObject({ success: false, errorType: ErrorTypes.TRANSLATION_TIMEOUT });
           expect(provider.sources).toEqual([]);
+          expect(mockEngine.lifecycleRegistry.unregisterRequest).toHaveBeenCalledWith('local-timeout');
+
           detection.resolve({ canBypassSequentialGate: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'ja' });
           await Promise.resolve();
           expect(provider.sources).toEqual([]);
-          expect(coordinator.pageSourceResolvers.get('local-timeout')).toMatchObject({
-            effectiveSourceLanguage: null,
-            localResolutionAttempted: true,
-          });
-          coordinator.clearPageSourceLanguage('local-timeout');
-          expect(coordinator.pageSourceResolvers.has('local-timeout')).toBe(false);
         } finally {
           vi.useRealTimers();
         }
       });
 
-      it('issues exactly one concurrent "auto" call; waiters resume with the resolved language', async () => {
+      it('never emits an unhandled rejection when aborted while local resolution is pending', async () => {
         const provider = deferredProvider();
+        const detection = deferred();
+        const controller = new AbortController();
+        resolveOperationSourceLanguage.mockReturnValue(detection.promise);
         mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
-
-        const raceA = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-        const raceB = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-        const raceC = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm3' }), { translationEngine: mockEngine });
-
-        await waitForAcquires(spy, 's1', 3);
-        expect(provider.sources).toEqual(['auto']);
-        expect(provider.pending).toHaveLength(1);
-
-        // Owner resolves with request-local detection.
-        provider.pending[0].resolve(provider.success('en'));
-        await flush();
-        await flush();
-
-        expect(provider.sources).toEqual(['auto', 'en', 'en']);
-        expect(provider.targets).toEqual(['fa', 'fa', 'fa']);
-
-        // Only the owner resolves the session source; established waiters pass
-        // languagePairResolved so ProviderCoordinator skips semantic swap/detect.
-        expect(provider.options[0].languagePairResolved).toBeUndefined();
-        expect(provider.options[1].languagePairResolved).toBe(true);
-        expect(provider.options[2].languagePairResolved).toBe(true);
-
-        provider.pending[1].resolve(provider.success('en'));
-        provider.pending[2].resolve(provider.success('en'));
-        const results = await Promise.all([raceA, raceB, raceC]);
-        results.forEach(r => expect(r.success).toBe(true));
-
-        expect(provider.sources.filter(s => s === 'auto')).toEqual(['auto']);
-        spy.restore();
-      });
-
-      it('retains mixed-language risk across serialized Page AUTO handoffs', async () => {
-        const provider = deferredProvider();
-        resolveOperationSourceLanguage.mockResolvedValue({
-          canBypassSequentialGate: false,
-          mixedLanguageRisk: true,
-          bypassReason: 'MIXED_LANGUAGE_RISK',
-        });
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['mixed-page']);
-
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 'mixed-page', messageId: 'mixed-owner' }), { translationEngine: mockEngine });
-        const sibling = coordinator.processRequest(pageBatchRequest({ sessionId: 'mixed-page', messageId: 'mixed-sibling' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 'mixed-page', 2);
-
-        expect(provider.sources).toEqual(['auto']);
-        expect(provider.options[0].mixedLanguageRisk).toBe(true);
-        expect(provider.options[0].languagePairResolved).toBeUndefined();
-        expect(coordinator.pageSourceResolvers.get('mixed-page').mixedLanguageRisk).toBe(true);
-
-        // A concrete provider response must not turn a mixed-risk operation into a cached pair.
-        provider.pending[0].resolve(provider.success('en'));
-        await flush();
-        await flush();
-
-        expect(provider.sources).toEqual(['auto', 'auto']);
-        expect(provider.options[1].mixedLanguageRisk).toBe(true);
-        expect(provider.options[1].languagePairResolved).toBeUndefined();
-        expect(coordinator.pageSourceResolvers.get('mixed-page')).toMatchObject({
-          effectiveSourceLanguage: null,
-          mixedLanguageRisk: true,
-          localResolutionAttempted: true,
-        });
-        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
-
-        provider.pending[1].resolve(provider.success('fr'));
-        await Promise.all([owner, sibling]);
-        spy.restore();
-      });
-
-      it('propagates target-changing bilingual pair to Page waiters', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
-
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm-owner' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm-waiter' }), { translationEngine: mockEngine });
-
-        await waitForAcquires(spy, 's1', 2);
-        expect(provider.sources).toEqual(['auto']);
-        expect(provider.targets).toEqual(['fa']);
-
-        // ProviderCoordinator has already applied bilingual semantics: fa -> en.
-        provider.pending[0].resolve(provider.success('fa', 'fa', 'en'));
-        await flush();
-        await flush();
-
-        expect(provider.sources).toEqual(['auto', 'fa']);
-        expect(provider.targets).toEqual(['fa', 'en']);
-        expect(provider.options[1].languagePairResolved).toBe(true);
-
-        provider.pending[1].resolve(provider.success('fa', 'fa', 'en'));
-        await Promise.all([owner, waiter]);
-        spy.restore();
-      });
-
-      it('keeps a local pair when its owner provider call fails and reuses it for siblings', async () => {
-        const provider = deferredProvider();
-        resolveOperationSourceLanguage.mockResolvedValue({
-          canBypassSequentialGate: true,
-          effectiveSourceLanguage: 'en',
-          effectiveTargetLanguage: 'ja',
-        });
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['local-provider-failure']);
-
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 'local-provider-failure', messageId: 'lp1' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 'local-provider-failure', messageId: 'lp2' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 'local-provider-failure', 3);
-        await flush();
-        await flush();
-        expect(provider.sources).toEqual(['en', 'en']);
-
-        provider.pending[0].reject(new Error('owner provider failed'));
-        await owner;
-        provider.pending[1].resolve(provider.success('en', 'en', 'ja'));
-        await waiter;
-        const sibling = coordinator.processRequest(pageBatchRequest({ sessionId: 'local-provider-failure', messageId: 'lp3' }), { translationEngine: mockEngine });
-        await flush();
-        expect(provider.sources).toEqual(['en', 'en', 'en']);
-        expect(provider.options.map(({ languagePairResolved }) => languagePairResolved)).toEqual([true, true, true]);
-        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
-        provider.pending[2].resolve(provider.success('en', 'en', 'ja'));
-        await sibling;
-        spy.restore();
-      });
-    });
-
-    describe('Ambiguous detection regression', () => {
-      it('provides a stable resolved language to sibling batches that would otherwise misdetect', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
-
-        // Owner batch is English; the two siblings would naively detect it/sv.
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm-owner' }), { translationEngine: mockEngine });
-        const itLike = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm-it' }), { translationEngine: mockEngine });
-        const svLike = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm-sv' }), { translationEngine: mockEngine });
-
-        await waitForAcquires(spy, 's1', 3);
-        expect(provider.sources).toEqual(['auto']);
-        provider.pending[0].resolve(provider.success('en'));
-        await flush();
-        await flush();
-
-        expect(provider.sources).toEqual(['auto', 'en', 'en']);
-        expect(provider.sources.includes('it')).toBe(false);
-        expect(provider.sources.includes('sv')).toBe(false);
-
-        provider.pending[1].resolve(provider.success('en'));
-        provider.pending[2].resolve(provider.success('en'));
-        await Promise.all([owner, itLike, svLike]);
-        spy.restore();
-      });
-    });
-
-    describe('Resolution failure', () => {
-      it('hands a successful unresolved AUTO batch to one waiting owner without failing siblings', async () => {
-        const sources = [];
-        const first = deferred();
-        const provider = {
-          translate: vi.fn(async (_items, source) => {
-            sources.push(source);
-            if (sources.length === 1) await first.promise;
-            return { translatedText: ['first', 'second'], sourceLanguage: sources.length === 1 ? 'auto' : 'en', targetLanguage: 'fa' };
-          }),
-        };
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['handoff']);
-        const pending = Array.from({ length: 4 }, (_, index) => coordinator.processRequest(
-          pageBatchRequest({ sessionId: 'handoff', messageId: `handoff-${index}` }), { translationEngine: mockEngine }
-        ));
-        await waitForAcquires(spy, 'handoff', 4);
-        first.resolve();
-        const results = await Promise.all(pending);
-        expect(results.map(result => result.success)).toEqual([true, true, true, true]);
-        expect(sources).toEqual(['auto', 'auto', 'en', 'en']);
-        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
-        expect(provider.translate).toHaveBeenCalledTimes(4);
-        expect(coordinator.pageSourceResolvers.get('handoff').effectiveSourceLanguage).toBe('en');
-      });
-
-      it('consumes each successful no-pair batch once with one AUTO owner per handoff', async () => {
-        let activeAuto = 0;
-        let maximumAuto = 0;
-        const provider = {
-          translate: vi.fn(async () => {
-            maximumAuto = Math.max(maximumAuto, ++activeAuto);
-            await Promise.resolve();
-            activeAuto--;
-            return { translatedText: ['first', 'second'], sourceLanguage: 'auto', targetLanguage: 'fa' };
-          }),
-        };
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const results = await Promise.all(Array.from({ length: 8 }, (_, index) => coordinator.processRequest(
-          pageBatchRequest({ sessionId: 'all-unresolved', messageId: `unresolved-${index}` }), { translationEngine: mockEngine }
-        )));
-        expect(results.every(result => result.success)).toBe(true);
-        expect(provider.translate).toHaveBeenCalledTimes(8);
-        expect(maximumAuto).toBe(1);
-        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
-        expect(coordinator.pageSourceResolvers.get('all-unresolved').effectiveSourceLanguage).toBeNull();
-        coordinator.clearPageSourceLanguage('all-unresolved');
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
-      });
-
-      it('releases a successful owner before local output transformation can fail', async () => {
-        const first = deferred();
-        let calls = 0;
-        const provider = { translate: vi.fn(async () => {
-          if (++calls === 1) await first.promise;
-          return { translatedText: ['first', 'second'], sourceLanguage: calls === 1 ? 'auto' : 'en', targetLanguage: 'fa' };
-        }) };
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
-        const owner = coordinator._processGenericBatch(
-          pageBatchRequest({ sessionId: 's1', messageId: 'transform-owner' }), { translationEngine: mockEngine },
-          { mode: TranslationMode.Page, items: ['p1', 'p2'], transformOutput: () => { throw new Error('local output failure'); } }
-        );
-        const rejection = expect(owner).rejects.toThrow('local output failure');
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'healthy-waiter' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 's1', 2);
-        first.resolve();
-        await rejection;
-        await expect(waiter).resolves.toMatchObject({ success: true });
-        expect(provider.translate).toHaveBeenCalledTimes(2);
-        expect(coordinator.pageSourceResolvers.get('s1').effectiveSourceLanguage).toBe('en');
-      });
-
-      it('releases concurrent waiters, clears state, and allows a fresh resolver', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
-
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-
-        await waitForAcquires(spy, 's1', 2);
-        expect(provider.sources).toEqual(['auto']);
-        expect(provider.pending).toHaveLength(1);
-
-        // Owner fails -> its resolution rejects and the waiter is released.
-        provider.pending[0].reject(new Error('API Down'));
-        const [ownerResult, waiterResult] = await Promise.all([owner, waiter]);
-
-        expect(ownerResult.success).toBe(false);
-        expect(waiterResult.success).toBe(false);
-        expect(coordinator.pageSourceResolvers.get('s1')).toMatchObject({
-          localResolutionAttempted: true,
-          resolutionPromise: null,
-        });
-
-        // A later attempt may become resolver again.
-        const retry = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm3' }), { translationEngine: mockEngine });
-        await flush();
-        await flush();
-        expect(provider.sources).toEqual(['auto', 'auto']);
-        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
-        provider.pending[1].resolve(provider.success('en'));
-        await retry;
-        expect(coordinator.pageSourceResolvers.get('s1').effectiveSourceLanguage).toBe('en');
-        spy.restore();
-      });
-
-      it('does not repeat a denied or failed local resolution across handoff and provider retry', async () => {
-        const provider = deferredProvider();
-        resolveOperationSourceLanguage.mockRejectedValueOnce(new Error('detector unavailable'));
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['fallback']);
-
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 'fallback', messageId: 'f1' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 'fallback', messageId: 'f2' }), { translationEngine: mockEngine });
-        await waitForAcquires(spy, 'fallback', 2);
-        expect(provider.sources).toEqual(['auto']);
-        provider.pending[0].reject(new Error('provider down'));
-        await Promise.all([owner, waiter]);
-
-        const retry = coordinator.processRequest(pageBatchRequest({ sessionId: 'fallback', messageId: 'f3' }), { translationEngine: mockEngine });
-        await flush();
-        await flush();
-        expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1);
-        expect(provider.sources).toEqual(['auto', 'auto']);
-        provider.pending[1].resolve(provider.success('en'));
-        await retry;
-        spy.restore();
-      });
-    });
-
-    describe('Cancellation', () => {
-      it.each(['user-cancelled', 'document-replaced'])('releases only the %s waiter without dispatching or cancelling healthy siblings', async reason => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const controllers = new Map();
-        mockEngine.lifecycleRegistry.registerRequest.mockImplementation(messageId => {
-          const controller = new AbortController();
-          controllers.set(messageId, controller);
-          return controller;
-        });
-        const spy = spyAcquires(coordinator, ['s1']);
-        const pending = Array.from({ length: 4 }, (_, index) => coordinator.processRequest(
-          pageBatchRequest({ sessionId: 's1', messageId: `cancel-${index}` }), { translationEngine: mockEngine }
-        ));
-        await waitForAcquires(spy, 's1', 4);
-        const signal = controllers.get('cancel-1').signal;
-        const removeListener = vi.spyOn(signal, 'removeEventListener');
-        controllers.get('cancel-1').abort(reason);
-        const result = await pending[1];
-        expect(result.success).toBe(false);
-        if (reason === 'document-replaced') expect(result.suppressed).toBe(true);
-        else expect(result.errorType).toBe(ErrorTypes.USER_CANCELLED);
-        expect(mockEngine.lifecycleRegistry.unregisterRequest).toHaveBeenCalledWith('cancel-1');
-        expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
-        expect(provider.sources).toEqual(['auto']);
-        provider.pending[0].resolve(provider.success('en'));
-        await flush(); await flush();
-        expect(provider.sources).toEqual(['auto', 'en', 'en']);
-        provider.pending[1].resolve(provider.success('en'));
-        provider.pending[2].resolve(provider.success('en'));
-        const results = await Promise.all(pending);
-        expect(results.map(item => item.success)).toEqual([true, false, true, true]);
-      });
-
-      it('times out source-resolution waiting with the same typed batch deadline', async () => {
-        vi.useFakeTimers();
-        try {
-          const owner = coordinator._acquirePageSourceResolution('waiting-timeout');
-          const provider = { translate: vi.fn() };
-          mockEngine.getProvider.mockResolvedValue(provider);
-          const pending = coordinator.processRequest(pageBatchRequest({ sessionId: 'waiting-timeout', messageId: 'waiter-timeout' }), { translationEngine: mockEngine });
-          let result;
-          pending.then(value => { result = value; });
-          await vi.advanceTimersByTimeAsync(TRANSLATION_BATCH_EXECUTION_TIMEOUT_MS - 1);
-          expect(result).toBeUndefined();
-          await vi.advanceTimersByTimeAsync(1);
-          await expect(pending).resolves.toMatchObject({ success: false, errorType: ErrorTypes.TRANSLATION_TIMEOUT });
-          expect(provider.translate).not.toHaveBeenCalled();
-          expect(mockEngine.lifecycleRegistry.unregisterRequest).toHaveBeenCalledWith('waiter-timeout');
-          expect(coordinator.pageSourceResolvers.get('waiting-timeout')).toBe(owner.state);
-          coordinator.clearPageSourceLanguage('waiting-timeout');
-        } finally { vi.useRealTimers(); }
-      });
-
-      it('does not resurrect a cleared session between a successful handoff and reacquisition', async () => {
-        const first = deferred();
-        const provider = { translate: vi.fn(async () => {
-          await first.promise;
-          return { translatedText: ['first', 'second'], sourceLanguage: 'auto', targetLanguage: 'fa' };
-        }) };
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const finalize = coordinator._finalizePageSourceResolution.bind(coordinator);
-        vi.spyOn(coordinator, '_finalizePageSourceResolution').mockImplementation((...args) => {
-          finalize(...args);
-          coordinator.clearPageSourceLanguage('s1');
-        });
-        const spy = spyAcquires(coordinator, ['s1']);
-        const pending = Array.from({ length: 4 }, (_, index) => coordinator.processRequest(
-          pageBatchRequest({ sessionId: 's1', messageId: `clear-handoff-${index}` }), { translationEngine: mockEngine }
-        ));
-        await waitForAcquires(spy, 's1', 4);
-        first.resolve();
-        const results = await Promise.all(pending);
-        expect(results.map(result => result.success)).toEqual([true, false, false, false]);
-        expect(provider.translate).toHaveBeenCalledTimes(1);
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
-      });
-
-      it('terminates a waiter, clears state, and ignores a late owner result', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
-
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-
-        await waitForAcquires(spy, 's1', 2);
-        expect(provider.sources).toEqual(['auto']);
-
-        // Terminal lifecycle fires (cancel/restore): waiters must terminate.
-        coordinator.clearPageSourceLanguage('s1');
-        expect(coordinator.pageSourceResolvers.has('s1')).toBe(false);
-
-        // Late owner completion must not resurrect the cleared session lock.
-        provider.pending[0].resolve(provider.success('en'));
-        await flush();
-        expect(coordinator.pageSourceResolvers.has('s1')).toBe(false);
-
-        const waiterResult = await waiter;
-        expect(waiterResult.success).toBe(false);
-        await owner;
-        spy.restore();
-      });
-
-      it('a waiter resumes with the confirmed language and its own provider call completes after terminal clear', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1']);
-
-        const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-        const waiter = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-
-        await waitForAcquires(spy, 's1', 2);
-        expect(provider.sources).toEqual(['auto']);
-
-        // Owner confirms the session language from its request-local detection.
-        provider.pending[0].resolve(provider.success('en'));
-        await flush();
-        await flush();
-
-        // Waiter wakes with 'en' (not 'auto') and issues its own provider call.
-        expect(provider.sources).toEqual(['auto', 'en']);
-        expect(provider.pending).toHaveLength(2);
-
-        // Terminal lifecycle fires after the waiter's call is already in flight:
-        // like any in-flight batch, the call is not retroactively cancelled by the
-        // session lock clear; the waiter simply never issues an 'auto' re-issue.
-        coordinator.clearPageSourceLanguage('s1');
-        expect(coordinator.pageSourceResolvers.has('s1')).toBe(false);
-
-        provider.pending[1].resolve(provider.success('en'));
-        const [ownerResult, waiterResult] = await Promise.all([owner, waiter]);
-        expect(ownerResult.success).toBe(true);
-        expect(waiterResult.success).toBe(true);
-        expect(provider.sources.filter(s => s === 'auto')).toEqual(['auto']);
-        spy.restore();
-      });
-
-      it('never emits an unhandled rejection from a cancelled resolution promise', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
+        mockEngine.lifecycleRegistry.registerRequest.mockReturnValue(controller);
         const unhandled = [];
         const onUnhandled = (event) => unhandled.push(event.reason);
         process.on('unhandledRejection', onUnhandled);
 
         try {
-          // Owner acquires the lock but never spawns a waiter to attach to the
-          // resolution promise. The promise is rejected by a terminal clear; the
-          // defensive `.catch(() => {})` must swallow it.
-          const owner = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-          await flush();
-          expect(provider.pending).toHaveLength(1);
+          const pending = coordinator.processRequest(
+            pageBatchRequest({ sessionId: 'no-unhandled', messageId: 'm-unhandled' }),
+            { translationEngine: mockEngine }
+          );
+          await vi.waitFor(() => expect(resolveOperationSourceLanguage).toHaveBeenCalledTimes(1));
 
-          coordinator.clearPageSourceLanguage('s1');
-          await flush();
-
-          provider.pending[0].resolve(provider.success('en'));
-          await owner.catch(() => {});
+          controller.abort('user-cancelled');
+          await pending;
+          detection.reject(new Error('late detection failure'));
           await flush();
         } finally {
           process.off('unhandledRejection', onUnhandled);
@@ -1128,59 +848,35 @@ describe('UnifiedModeCoordinator', () => {
       });
     });
 
-    describe('Session isolation', () => {
-      it('resolves two page sessions independently', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-        const spy = spyAcquires(coordinator, ['s1', 's2']);
-
-        const sessionA = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-        const sessionB = coordinator.processRequest(pageBatchRequest({ sessionId: 's2', messageId: 'm2' }), { translationEngine: mockEngine });
-
-        await waitForAcquires(spy, 's1', 1);
-        await waitForAcquires(spy, 's2', 1);
-        expect(provider.sources).toEqual(['auto', 'auto']);
-
-        provider.pending[0].resolve(provider.success('en'));
-        provider.pending[1].resolve(provider.success('sv'));
-        await Promise.all([sessionA, sessionB]);
-
-        expect(coordinator.pageSourceResolvers.get('s1').effectiveSourceLanguage).toBe('en');
-        expect(coordinator.pageSourceResolvers.get('s2').effectiveSourceLanguage).toBe('sv');
-        spy.restore();
-      });
-    });
-
     describe('Explicit source language', () => {
-      it.each(['google', 'deepl'])('passes "de" to concurrent %s batches without creating resolver state', async providerName => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
+      it.each(['google', 'googlev2', 'deepl', 'openai'])(
+        'passes explicit "de" to concurrent %s batches without calling local resolution',
+        async providerName => {
+          const provider = deferredProvider();
+          mockEngine.getProvider.mockResolvedValue(provider);
 
-        const batch1 = coordinator.processRequest(
-          pageBatchRequest({ sessionId: 's1', messageId: 'm1', sourceLanguage: 'de', provider: providerName }),
-          { translationEngine: mockEngine }
-        );
-        const batch2 = coordinator.processRequest(
-          pageBatchRequest({ sessionId: 's1', messageId: 'm2', sourceLanguage: 'de', provider: providerName }),
-          { translationEngine: mockEngine }
-        );
+          const batch1 = coordinator.processRequest(
+            pageBatchRequest({ sessionId: 's1', messageId: 'm1', sourceLanguage: 'de', provider: providerName }),
+            { translationEngine: mockEngine }
+          );
+          const batch2 = coordinator.processRequest(
+            pageBatchRequest({ sessionId: 's1', messageId: 'm2', sourceLanguage: 'de', provider: providerName }),
+            { translationEngine: mockEngine }
+          );
 
-        await vi.waitFor(() => {
-          expect(provider.sources).toEqual(['de', 'de']);
-        });
-        expect(provider.sources).toEqual(['de', 'de']);
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
-        // Explicit source is not semantic resolution: no languagePairResolved.
-        expect(provider.options.every((o) => o.languagePairResolved === undefined)).toBe(true);
+          await vi.waitFor(() => expect(provider.sources).toEqual(['de', 'de']));
+          expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
+          expect(provider.options.every((o) => o.languagePairResolved === undefined)).toBe(true);
 
-        provider.pending[0].resolve(provider.success('de'));
-        provider.pending[1].resolve(provider.success('de'));
-        await Promise.all([batch1, batch2]);
-      });
+          provider.pending[0].resolve(provider.success('de'));
+          provider.pending[1].resolve(provider.success('de'));
+          await Promise.all([batch1, batch2]);
+        }
+      );
     });
 
     describe('Other modes unaffected', () => {
-      it('Subtitle batches keep per-batch auto behavior', async () => {
+      it('Subtitle batches keep per-batch auto behavior without Page source resolution', async () => {
         const provider = deferredProvider();
         mockEngine.getProvider.mockResolvedValue(provider);
 
@@ -1194,20 +890,16 @@ describe('UnifiedModeCoordinator', () => {
 
         const r1 = workload(request);
         const r2 = workload(request2);
-        await flush();
-        await flush();
-        expect(provider.sources).toEqual(['auto', 'auto']);
-        // Subtitle keeps per-batch AUTO: never resolved at session level.
+        await vi.waitFor(() => expect(provider.sources).toEqual(['auto', 'auto']));
+        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
         expect(provider.options.every((o) => o.languagePairResolved === undefined)).toBe(true);
 
         provider.pending[0].resolve(provider.success('de'));
         provider.pending[1].resolve(provider.success('de'));
         await Promise.all([r1, r2]);
-
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
       });
 
-      it('Select Element, Popup, Field and Selection never create resolver state', async () => {
+      it('Select Element, Field, and Selection never run Page coordinator source resolution', async () => {
         mockEngine.handleTranslateMessage.mockResolvedValue({ success: true });
 
         await coordinator.processSelectElementTranslation(
@@ -1223,108 +915,13 @@ describe('UnifiedModeCoordinator', () => {
           { translationEngine: mockEngine }
         );
 
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
+        expect(resolveOperationSourceLanguage).not.toHaveBeenCalled();
       });
     });
 
-    describe('Lifecycle cleanup', () => {
-      it('a complete page session removes its resolution state', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-
-        const first = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-        await flush();
-        provider.pending[0].resolve(provider.success('en'));
-        await first;
-        expect(coordinator.pageSourceResolvers.get('s1').effectiveSourceLanguage).toBe('en');
-
-        // Terminal completion clears the resolved session.
-        coordinator.clearPageSourceLanguage('s1');
-        expect(coordinator.pageSourceResolvers.has('s1')).toBe(false);
-
-        // Next batch on the same id starts fresh with auto.
-        const nextBatch = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-        await flush();
-        await flush();
-        expect(provider.sources).toEqual(['auto', 'auto']);
-        provider.pending[1].resolve(provider.success('fr'));
-        await nextBatch;
-      });
-
-      it('a cancelled page session removes its resolution state', async () => {
-        const provider = deferredProvider();
-        mockEngine.getProvider.mockResolvedValue(provider);
-
-        const batch = coordinator.processRequest(pageBatchRequest({ sessionId: 's2', messageId: 'm1' }), { translationEngine: mockEngine });
-        await flush();
-        expect(coordinator.pageSourceResolvers.has('s2')).toBe(true);
-
-        coordinator.clearPageSourceLanguage('s2');
-        expect(coordinator.pageSourceResolvers.has('s2')).toBe(false);
-
-        // Settle the owner call late; it must not recreate the lock.
-        provider.pending[0].resolve(provider.success('fr'));
-        await batch;
-        expect(coordinator.pageSourceResolvers.size).toBe(0);
-      });
-    });
-
-    it('reuses the first provider-confirmed language for later auto batches', async () => {
-      const provider = deferredProvider();
-      mockEngine.getProvider.mockResolvedValue(provider);
-
-      const first = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-      await flush();
-      provider.pending[0].resolve(provider.success('en'));
-      await first;
-      expect(coordinator.pageSourceResolvers.get('s1').effectiveSourceLanguage).toBe('en');
-
-      const second = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-      await flush();
-      expect(provider.sources).toEqual(['auto', 'en']);
-      provider.pending[1].resolve(provider.success('en'));
-      await second;
-      expect(coordinator.pageSourceResolvers.get('s1').effectiveSourceLanguage).toBe('en');
-    });
-
-    it('does not leak the lock across different sessions', async () => {
-      const provider = deferredProvider();
-      mockEngine.getProvider.mockResolvedValue(provider);
-
-      const s1 = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-      await flush();
-      provider.pending[0].resolve(provider.success('en'));
-      await s1;
-
-      const s2 = coordinator.processRequest(pageBatchRequest({ sessionId: 's2', messageId: 'm2' }), { translationEngine: mockEngine });
-      await flush();
-      expect(provider.sources).toEqual(['auto', 'auto']);
-      provider.pending[1].resolve(provider.success('sv'));
-      await s2;
-      expect(coordinator.pageSourceResolvers.get('s2').effectiveSourceLanguage).toBe('sv');
-    });
-
-    it('leaves the session unlocked when the owner never confirms a language', async () => {
-      const provider = deferredProvider();
-      mockEngine.getProvider.mockResolvedValue(provider);
-
-      // The empty session record keeps clear/handoff identity, without a pending owner or cached pair.
-      const first = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm1' }), { translationEngine: mockEngine });
-      await flush();
-      provider.pending[0].resolve({ translatedText: ['ت۱', 'ت۲'] });
-      await first;
-      expect(coordinator.pageSourceResolvers.get('s1')).toMatchObject({
-        effectiveSourceLanguage: null,
-        effectiveTargetLanguage: null,
-        resolutionPromise: null,
-      });
-
-      const second = coordinator.processRequest(pageBatchRequest({ sessionId: 's1', messageId: 'm2' }), { translationEngine: mockEngine });
-      await flush();
-      expect(provider.sources).toEqual(['auto', 'auto']);
-      provider.pending[1].resolve(provider.success('en'));
-      await second;
-      expect(coordinator.pageSourceResolvers.get('s1').effectiveSourceLanguage).toBe('en');
+    it('keeps no session-level source-resolution state on the coordinator', () => {
+      expect(coordinator.pageSourceResolvers).toBeUndefined();
+      expect(coordinator.clearPageSourceLanguage).toBeUndefined();
     });
   });
 

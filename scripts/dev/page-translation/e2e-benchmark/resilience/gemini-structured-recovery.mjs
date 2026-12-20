@@ -9,14 +9,11 @@ export async function executeGeminiStructuredRecovery({
   event, request, requestRecord, classification, body, fixtureConfig, sessionId, evidence,
   chrome, workerSession, evaluate, mapMalformedGeminiResponse,
 }) {
-  const resources = sessionId ? await evaluate(chrome, workerSession,
-    `globalThis.__pageTranslationBenchmark.resourceSnapshot([], [${JSON.stringify(sessionId)}])`, undefined, false) : null;
   const roots = await evaluate(chrome, workerSession,
     'globalThis.__pageTranslationBenchmark.cancellationSnapshot()', undefined, false);
-  const resolver = resources?.sourceResolvers?.[sessionId];
   const selected = selectResolvedGeminiAttempt({
     request: { networkId: event.params.networkId ?? null, sessionId, texts: body },
-    classification, resolver, roots: roots?.providerRoots ?? [], failedCount: evidence.injectedMalformed.length,
+    classification, roots: roots?.providerRoots ?? [], failedCount: evidence.injectedMalformed.length,
   });
   const matchingRoots = (roots?.providerRoots ?? []).filter(item => item.sessionId === sessionId
     && JSON.stringify(item.texts) === JSON.stringify(body));
@@ -27,8 +24,8 @@ export async function executeGeminiStructuredRecovery({
     networkId: event.params.networkId ?? null, sessionId,
     messageId: root?.messageId ?? null, texts: body, targetIds,
     keyIdentity: (() => { try { return new URL(request.url).searchParams.get('key') === GEMINI_FIXTURE_KEY ? 'synthetic-fixture' : 'unexpected'; } catch { return 'unexpected'; } })(),
-    selection: selected, source: resolver?.effectiveSourceLanguage ?? null,
-    target: resolver?.effectiveTargetLanguage ?? null,
+    selection: selected, source: root?.sourceLanguage ?? null,
+    target: root?.targetLanguage ?? null,
   };
   evidence.attempts.push(attempt);
   requestRecord.geminiStructuredRecovery = attempt;

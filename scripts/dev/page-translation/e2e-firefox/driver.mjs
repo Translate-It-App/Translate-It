@@ -696,12 +696,12 @@ function validateStopWorkerEvidence(value, sessionId, firstMessageId, secondMess
      && operationExact(physical, ['messageId', 'sessionId', 'status', 'operationAborted', 'controllerAbortedAtEnd', 'settledSequence'])
      && physical.messageId === secondMessageId && physical.sessionId === sessionId && physical.status === 'rejected'
      && Number.isSafeInteger(physical.settledSequence) && physical.settledSequence > abort.sequence
-    && operationExact(resources, ['available', 'activeLifecycleIds', 'activeRequestIds', 'requests', 'sourceResolverPresent', 'queueEmpty', 'rateLimitIdle', 'leaseActiveCount', 'leaseTimerActive'])
+    && operationExact(resources, ['available', 'activeLifecycleIds', 'activeRequestIds', 'requests', 'queueEmpty', 'rateLimitIdle', 'leaseActiveCount', 'leaseTimerActive'])
     && resources.available === true && Array.isArray(resources.activeLifecycleIds) && resources.activeLifecycleIds.every(id => id !== firstMessageId && id !== secondMessageId)
     && Array.isArray(resources.activeRequestIds) && resources.activeRequestIds.every(id => id !== firstMessageId && id !== secondMessageId)
     && Array.isArray(resources.requests) && resources.requests.length === 2
     && resources.requests.every(item => operationExact(item, ['messageId', 'status', 'operationOwned']) && [firstMessageId, secondMessageId].includes(item.messageId) && item.operationOwned === false && !['pending', 'processing', 'streaming'].includes(item.status))
-    && resources.sourceResolverPresent === false && resources.queueEmpty === true && resources.rateLimitIdle === true && resources.leaseActiveCount === 0 && resources.leaseTimerActive === false;
+    && resources.queueEmpty === true && resources.rateLimitIdle === true && resources.leaseActiveCount === 0 && resources.leaseTimerActive === false;
 }
 
 export function validateProviderReleaseReceipt(receipt) {

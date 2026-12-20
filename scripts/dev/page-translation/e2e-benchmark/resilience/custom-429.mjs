@@ -1,5 +1,5 @@
 import { decodeCustomRequest } from '../custom-fixture.mjs';
-import { findSessionOwnedPendingRequest, validateCustom429Evidence } from '../resilience-probes.mjs';
+import { findSessionOwnedPendingRequest, isConcreteBatchResolution, validateCustom429Evidence } from '../resilience-probes.mjs';
 
 export function createCustom429Protocol() {
   return { armed: false, roles: new Map(), releaseStates: new Map(), error: null, evidence: { events: [] } };
@@ -7,22 +7,27 @@ export function createCustom429Protocol() {
 
 export async function armCustom429({ protocol, resilienceEvidence, initialIds, sessionId, chrome, workerSession, pageSession, contentContext, evaluate, until, now }) {
   const armed = await until(async () => {
-    const [resources, pageState] = await Promise.all([
+    const [snapshot, pageState] = await Promise.all([
       evaluate(chrome, workerSession,
-        `globalThis.__pageTranslationBenchmark.resourceSnapshot([], [${JSON.stringify(sessionId)}])`, undefined, false),
+        `globalThis.__pageTranslationBenchmark.cancellationSnapshot(${JSON.stringify(sessionId)})`, undefined, false),
       evaluate(chrome, pageSession, 'window.__pageTranslationBenchmark.pageSessionSnapshot()', contentContext, false),
     ]);
-    const resolver = resources?.sourceResolvers?.[sessionId];
-    if (!resolver?.present || resolver.resolutionPending !== false
-        || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-        || !resolver.effectiveTargetLanguage || pageState?.translationSessionId !== sessionId) return null;
-    return { resolver, pageState };
+    const resolvedRoot = (snapshot?.providerRoots ?? []).find(root => root.sessionId === sessionId && isConcreteBatchResolution(root));
+    if (!resolvedRoot || pageState?.translationSessionId !== sessionId) return null;
+    return {
+      batchResolution: {
+        messageId: resolvedRoot.messageId ?? null,
+        sourceLanguage: resolvedRoot.sourceLanguage,
+        targetLanguage: resolvedRoot.targetLanguage,
+      },
+      pageState,
+    };
   }, 60_000);
   protocol.armed = true;
   protocol.armedWallMs = now();
   protocol.initialTargetIds = new Set(initialIds);
   protocol.evidence.armed = {
-    atWallMs: protocol.armedWallMs, sessionId, resolver: armed.resolver,
+    atWallMs: protocol.armedWallMs, sessionId, batchResolution: armed.batchResolution,
     pageTranslationSessionId: armed.pageState.translationSessionId, initialAcceptedTargetIds: initialIds,
   };
   resilienceEvidence.arm = protocol.evidence.armed;
@@ -60,9 +65,6 @@ if (custom429Protocol && classification.provider === 'custom') {
     requestRecord.requestViewport = requestViewport;
   }
   const networkId = event.params.networkId ?? null;
-  const resources = await evaluate(chrome, workerSession,
-    `globalThis.__pageTranslationBenchmark.resourceSnapshot([], [${JSON.stringify(sessionId)}])`, undefined, false);
-  const resolver = resources?.sourceResolvers?.[sessionId];
   const roots = await evaluate(chrome, workerSession,
     'globalThis.__pageTranslationBenchmark.cancellationSnapshot()', undefined, false);
   const matchingRoots = (roots?.providerRoots ?? []).filter(root => root.sessionId === sessionId
@@ -74,17 +76,17 @@ if (custom429Protocol && classification.provider === 'custom') {
     pageSessionId: sessionId, logicalMessageId: root?.messageId ?? null, texts: body, targetIds,
     physicalStartedWallMs: providerNetworkEvents.get(`${event.sessionId}:${networkId}`)?.wallTime ?? null,
     physicalStartedMonoMs: providerNetworkEvents.get(`${event.sessionId}:${networkId}`)?.startedAt ?? null,
-    source: resolver?.effectiveSourceLanguage ?? null, target: resolver?.effectiveTargetLanguage ?? null };
+    source: root?.sourceLanguage ?? null, target: root?.targetLanguage ?? null };
   const failed = resilienceEvidence.injected429[0];
   if (failed && sameProviderTexts(failed.texts, body)) base.retryOf = failed.attemptId;
   resilienceEvidence.attempts.push(base);
-  requestRecord.resilienceCorrelation = { ...base, resolver, matchingRootCount: logicalRoots.length };
+  requestRecord.resilienceCorrelation = { ...base, matchingRootCount: logicalRoots.length };
   const role = requestRecord.custom429Role;
   if (!role) {
     if (requestRecord.response?.status === 200) base.status = 200;
   } else {
     const claim = custom429Protocol.roles.get(role);
-    claim.correlation = { ...base, root, resolver, responseBody, requestRecord };
+    claim.correlation = { ...base, root, responseBody, requestRecord };
     const matchingClaims = ['A', 'B'].map(name => custom429Protocol.roles.get(name));
     if (matchingClaims.every(item => item?.correlation)) {
       const [a, b] = matchingClaims;
@@ -92,22 +94,18 @@ if (custom429Protocol && classification.provider === 'custom') {
         && a.correlation.root?.messageId && b.correlation.root?.messageId
         && a.correlation.root.messageId !== b.correlation.root.messageId
         && a.targetIds.every(id => !b.targetIds.includes(id));
-      const resolved = [a, b].every(item => item.correlation.resolver?.present
-        && item.correlation.resolver.resolutionPending === false
-        && item.correlation.resolver.effectiveSourceLanguage
-        && item.correlation.resolver.effectiveSourceLanguage !== 'auto'
-        && item.correlation.resolver.effectiveTargetLanguage);
+      const resolved = [a, b].every(item => isConcreteBatchResolution(item.correlation.root));
       if (!distinct || !resolved) throw new Error('Custom 429 roles A/B lack distinct same-session physical/root/target/AUTO correlation.');
       custom429Protocol.evidence.roles = {
         A: { attemptId: a.correlation.attemptId, networkId: a.networkId, messageId: a.correlation.root.messageId,
           sessionId: a.correlation.root.sessionId, targetIds: a.targetIds, physicalStartedWallMs: a.correlation.physicalStartedWallMs,
           physicalStartedMonoMs: a.correlation.physicalStartedMonoMs,
-          source: a.correlation.resolver.effectiveSourceLanguage, target: a.correlation.resolver.effectiveTargetLanguage,
+          source: a.correlation.root.sourceLanguage, target: a.correlation.root.targetLanguage,
           fetchHeldAt429: true },
         B: { attemptId: b.correlation.attemptId, networkId: b.networkId, messageId: b.correlation.root.messageId,
           sessionId: b.correlation.root.sessionId, targetIds: b.targetIds, physicalStartedWallMs: b.correlation.physicalStartedWallMs,
           physicalStartedMonoMs: b.correlation.physicalStartedMonoMs,
-          source: b.correlation.resolver.effectiveSourceLanguage, target: b.correlation.resolver.effectiveTargetLanguage,
+          source: b.correlation.root.sourceLanguage, target: b.correlation.root.targetLanguage,
           heldThroughCooldownEstablished: true },
       };
       custom429Protocol.evidence.events.push({ type: 'roles-correlated', at: now() });
@@ -124,8 +122,8 @@ if (custom429Protocol && classification.provider === 'custom') {
         texts: [...a.correlation.texts], targetIds: [...a.targetIds],
         physicalStartedWallMs: a.correlation.physicalStartedWallMs,
         physicalStartedMonoMs: a.correlation.physicalStartedMonoMs,
-        source: a.correlation.resolver.effectiveSourceLanguage,
-        target: a.correlation.resolver.effectiveTargetLanguage,
+        source: a.correlation.root.sourceLanguage,
+        target: a.correlation.root.targetLanguage,
         status: 429, retryAfterSeconds: 5,
       };
       resilienceEvidence.injected429.push(failure);

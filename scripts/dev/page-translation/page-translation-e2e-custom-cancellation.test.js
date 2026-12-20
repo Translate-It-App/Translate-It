@@ -4,7 +4,7 @@ import {
   parseResilienceProbeSelection, selectResolvedCustomCancellationBatch, validateCustomCancellationEvidence,
   validateResilienceProbeIsolation,
 } from './e2e-benchmark/resilience-probes.mjs';
-import { admitCustomCancellationRequest, armCustomCancellation, awaitConcreteCustomCancellationResolver, awaitCustomCancellationNetwork, classifyCustomCancellationTiming, createCustomCancellationProtocol, executeCustomCancellation } from './e2e-benchmark/resilience/custom-cancellation.mjs';
+import { admitCustomCancellationRequest, armCustomCancellation, awaitConcreteCustomCancellationBatch, awaitCustomCancellationNetwork, classifyCustomCancellationTiming, createCustomCancellationProtocol, executeCustomCancellation } from './e2e-benchmark/resilience/custom-cancellation.mjs';
 
 const targetIds = Array.from({ length: 1000 }, (_, index) => `target-${index}`);
 const retainedIds = targetIds.slice(0, 25);
@@ -19,7 +19,7 @@ const snapshot = (translated = new Set()) => ({
 
 const evidence = () => ({
   arm: { sessionId: 'page-A', armedWallMs: 5, initialTargetIds: retainedIds,
-    resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' } },
+    batchResolution: { messageId: 'message-0', sourceLanguage: 'en', targetLanguage: 'fr' } },
   heldRequest: { requestId: 'fetch-1', networkId: 'network-1', networkSessionId: 'target-session', attemptId: 'attempt-1', messageId: 'message-1',
     pageSessionId: 'page-A', method: 'POST', url: 'https://custom.invalid/translate', requestBody: '{}',
     targetIds: heldTargetIds },
@@ -100,8 +100,8 @@ const evidence = () => ({
     acceptedWriteCount: retainedIds.length, acceptedSessionActivity: 0, duplicates: 0,
     restoreExact: true, metadataExact: true, expectedTargetIds: targetIds },
   queueAttemptEvidence: { ok: true, queueStartCount: 1, queueEndCount: 1, issues: [] },
-  concurrency: { peakPhysical: 2, peakLogical: 2, providerLimiterCapacity: 2, pageWorkerLimit: 2 },
-  resources: { sourceResolvers: { 'page-A': { present: false } } },
+  concurrency: { peakPhysical: 3, peakLogical: 3, providerLimiterCapacity: 3, pageWorkerLimit: 3 },
+  resources: { available: true },
   cleanup: { ok: true, handlersDrained: true, handlerCount: 0,
       requestLifecycle: { ok: true, closing: true, reservationCount: 3,
         drainInterval: { startedAt: 12, completedAt: 13 }, reservations: [
@@ -133,20 +133,18 @@ const evidence = () => ({
 });
 
 describe('Custom cancellation resilience probe', () => {
-  it('waits before the first-band checkpoint until a concrete resolver snapshot is observed', async () => {
+  it('waits before the first-band checkpoint until a concrete per-batch resolution is observed', async () => {
     const sequence = [
       {},
-      { sourceResolvers: { 'page-A': { present: true, resolutionPending: true } } },
-      { sourceResolvers: { 'page-A': { present: true, resolutionPending: false,
-        effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'auto' } } },
-      { sourceResolvers: { 'page-A': { present: true, resolutionPending: false,
-        effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' } } },
+      { providerRoots: [{ sessionId: 'page-A', messageId: 'message-0', sourceLanguage: 'auto', targetLanguage: 'fr' }] },
+      { providerRoots: [{ sessionId: 'page-A', messageId: 'message-0', sourceLanguage: 'en', targetLanguage: 'auto' }] },
+      { providerRoots: [{ sessionId: 'page-A', messageId: 'message-0', sourceLanguage: 'en', targetLanguage: 'fr' }] },
     ];
     let reads = 0;
     let continued = false;
-    const resources = await awaitConcreteCustomCancellationResolver({
+    const batchResolution = await awaitConcreteCustomCancellationBatch({
       sessionId: 'page-A',
-      readResources: async () => sequence[reads++],
+      readSnapshot: async () => sequence[reads++],
       until: async read => {
         while (true) {
           const value = await read();
@@ -155,15 +153,15 @@ describe('Custom cancellation resilience probe', () => {
       },
     });
     expect(reads).toBe(4);
-    expect(resources.sourceResolvers['page-A'].effectiveTargetLanguage).toBe('fr');
+    expect(batchResolution).toEqual({ messageId: 'message-0', sourceLanguage: 'en', targetLanguage: 'fr' });
     const protocol = createCustomCancellationProtocol();
     expect(continued).toBe(false);
-    armCustomCancellation({ protocol, sessionId: 'page-A', resolver: resources.sourceResolvers['page-A'],
+    armCustomCancellation({ protocol, sessionId: 'page-A', batchResolution,
       initialIds: retainedIds, fixtureConfig: { targets: fixtureTargetMapping }, now: () => 10 });
     continued = true;
     expect(protocol.armed).toBe(true);
     expect(continued).toBe(true);
-    expect(protocol.evidence.arm.resolver).toBe(resources.sourceResolvers['page-A']);
+    expect(protocol.evidence.arm.batchResolution).toBe(batchResolution);
   });
 
   it('synchronously holds concurrent admissions and waits for delayed Network correlation', async () => {
@@ -313,16 +311,17 @@ describe('Custom cancellation resilience probe', () => {
       optimizationLevel: 3 })).toThrow();
   });
 
-  it('rejects miscorrelated owner, duplicate/unknown targets, and wrong physical identities', () => {
-    const selection = fields => selectResolvedCustomCancellationBatch({
+  it('rejects miscorrelated owner, unresolved batch source, duplicate/unknown targets, and wrong physical identities', () => {
+    const selection = (fields, rootOverrides = {}) => selectResolvedCustomCancellationBatch({
       request: { networkId: 'n1', sessionId: 'page-A', physicalStartedWallMs: 5, texts: Array(25).fill('source'),
         targetIds: Array.from({ length: 25 }, (_, i) => `target-${i}`), ...fields },
       classification: { kind: 'provider-translation', provider: 'custom' },
-      resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' },
-      roots: [{ sessionId: 'page-A', messageId: 'm1', texts: Array(25).fill('source') }],
+      roots: [{ sessionId: 'page-A', messageId: 'm1', sourceLanguage: 'en', targetLanguage: 'fr',
+        texts: Array(25).fill('source'), ...rootOverrides }],
       expectedTargetIds: Array.from({ length: 25 }, (_, i) => `target-${i}`), initialTargetIds: [], armedWallMs: 1,
     });
     expect(selection({ sessionId: 'wrong-owner' }).selected).toBe(false);
+    expect(selection({}, { sourceLanguage: 'auto' })).toMatchObject({ selected: false, reason: 'source-not-concretely-resolved' });
     expect(selection({ targetIds: [...Array(24)].map((_, i) => `target-${i}`).concat('target-23') }).selected).toBe(false);
     expect(selection({ targetIds: [...Array(24)].map((_, i) => `target-${i}`).concat('unknown') }).selected).toBe(false);
 
@@ -450,15 +449,15 @@ describe('Custom cancellation resilience probe', () => {
 
     const targets = Array.from({ length: 50 }, (_, index) => ({ id: `target-${index}`, source: `source-${index}` }));
     const initialIds = targets.slice(0, 25).map(target => target.id);
-    const resolver = { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' };
+    const batchResolution = { messageId: 'message-0', sourceLanguage: 'en', targetLanguage: 'fr' };
     const protocol = createCustomCancellationProtocol();
-    armCustomCancellation({ protocol, sessionId: 'page-A', resolver, initialIds,
+    armCustomCancellation({ protocol, sessionId: 'page-A', batchResolution, initialIds,
       fixtureConfig: { targets, targetCount: targets.length }, now: () => 10 });
     protocol.initialDOMMetadata = targets.map(target => ({ id: target.id, tagName: 'P', attributes: [['data-bench-id', target.id]] }));
     const texts = targets.slice(25).map(target => target.source);
     const requestRecord = { physicalAttemptId: 'attempt-1', method: 'POST', url: 'https://custom.invalid/translate',
       postData: JSON.stringify(texts), networkId: 'network-1', targetSessionId: 'target-session' };
-    const root = { messageId: 'message-1', sessionId: 'page-A', texts, status: 'pending' };
+    const root = { messageId: 'message-1', sessionId: 'page-A', sourceLanguage: 'en', targetLanguage: 'fr', texts, status: 'pending' };
     const controller = { messageId: 'message-1', sessionId: 'page-A', aborted: false };
     const physical = { kind: 'provider.physical', messageId: 'message-1', sessionId: 'page-A',
       url: requestRecord.url, method: requestRecord.method, requestBody: requestRecord.postData,
@@ -491,7 +490,6 @@ describe('Custom cancellation resilience probe', () => {
       ] },
     });
     const evaluate = async (_chrome, _session, expression) => {
-      if (expression.includes('resourceSnapshot')) return { sourceResolvers: { 'page-A': resolver } };
       if (expression.includes('window.__pageTranslationBenchmark.cancellationSnapshot')) {
         return { operations: contentOps, mutationSnapshot: { duplicateAcceptedIds: [] } };
       }

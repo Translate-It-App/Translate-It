@@ -7,7 +7,7 @@ import { decodeGoogleV2Request, GOOGLE_V2_DELIMITER, mapGoogleV2Response } from 
 import { CUSTOM_FIXTURE_MODEL, CUSTOM_FIXTURE_URL, decodeCustomRequest, mapCustomResponse } from './e2e-benchmark/custom-fixture.mjs';
 import { decodeGeminiRequest, GEMINI_FIXTURE_KEY, GEMINI_FIXTURE_MODEL, GEMINI_FIXTURE_URL, isMappedGeminiResponse, mapGeminiResponse, mapMalformedGeminiResponse } from './e2e-benchmark/gemini-fixture.mjs';
 import { createFixture, startupVoicesEndpoint, startupVoicesResponse, targetTexts } from './e2e-benchmark/fixture.mjs';
-import { deriveScrollAcceptanceLatency, deriveScrollAggregateMetrics, isProviderWorkloadTrial, observedPageWorkerLimit, pageTranslationStartMessage, parseProviderLane, parseScenarioSelection, providerLaneFinalization, providerLaneSettings, providerPerformanceCommand, settingsForScenario, shadowInitialTranslationReadiness, summarizeLogicalProviderBatches, summarizeSpaLogicalProviderBatches, summarizePhysicalProviderAttempts, validateProviderConcurrencyObservations, validateProviderNetworkCorrelation, validateProviderRuntime, validateProviderSchedulerRuntime, validateScrollThroughEvidence, validateScrollThroughObservations, validateScrollThroughStages, validateShadowInitialObservations, validateSpaNavigation, validateSpaObserverRestoreOrder, validateSpaProviderRoute, validateSpaSessions, validateSpaTerminal, scrollThroughPhases, usesBandedProviderScroll } from './e2e-benchmark/scenario-plan.mjs';
+import { CUSTOM_RUNTIME_EXPECTATIONS, deriveScrollAcceptanceLatency, deriveScrollAggregateMetrics, isProviderWorkloadTrial, observedPageWorkerLimit, pageTranslationStartMessage, parseProviderLane, parseScenarioSelection, providerLaneFinalization, providerLaneSettings, providerPerformanceCommand, settingsForScenario, shadowInitialTranslationReadiness, summarizeLogicalProviderBatches, summarizeSpaLogicalProviderBatches, summarizePhysicalProviderAttempts, validateProviderConcurrencyObservations, validateProviderNetworkCorrelation, validateProviderRuntime, validateProviderSchedulerRuntime, validateScrollThroughEvidence, validateScrollThroughObservations, validateScrollThroughStages, validateShadowInitialObservations, validateSpaNavigation, validateSpaObserverRestoreOrder, validateSpaProviderRoute, validateSpaSessions, validateSpaTerminal, scrollThroughPhases, usesBandedProviderScroll } from './e2e-benchmark/scenario-plan.mjs';
 import { orderedAcceptedTargetIds, validateAcceptedMutationAccounting } from './e2e-benchmark/provider-probe-content.mjs';
 import { classifyHeldFetchRelease, createCancellationLedger, createCancellationRequestLifecycle, ensureCancellationAbortObserver, installCancellationRuntimeMessageObserver } from './e2e-benchmark/cancellation-probes.mjs';
 import { cleanupMeasurementBeforeResources, registerThenInsertCohort, trackCohortAcceptedTarget } from './e2e-benchmark/measurement-lifecycle.mjs';
@@ -16,9 +16,9 @@ import { matchesAutoTranslateRule } from '../../../src/utils/ui/exclusion.js';
 import { registryIdToName } from '../../../src/features/translation/providers/ProviderConstants.js';
 import { GoogleTranslateV2Provider } from '../../../src/features/translation/providers/GoogleTranslateV2Provider.js';
 import { AIResponseParser } from '../../../src/features/translation/providers/utils/AIResponseParser.js';
-import { ResponseFormat } from '../../../src/features/translation/core/ProviderConfigurations.js';
+import { getProviderConfiguration, ResponseFormat } from '../../../src/features/translation/core/ProviderConfigurations.js';
 import { TRANSLATION_BATCH_EXECUTION_TIMEOUT_MS } from '../../../src/shared/constants/translation.js';
-import { claimGoogleTimeoutRequest, commitGoogleTimeoutRequest, findGoogleTimeoutBatchError, findGoogleTimeoutCancelMessage, findSessionOwnedPendingRequest, GOOGLE_TIMEOUT_OBSERVATION_TIMEOUT_MS, isCustom400ProbeWindowRequest, parseResilienceProbeSelection, partitionBandAcceptance, requireGoogleTimeoutReservation, resilienceReproductionCommand, selectResolvedCustom400Batch, selectResolvedGoogleAttempt, selectResolvedGoogleTimeoutBatch, selectResolvedGeminiAttempt, selectResolvedCustomAttempt, shouldEnableResilienceQueueProbe, validateCustom400Evidence, validateCustom400QueueEvidence, validateCustom429Evidence, validateGeminiQueueAttemptEvidence, validateGeminiStructuredRecovery, validateGoogleTimeoutEvidence, validateGoogleTimeoutQueueEvidence, validateQueueRetryEvidence, validateResilienceAccounting, validateResilienceProbeIsolation } from './e2e-benchmark/resilience-probes.mjs';
+import { claimGoogleTimeoutRequest, commitGoogleTimeoutRequest, CUSTOM_LEVEL_3_MAX_CONCURRENT, findGoogleTimeoutBatchError, findGoogleTimeoutCancelMessage, findSessionOwnedPendingRequest, GOOGLE_TIMEOUT_OBSERVATION_TIMEOUT_MS, isCustom400ProbeWindowRequest, parseResilienceProbeSelection, partitionBandAcceptance, requireGoogleTimeoutReservation, resilienceReproductionCommand, selectResolvedCustom400Batch, selectResolvedGoogleAttempt, selectResolvedGoogleTimeoutBatch, selectResolvedGeminiAttempt, selectResolvedCustomAttempt, shouldEnableResilienceQueueProbe, validateCustom400Evidence, validateCustom400QueueEvidence, validateCustom429Evidence, validateGeminiQueueAttemptEvidence, validateGeminiStructuredRecovery, validateGoogleTimeoutEvidence, validateGoogleTimeoutQueueEvidence, validateQueueRetryEvidence, validateResilienceAccounting, validateResilienceProbeIsolation } from './e2e-benchmark/resilience-probes.mjs';
 import { finalizeGoogleV2_503Evidence } from './e2e-benchmark/resilience/googlev2-503.mjs';
 import { collectCustom429Evidence } from './e2e-benchmark/resilience/custom-429.mjs';
 import { collectGeminiStructuredRecoveryEvidence } from './e2e-benchmark/resilience/gemini-structured-recovery.mjs';
@@ -324,16 +324,17 @@ describe('page translation benchmark measurements', () => {
     ];
     const acceptedWriteIds = expectedTargetIds.filter(id => !targetIds.includes(id));
     const classification = { kind: 'provider-translation', provider: 'googlev2' };
-    const resolver = { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' };
-    const root = { messageId: 'message-a', sessionId: 'session-a', texts };
+    const root = { messageId: 'message-a', sessionId: 'session-a', sourceLanguage: 'en', targetLanguage: 'fr', texts };
     const request = { networkId: 'net-a', sessionId: 'session-a', sourceLanguage: 'en', texts, targetIds };
-    expect(selectResolvedGoogleTimeoutBatch({ request, classification, resolver, roots: [root], failedCount: 0 }))
+    expect(selectResolvedGoogleTimeoutBatch({ request, classification, roots: [root], failedCount: 0 }))
       .toMatchObject({ selected: false, reason: 'initial-band-not-yet-accepted' });
-    expect(selectResolvedGoogleTimeoutBatch({ request, classification, resolver, roots: [root], failedCount: 0, armed: true }))
+    expect(selectResolvedGoogleTimeoutBatch({ request, classification, roots: [root], failedCount: 0, armed: true }))
       .toMatchObject({ selected: true, messageId: root.messageId, targetIds });
-    expect(selectResolvedGoogleTimeoutBatch({ request, classification, resolver, roots: [root], failedCount: 1, armed: true }).selected).toBe(false);
-    expect(selectResolvedGoogleTimeoutBatch({ request, classification, resolver, roots: [root, root], failedCount: 0, armed: true }).selected).toBe(false);
-    expect(selectResolvedGoogleTimeoutBatch({ request: { ...request, texts: texts.slice(0, 24) }, classification, resolver, roots: [root], failedCount: 0, armed: true }).selected).toBe(false);
+    expect(selectResolvedGoogleTimeoutBatch({ request, classification, roots: [{ ...root, sourceLanguage: 'auto' }], failedCount: 0, armed: true }))
+      .toMatchObject({ selected: false, reason: 'source-not-concretely-resolved' });
+    expect(selectResolvedGoogleTimeoutBatch({ request, classification, roots: [root], failedCount: 1, armed: true }).selected).toBe(false);
+    expect(selectResolvedGoogleTimeoutBatch({ request, classification, roots: [root, root], failedCount: 0, armed: true }).selected).toBe(false);
+    expect(selectResolvedGoogleTimeoutBatch({ request: { ...request, texts: texts.slice(0, 24) }, classification, roots: [root], failedCount: 0, armed: true }).selected).toBe(false);
     const queueEvents = [
       { name: 'queueManager.processItem.start', queueItemId: 'queue-a', messageId: 'message-a', attemptNumber: 1 },
       { name: 'queueManager.processItem.end', queueItemId: 'queue-a', messageId: 'message-a', attemptNumber: 1, attempts: 1, status: 'failed', retryTimerActive: false },
@@ -442,7 +443,7 @@ describe('page translation benchmark measurements', () => {
     expect(timeoutSource).toContain('GOOGLE_TIMEOUT_OBSERVATION_TIMEOUT_MS');
     expect(timeoutSource).toContain('controllerAbortSequence: settled.controllerAbort.sequence');
     expect(runSource).toContain('if (googleTimeoutProtocol) armGoogleV2Timeout(googleTimeoutProtocol);');
-    expect(timeoutSource).toContain('if (googleTimeoutProtocol.armed && resolver?.resolutionPending === false');
+    expect(timeoutSource).toContain('if (googleTimeoutProtocol.armed && isConcreteBatchResolution(root)');
     expect(runSource).toContain('if (cancellationProbe || staleSuccessProbe || googleTimeoutProtocol || customCancellationProtocol || soakScenario)');
     expect(runSource).toContain('if (cancellationProbe || staleSuccessProbe || resilienceProbe || soakScenario)');
     expect(runSource).toContain('else if (googleTimeoutProtocol || customCancellationProtocol) trial.resilience.workerInstrumentation = workerInstrumentation;');
@@ -833,12 +834,12 @@ describe('page translation benchmark measurements', () => {
     expect(() => validateResilienceProbeIsolation({ selected: true, probe: 'custom-429', provider: 'googlev2', optimizationLevel: 3 })).toThrow();
     const request = { networkId: 'net-1', sourceLanguage: 'en' };
     const classification = { kind: 'provider-translation', provider: 'googlev2' };
-    expect(selectResolvedGoogleAttempt({ request, classification, resolver: { present: true, resolutionPending: true, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' }, failedCount: 0 }).selected).toBe(false);
-    expect(selectResolvedGoogleAttempt({ request, classification, resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'auto', effectiveTargetLanguage: 'fr' }, failedCount: 0 }).selected).toBe(false);
-    expect(selectResolvedGoogleAttempt({ request, classification, resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' }, failedCount: 0 })).toMatchObject({ selected: true, source: 'en', target: 'fr' });
-    expect(selectResolvedCustomAttempt({ request, classification: { kind: 'provider-translation', provider: 'custom' }, resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' }, failedCount: 0 })).toMatchObject({ selected: true, source: 'en', target: 'fr' });
-    expect(selectResolvedGoogleAttempt({ request: { ...request, sourceLanguage: 'nl' }, classification, resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' }, failedCount: 0 }).selected).toBe(false);
-    expect(selectResolvedGoogleAttempt({ request, classification, resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' }, failedCount: 1 }).selected).toBe(false);
+    expect(selectResolvedGoogleAttempt({ request, classification, root: null, failedCount: 0 }).selected).toBe(false);
+    expect(selectResolvedGoogleAttempt({ request, classification, root: { sourceLanguage: 'auto', targetLanguage: 'fr' }, failedCount: 0 }).selected).toBe(false);
+    expect(selectResolvedGoogleAttempt({ request, classification, root: { sourceLanguage: 'en', targetLanguage: 'fr' }, failedCount: 0 })).toMatchObject({ selected: true, source: 'en', target: 'fr' });
+    expect(selectResolvedCustomAttempt({ request, classification: { kind: 'provider-translation', provider: 'custom' }, root: { sourceLanguage: 'en', targetLanguage: 'fr' }, failedCount: 0 })).toMatchObject({ selected: true, source: 'en', target: 'fr' });
+    expect(selectResolvedGoogleAttempt({ request: { ...request, sourceLanguage: 'nl' }, classification, root: { sourceLanguage: 'en', targetLanguage: 'fr' }, failedCount: 0 }).selected).toBe(false);
+    expect(selectResolvedGoogleAttempt({ request, classification, root: { sourceLanguage: 'en', targetLanguage: 'fr' }, failedCount: 1 }).selected).toBe(false);
     const failed = { attemptId: 'failed', networkId: 'network-1', logicalMessageId: 'message-1', pageSessionId: 'session-1', targetIds: ['a'], texts: ['one'], status: 503 };
     const queueEvents = [
       { name: 'queueManager.processItem.start', at: 1_000, queueItemId: 'queue-1', messageId: 'message-1', attemptNumber: 1, attemptLimit: 2, previousErrorType: null },
@@ -915,19 +916,20 @@ describe('page translation benchmark measurements', () => {
     expect(isCustom400ProbeWindowRequest({ startedAt: 120 }, 100)).toBe(true);
     expect(isCustom400ProbeWindowRequest({ startedAt: 120 }, 130)).toBe(false);
     expect(isCustom400ProbeWindowRequest({}, 100)).toBe(false);
-    const resolver = { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' };
     const request = { networkId: 'network-a', sessionId: 'session-a', texts, targetIds, physicalStartedWallMs: 200 };
-    const root = { messageId: 'message-a', sessionId: 'session-a', texts };
+    const root = { messageId: 'message-a', sessionId: 'session-a', sourceLanguage: 'en', targetLanguage: 'fr', texts };
     const classification = { kind: 'provider-translation', provider: 'custom' };
-    expect(selectResolvedCustom400Batch({ request, classification, resolver, roots: [root], failedCount: 0, armedWallMs: 100 }))
+    expect(selectResolvedCustom400Batch({ request, classification, roots: [root], failedCount: 0, armedWallMs: 100 }))
       .toMatchObject({ selected: true, messageId: 'message-a', targetIds });
+    expect(selectResolvedCustom400Batch({ request, classification, roots: [{ ...root, sourceLanguage: 'auto' }], failedCount: 0, armedWallMs: 100 })
+      .selected).toBe(false);
     expect(selectResolvedCustom400Batch({ request: { ...request, texts: texts.slice(0, 24) },
-      classification, resolver, roots: [root], failedCount: 0 }).selected).toBe(false);
-    expect(selectResolvedCustom400Batch({ request, classification, resolver, roots: [root, root], failedCount: 0 }).selected).toBe(false);
+      classification, roots: [root], failedCount: 0 }).selected).toBe(false);
+    expect(selectResolvedCustom400Batch({ request, classification, roots: [root, root], failedCount: 0 }).selected).toBe(false);
     expect(selectResolvedCustom400Batch({ request: { ...request, physicalStartedWallMs: 99 },
-      classification, resolver, roots: [root], failedCount: 0, armedWallMs: 100 }).selected).toBe(false);
+      classification, roots: [root], failedCount: 0, armedWallMs: 100 }).selected).toBe(false);
     expect(selectResolvedCustom400Batch({ request: { ...request, targetIds: [...targetIds.slice(1), targetIds[1]] },
-      classification, resolver, roots: [root], failedCount: 0, armedWallMs: 100 }).selected).toBe(false);
+      classification, roots: [root], failedCount: 0, armedWallMs: 100 }).selected).toBe(false);
 
     const queueEvents = [
       { name: 'queueManager.processItem.start', queueItemId: 'item-a', messageId: 'message-a', attemptNumber: 1 },
@@ -974,11 +976,13 @@ describe('page translation benchmark measurements', () => {
       translation: { exact: true, targetCount: 1000, acceptedTargetCount: 975, failedTargetCount: 25,
         duplicates: 0, duplicateAcceptedIds: [], failedSourcePreserved: true, successfulTargetsAcceptedOnce: true,
         restoreExact: true, terminal: true, sessionOwner: 'session-a' },
-      concurrency: { peakPhysical: 2, peakLogical: 2, effectiveProviderLimiterCapacity: 2 },
+      concurrency: { peakPhysical: 3, peakLogical: 3, effectiveProviderLimiterCapacity: 3 },
       resources: { rateLimit: { Custom: { isCircuitOpen: false } } },
       cleanup: { ok: true },
     };
     expect(validateCustom400Evidence(evidence)).toEqual({ ok: true, issues: [] });
+    expect(validateCustom400Evidence({ ...evidence, concurrency: { peakPhysical: 4, peakLogical: 3, effectiveProviderLimiterCapacity: 3 } }).ok).toBe(false);
+    expect(validateCustom400Evidence({ ...evidence, concurrency: { peakPhysical: 2, peakLogical: 2, effectiveProviderLimiterCapacity: 2 } }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, injected400: [] }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, attempts: [failed, { ...failed, networkId: 'network-retry' }] }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, attempts: evidence.attempts.slice(1) }).ok).toBe(false);
@@ -1005,7 +1009,7 @@ describe('page translation benchmark measurements', () => {
     expect(validateCustom400Evidence({ ...evidence, expectedLogicalBatchCount: 41 }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, selectionFailures: [{ reason: 'bad batch' }] }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, concurrency: { ...evidence.concurrency, peakPhysical: 1, peakLogical: 1 } }).ok).toBe(true);
-    expect(validateCustom400Evidence({ ...evidence, concurrency: { ...evidence.concurrency, peakPhysical: 3 } }).ok).toBe(false);
+    expect(validateCustom400Evidence({ ...evidence, concurrency: { ...evidence.concurrency, peakPhysical: 4 } }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, concurrency: { ...evidence.concurrency, peakLogical: null } }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, resources: { rateLimit: { Custom: { isCircuitOpen: true } } } }).ok).toBe(false);
     expect(validateCustom400Evidence({ ...evidence, resources: { rateLimit: { Custom: {} } } }).ok).toBe(false);
@@ -1021,15 +1025,14 @@ describe('page translation benchmark measurements', () => {
       selected: true, probe: 'gemini-structured-recovery', provider: 'gemini', optimizationLevel: 3,
       modes: 'sliced', scenario: 'scroll-through', schedulingMode: 'fluid', competingProbe: true,
     })).toThrow();
-    const root = { messageId: 'message-a', sessionId: 'session-a', texts: ['source-a'] };
+    const root = { messageId: 'message-a', sessionId: 'session-a', sourceLanguage: 'en', targetLanguage: 'fr', texts: ['source-a'] };
     const request = { networkId: 'network-a', sessionId: 'session-a', texts: root.texts };
-    const resolver = { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' };
-    expect(selectResolvedGeminiAttempt({ request, classification: { kind: 'provider-translation', provider: 'gemini' }, resolver, roots: [root], failedCount: 0 }))
+    expect(selectResolvedGeminiAttempt({ request, classification: { kind: 'provider-translation', provider: 'gemini' }, roots: [root], failedCount: 0 }))
       .toMatchObject({ selected: true, messageId: 'message-a', source: 'en', target: 'fr' });
     expect(selectResolvedGeminiAttempt({ request, classification: { kind: 'provider-translation', provider: 'gemini' },
-      resolver: { ...resolver, resolutionPending: true }, roots: [root], failedCount: 0 }).selected).toBe(false);
+      roots: [{ ...root, sourceLanguage: 'auto' }], failedCount: 0 }).selected).toBe(false);
     expect(selectResolvedGeminiAttempt({ request, classification: { kind: 'provider-translation', provider: 'gemini' },
-      resolver, roots: [root, root], failedCount: 0 }).selected).toBe(false);
+      roots: [root, root], failedCount: 0 }).selected).toBe(false);
 
     const malformedEnvelope = mapMalformedGeminiResponse();
     expect(malformedEnvelope.candidates[0].finishReason).toBe('STOP');
@@ -1123,7 +1126,7 @@ describe('page translation benchmark measurements', () => {
       physicalStartedWallMs: 6_100, physicalStartedMonoMs: 6_100 };
     const evidence = {
       injected429: [failed], attempts: [failed, retry],
-      arm: { sessionId: 'session-a', resolver: { present: true, resolutionPending: false, effectiveSourceLanguage: 'en', effectiveTargetLanguage: 'fr' } },
+      arm: { sessionId: 'session-a', batchResolution: { messageId: 'message-0', sourceLanguage: 'en', targetLanguage: 'fr' } },
       roles: {
         A: { attemptId: 'failed', networkId: 'net-a', messageId: 'message-a', sessionId: 'session-a', targetIds: ['target-a'], physicalStartedWallMs: 800, physicalStartedMonoMs: 80, source: 'en', target: 'fr', fetchHeldAt429: true },
         B: { networkId: 'net-b', messageId: 'message-b', sessionId: 'session-a', targetIds: ['target-b'], physicalStartedWallMs: 900, physicalStartedMonoMs: 90, source: 'en', target: 'fr', responseReleasedWallMs: 1_200, responseReleasedMonoMs: 380, heldThroughCooldownEstablished: true },
@@ -1171,7 +1174,7 @@ describe('page translation benchmark measurements', () => {
     expect(validateCustom429Evidence({ ...evidence, pendingStillQueuedAfterSibling: false }).ok).toBe(false);
     expect(validateCustom429Evidence({ ...evidence, limiterRetryAtAfterSibling: 6_101 }).ok).toBe(false);
     expect(validateCustom429Evidence({ ...evidence, serverRetryAt: 5_996 }).ok).toBe(false);
-    expect(validateCustom429Evidence({ ...evidence, concurrency: { peakPhysical: 3, peakLogical: 2 } }).ok).toBe(false);
+    expect(validateCustom429Evidence({ ...evidence, concurrency: { peakPhysical: 4, peakLogical: 3 } }).ok).toBe(false);
     expect(validateCustom429Evidence({ ...evidence, translation: { ...evidence.translation, restoreExact: false } }).ok).toBe(false);
   });
   it('collects Custom 429 protocol evidence from the supplied protocol', () => {
@@ -1468,14 +1471,22 @@ describe('page translation benchmark measurements', () => {
       providerRuntime: { ...googleOverride, optimizationLevel: 1, batching: { characterLimit: 7500 }, maxConcurrent: 8 },
       scheduler: { ...googleScheduler, maxChars: 7500 }, pageBatchSize: 10, pageWorkerCap: 4 }).ok).toBe(true);
     const customRuntime = { provider: 'custom', optimizationLevel: 3, batching: { characterLimit: 5000 },
-      expectedBatching: { characterLimit: 5000 }, maxConcurrent: 2, limiterCapacity: 2, configuredMaxConcurrent: 2 };
+      expectedBatching: { characterLimit: 5000 }, maxConcurrent: 3, limiterCapacity: 3, configuredMaxConcurrent: 3 };
     expect(validateProviderRuntime({ requestedProvider: 'custom', requestedOptimizationLevel: 3,
       snapshot: customRuntime, pageWorkerCap: 4 }).ok).toBe(true);
-    expect(customRuntime.maxConcurrent).toBe(2);
+    expect(validateProviderRuntime({ requestedProvider: 'custom', requestedOptimizationLevel: 3,
+      snapshot: { ...customRuntime, maxConcurrent: 2, configuredMaxConcurrent: 2 } }).ok).toBe(false);
+    expect(customRuntime.maxConcurrent).toBe(3);
     expect(validateProviderSchedulerRuntime({ provider: 'custom', optimizationLevel: 3, providerRuntime: customRuntime,
       scheduler: { providerRegistryId: 'custom', chunkSize: 10, maxChars: 5000, parallelExecution: true,
         maxConcurrentFlushes: 4, pageWorkerLimit: 4 }, pageBatchSize: 10, pageWorkerCap: 4 }).ok).toBe(true);
-    for (const [optimizationLevel, maxConcurrent, chunkSize] of [[1, 1, 50], [3, 2, 25], [5, 4, 10]]) {
+    expect(CUSTOM_LEVEL_3_MAX_CONCURRENT).toBe(getProviderConfiguration('Custom', 3).rateLimit.maxConcurrent);
+    for (const [optimizationLevel, maxConcurrent, chunkSize] of [[1, 1, 50], [3, 3, 25], [5, 4, 10]]) {
+      const configured = getProviderConfiguration('Custom', optimizationLevel);
+      expect(CUSTOM_RUNTIME_EXPECTATIONS[optimizationLevel]).toEqual({
+        characterLimit: configured.batching.characterLimit,
+        maxConcurrent: configured.rateLimit.maxConcurrent,
+      });
       const runtime = { provider: 'custom', optimizationLevel, batching: { characterLimit: 5000 }, expectedBatching: { characterLimit: 5000 }, maxConcurrent, configuredMaxConcurrent: maxConcurrent };
       expect(registryIdToName('custom')).toBe('Custom');
       expect(validateProviderRuntime({ requestedProvider: 'custom', requestedOptimizationLevel: optimizationLevel, snapshot: runtime }).ok).toBe(true);
@@ -2327,5 +2338,14 @@ describe('page translation benchmark measurements', () => {
     expect(validateEffectiveSettings(expected, expected).ok).toBe(true);
     expect(validateEffectiveSettings({ ...expected, lazyLoading: undefined }, expected).issues).toContain('effective lazyLoading mismatch: expected false, got undefined');
     expect(validateEffectiveSettings({ ...expected, autoTranslateOnDOMChanges: true }, expected).ok).toBe(false);
+  });
+
+  it('observes per-batch AUTO resolution on provider roots without removed session-level pageSourceResolvers', () => {
+    const workerSource = readFileSync('scripts/dev/page-translation/e2e-benchmark/worker-entry.mjs', 'utf8');
+    expect(workerSource).not.toContain('pageSourceResolvers');
+    expect(workerSource).not.toContain('sourceResolvers');
+    expect(workerSource).toContain('sourceLanguage: sourceLanguage ?? null');
+    expect(workerSource).toContain('targetLanguage: targetLanguage ?? null');
+    expect(workerSource).toContain('languagePairResolved: options?.languagePairResolved === true');
   });
 });

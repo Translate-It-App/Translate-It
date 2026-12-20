@@ -11,9 +11,6 @@ export async function executeGoogleV2_503({
 }) {
   const networkId = event.params.networkId ?? null;
   const network = networkId ? providerNetworkEvents.get(`${event.sessionId}:${networkId}`) : null;
-  const resources = sessionId ? await evaluate(chrome, workerSession,
-    `globalThis.__pageTranslationBenchmark.resourceSnapshot([],[${JSON.stringify(sessionId)}])`, undefined, false) : null;
-  const resolver = resources?.sourceResolvers?.[sessionId];
   const roots = await evaluate(chrome, workerSession,
     'globalThis.__pageTranslationBenchmark.cancellationSnapshot()', undefined, false);
   const matchingRoots = (roots?.providerRoots ?? []).filter(root => root.sessionId === sessionId
@@ -22,18 +19,18 @@ export async function executeGoogleV2_503({
   const root = logicalRoots.length === 1 ? logicalRoots[0] : null;
   const selection = selectResolvedGoogleAttempt({
     request: { networkId, sourceLanguage: requestRecord.sourceLanguageQuery },
-    classification, resolver, failedCount: evidence.injected503.length,
+    classification, root, failedCount: evidence.injected503.length,
   });
   const targetIds = body.map(text => fixtureConfig.targets.find(target => target.source === text)?.id ?? null);
   const base = {
     attemptId: `resilience-${evidence.attempts.length + 1}`, networkId, pageSessionId: sessionId,
     logicalMessageId: root?.messageId ?? null, texts: body, targetIds, physicalStartedWallMs: network?.wallTime ?? null,
-    source: resolver?.effectiveSourceLanguage ?? null, sourceLanguageQuery: requestRecord.sourceLanguageQuery ?? null,
-    target: resolver?.effectiveTargetLanguage ?? null,
+    source: root?.sourceLanguage ?? null, sourceLanguageQuery: requestRecord.sourceLanguageQuery ?? null,
+    target: root?.targetLanguage ?? null,
   };
   if (evidence.injected503.length && sameProviderTexts(evidence.injected503[0].texts, body)) base.retryOf = evidence.injected503[0].attemptId;
   evidence.attempts.push(base);
-  requestRecord.resilienceCorrelation = { ...base, resolver, matchingRootCount: logicalRoots.length, selection };
+  requestRecord.resilienceCorrelation = { ...base, matchingRootCount: logicalRoots.length, selection };
   if (!selection.selected) return false;
   if (!root || !targetIds.length || targetIds.some(id => id === null)) throw new Error('Resolved Google request lacks unique QueueManager/logical target correlation.');
   const failure = { ...base, status: 503, selectedAt: now() };

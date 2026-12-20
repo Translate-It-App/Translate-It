@@ -12,7 +12,6 @@ export function restoreSnapshotsMatch(original, restored) {
 const RESOURCE_COMPONENTS = Object.freeze([
   'QueueManager',
   'RateLimitManager',
-  'source resolver',
   'lifecycle registry',
   'scheduler',
   'active promises',

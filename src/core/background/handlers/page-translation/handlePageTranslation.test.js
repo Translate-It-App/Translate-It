@@ -7,6 +7,7 @@ import { tabPermissionChecker } from '@/core/tabPermissions.js';
 import { handlePageTranslation, revokeManualPageAuthority } from './handlePageTranslation.js';
 import { PageNavigationTracker, pageNavigationTracker } from '@/core/background/PageNavigationTracker.js';
 import { unifiedTranslationService } from '@/core/services/translation/UnifiedTranslationService.js';
+import { statsManager } from '@/features/translation/core/TranslationStatsManager.js';
 
 const navigationStore = vi.hoisted(() => ({ saved: {} }));
 const exclusionState = vi.hoisted(() => ({ check: null }));
@@ -52,7 +53,6 @@ vi.mock('@/core/extensionContext.js', () => ({
 vi.mock('@/core/services/translation/UnifiedTranslationService.js', () => ({
   unifiedTranslationService: {
     handleTranslationRequest: vi.fn(),
-    clearPageSourceSession: vi.fn(),
   },
 }));
 
@@ -3282,27 +3282,14 @@ describe('handlePageTranslation target tab ownership', () => {
   });
 });
 
-describe('Page lifecycle source-resolution cleanup', () => {
+describe('Page lifecycle summary reporting', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   const sessionId = 'shared-page-session';
-  const cachedPair = {
-    effectiveSourceLanguage: 'es',
-    effectiveTargetLanguage: 'fa',
-  };
 
-  function seedCachedPair() {
-    const cachedPairs = new Map([[sessionId, cachedPair]]);
-    unifiedTranslationService.clearPageSourceSession.mockImplementation((id) => {
-      cachedPairs.delete(id);
-    });
-    return cachedPairs;
-  }
-
-  it('preserves the cached source pair after a nonfatal child-frame error', async () => {
-    const cachedPairs = seedCachedPair();
+  it('reports nonfatal child-frame errors without clearing session stats', async () => {
     browser.runtime.sendMessage.mockResolvedValue({ success: true });
 
     await handlePageTranslation({
@@ -3310,20 +3297,22 @@ describe('Page lifecycle source-resolution cleanup', () => {
       data: { sessionId, isFatal: false },
     }, { tab: { id: 42 }, frameId: 7 });
 
-    expect(cachedPairs.get(sessionId)).toBe(cachedPair);
-    expect(unifiedTranslationService.clearPageSourceSession).not.toHaveBeenCalled();
+    expect(statsManager.printSummary).toHaveBeenCalledWith(sessionId, {
+      status: 'Error',
+      success: false,
+      clear: false,
+    });
   });
 
   it.each([
     ['completion', MessageActions.PAGE_TRANSLATE_COMPLETE, {
       translatedCount: 1, totalCount: 1, isTranslated: true, isAutoTranslating: false,
-    }],
-    ['fatal error', MessageActions.PAGE_TRANSLATE_ERROR, { isFatal: true }],
-    ['legacy terminal error', MessageActions.PAGE_TRANSLATE_ERROR, {}],
-    ['cancellation', MessageActions.PAGE_TRANSLATE_CANCELLED, {}],
-    ['restore', MessageActions.PAGE_RESTORE_COMPLETE, {}],
-  ])('clears the cached source pair on terminal %s', async (_label, action, data) => {
-    const cachedPairs = seedCachedPair();
+    }, { status: 'Complete', success: true, clear: false }],
+    ['fatal error', MessageActions.PAGE_TRANSLATE_ERROR, { isFatal: true }, { status: 'Error', success: false, clear: false }],
+    ['legacy terminal error', MessageActions.PAGE_TRANSLATE_ERROR, {}, { status: 'Error', success: false, clear: false }],
+    ['cancellation', MessageActions.PAGE_TRANSLATE_CANCELLED, {}, { status: 'Stopped', success: true, clear: true }],
+    ['restore', MessageActions.PAGE_RESTORE_COMPLETE, {}, { status: 'Page Restored', success: true, clear: true }],
+  ])('reports lifecycle summary on %s', async (_label, action, data, expectedSummary) => {
     browser.runtime.sendMessage.mockResolvedValue({ success: true });
 
     await handlePageTranslation({
@@ -3331,8 +3320,7 @@ describe('Page lifecycle source-resolution cleanup', () => {
       data: { sessionId, ...data },
     }, sender);
 
-    expect(cachedPairs.has(sessionId)).toBe(false);
-    expect(unifiedTranslationService.clearPageSourceSession).toHaveBeenCalledWith(sessionId);
+    expect(statsManager.printSummary).toHaveBeenCalledWith(sessionId, expectedSummary);
   });
 });
 
