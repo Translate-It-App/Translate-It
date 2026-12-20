@@ -163,7 +163,7 @@ function stopAutoOperationFixture(mutator = () => {}) {
     physical: { messageId: secondMessageId, sessionId, status: 'rejected', operationAborted: true, controllerAbortedAtEnd: true, settledSequence: 9 },
     resources: { available: true, activeLifecycleIds: [], activeRequestIds: [], requests: [
       { messageId: firstMessageId, status: 'completed', operationOwned: false }, { messageId: secondMessageId, status: 'cancelled', operationOwned: false },
-    ], sourceResolverPresent: false, queueEmpty: true, rateLimitIdle: true, leaseActiveCount: 0, leaseTimerActive: false },
+    ], queueEmpty: true, rateLimitIdle: true, leaseActiveCount: 0, leaseTimerActive: false },
   };
   const final = {
     sessionId, firstBatchMessageId: firstMessageId, firstBatchTargetIds: firstIds, secondBatchMessageId: secondMessageId, secondBatchTargetIds: secondIds,

@@ -434,7 +434,7 @@ export function validateStaleSuccessEvidence({ gate, invalidation, guard, batch,
   return { ok: issues.length === 0, issues };
 }
 
-export function validateRuntimeResources(snapshot, { activeMessageId = null, terminalMessageIds = [], sessionIds = [], final = false, additionalAllowedMessageIds = [] } = {}) {
+export function validateRuntimeResources(snapshot, { activeMessageId = null, terminalMessageIds = [], final = false, additionalAllowedMessageIds = [] } = {}) {
   const issues = [];
   if (snapshot?.available !== true) issues.push('runtime resource APIs are missing or unavailable');
   const lifecycleIds = snapshot?.lifecycle?.activeIds;
@@ -443,7 +443,6 @@ export function validateRuntimeResources(snapshot, { activeMessageId = null, ter
   const queue = snapshot?.queue;
   const rateLimit = snapshot?.rateLimit;
   const lease = snapshot?.lease;
-  const resolvers = snapshot?.sourceResolvers;
   if (!Array.isArray(lifecycleIds)) issues.push('lifecycle active-ID snapshot is missing');
   if (!Array.isArray(serviceActiveIds)) issues.push('request-tracker active-ID snapshot is missing');
   if (!Array.isArray(requestStates)) issues.push('request/operation ownership snapshot is missing');
@@ -459,9 +458,6 @@ export function validateRuntimeResources(snapshot, { activeMessageId = null, ter
       || typeof lease.timerActive !== 'boolean') issues.push('BackgroundOperationLease snapshot is missing');
   else if ((lease.activeOperationCount > 0) !== (lease.activeOperationIds.length > 0)
       || lease.activeOperationCount < lease.activeOperationIds.length) issues.push('BackgroundOperationLease ID/count accounting is inconsistent');
-  if (!resolvers || typeof resolvers !== 'object' || sessionIds.some(id => !Object.prototype.hasOwnProperty.call(resolvers, id))) {
-    issues.push('session AUTO-resolution snapshot is missing');
-  }
   if (!requestStates) return { ok: false, issues };
 
   if (activeMessageId) {
@@ -496,7 +492,6 @@ export function validateRuntimeResources(snapshot, { activeMessageId = null, ter
       issues.push('RateLimitManager retains active, queued, or processing work');
     }
     if (lease && (lease.activeOperationIds.length !== 0 || lease.activeOperationCount !== 0 || lease.timerActive)) issues.push('background operation lease remains active');
-    for (const id of sessionIds) if (resolvers?.[id]?.present !== false) issues.push(`AUTO source resolver remains for ${id}`);
   }
   return { ok: issues.length === 0, issues };
 }

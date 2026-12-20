@@ -210,7 +210,18 @@ const marker = {
           ids,
           controllerAbortedAtStart: options?.abortController?.signal?.aborted ?? null,
         });
-        const root = { operation, messageId: options?.messageId ?? null, sessionId: options?.sessionId ?? null, texts, ids, controller: options?.abortController ?? null };
+        const root = {
+          operation,
+          messageId: options?.messageId ?? null,
+          sessionId: options?.sessionId ?? null,
+          sourceLanguage: sourceLanguage ?? null,
+          targetLanguage: targetLanguage ?? null,
+          languagePairResolved: options?.languagePairResolved === true,
+          mixedLanguageRisk: options?.mixedLanguageRisk === true,
+          texts,
+          ids,
+          controller: options?.abortController ?? null,
+        };
         providerRoots.push(root);
         let result;
         try { result = originalTranslate.call(this, text, sourceLanguage, targetLanguage, options); }
@@ -360,6 +371,8 @@ const marker = {
       ledger: cancellationLedger.snapshot(sessionId),
       instrumentationErrors: [...cancellationInstrumentationErrors],
       providerRoots: roots.map(root => ({ messageId: root.messageId, sessionId: root.sessionId,
+        sourceLanguage: root.sourceLanguage ?? null, targetLanguage: root.targetLanguage ?? null,
+        languagePairResolved: root.languagePairResolved === true, mixedLanguageRisk: root.mixedLanguageRisk === true,
         ids: root.operation?.ids ?? root.ids ?? null, texts: root.operation?.texts ?? root.texts, status: root.operation?.status ?? root.status,
         controllerAborted: root.controller?.signal?.aborted ?? null,
         errorName: root.operation?.errorName ?? null, error: root.operation?.error ?? null,
@@ -399,14 +412,13 @@ const marker = {
       retained: { roots: providerRoots.length, controllers: lifecycleControllers.size, abortObservers: controllerAbortObservers.size },
     };
   },
-  resourceSnapshot(messageIds = [], sessionIds = []) {
+  resourceSnapshot(messageIds = []) {
     const engine = unifiedTranslationService.translationEngine;
     const registry = engine?.lifecycleRegistry;
     const tracker = unifiedTranslationService.requestTracker;
     const queueAvailable = queueManager?.queues instanceof Map && queueManager?.processing instanceof Map
       && queueManager?.retryTimeouts instanceof Map;
     const rateAvailable = rateLimitManager?.providerStates instanceof Map;
-    const resolvers = unifiedTranslationService.modeCoordinator?.pageSourceResolvers;
     const leaseStatus = backgroundOperationLease.getStatus();
     const lease = leaseStatus ? {
       activeOperationIds: leaseStatus.activeOperationIds,
@@ -415,7 +427,7 @@ const marker = {
     } : null;
     return {
       available: !!registry && registry.activeTranslations instanceof Map && tracker?.requests instanceof Map
-        && queueAvailable && rateAvailable && resolvers instanceof Map && !!lease,
+        && queueAvailable && rateAvailable && !!lease,
       lifecycle: {
         activeIds: registry?.activeTranslations instanceof Map ? [...registry.activeTranslations.keys()] : null,
       },
@@ -429,17 +441,6 @@ const marker = {
             return { messageId, status: request?.status ?? null, operationOwned: !!request && unifiedTranslationService._getOperation(request) !== null };
           }) : null,
       },
-      sourceResolvers: resolvers instanceof Map
-        ? Object.fromEntries(sessionIds.map(sessionId => {
-          const state = resolvers.get(sessionId);
-          return [sessionId, state ? {
-            present: true,
-            effectiveSourceLanguage: state.effectiveSourceLanguage ?? null,
-            effectiveTargetLanguage: state.effectiveTargetLanguage ?? null,
-            status: state.status ?? null,
-            resolutionPending: typeof state._resolveSource === 'function',
-          } : { present: false }];
-        })) : null,
       queue: queueAvailable ? {
         depths: Object.fromEntries([...queueManager.queues].map(([provider, queue]) => [provider, Array.isArray(queue) ? queue.length : null])),
         processing: Object.fromEntries([...queueManager.processing]),

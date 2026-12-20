@@ -1,4 +1,4 @@
-import { claimGoogleTimeoutRequest, commitGoogleTimeoutRequest, findGoogleTimeoutBatchError, findGoogleTimeoutCancelMessage, findGoogleTimeoutControllerAbort, GOOGLE_TIMEOUT_OBSERVATION_TIMEOUT_MS, requireGoogleTimeoutReservation, selectResolvedGoogleTimeoutBatch, validateGoogleTimeoutEvidence } from '../resilience-probes.mjs';
+import { claimGoogleTimeoutRequest, commitGoogleTimeoutRequest, findGoogleTimeoutBatchError, findGoogleTimeoutCancelMessage, findGoogleTimeoutControllerAbort, GOOGLE_TIMEOUT_OBSERVATION_TIMEOUT_MS, isConcreteBatchResolution, requireGoogleTimeoutReservation, selectResolvedGoogleTimeoutBatch, validateGoogleTimeoutEvidence } from '../resilience-probes.mjs';
 export function createGoogleV2TimeoutProtocol() {
   return { armed: false, claimed: false, held: null, selectionFailures: [], releaseRequested: false };
 }
@@ -14,9 +14,6 @@ export function recordGoogleTimeoutFailedTargetDOM(protocol, evidence) {
 export async function executeGoogleV2Timeout({ googleTimeoutProtocol, classification, event, requestRecord, requestId, body, fixtureConfig, sessionId, providerNetworkEvents, resilienceEvidence, chrome, workerSession, pageSession, contentContext, evaluate, captureRequestViewport, until, now, reservation, classifyHeldFetchRelease, sameProviderTexts }) {
 if (googleTimeoutProtocol && classification.provider === 'googlev2') {
   const networkId = event.params.networkId ?? null;
-  const resources = sessionId ? await evaluate(chrome, workerSession,
-    `globalThis.__pageTranslationBenchmark.resourceSnapshot([],[${JSON.stringify(sessionId)}])`, undefined, false) : null;
-  const resolver = resources?.sourceResolvers?.[sessionId];
   const roots = await evaluate(chrome, workerSession,
     'globalThis.__pageTranslationBenchmark.cancellationSnapshot()', undefined, false);
   const logicalRoots = (roots?.providerRoots ?? []).filter(root => root.sessionId === sessionId
@@ -26,14 +23,14 @@ if (googleTimeoutProtocol && classification.provider === 'googlev2') {
   const targetIds = body.map(text => fixtureConfig.targets.find(target => target.source === text)?.id ?? null);
   const selection = selectResolvedGoogleTimeoutBatch({
     request: { networkId, sessionId, sourceLanguage: requestRecord.sourceLanguageQuery, texts: body, targetIds },
-    classification, resolver, roots: roots?.providerRoots ?? [],
+    classification, roots: roots?.providerRoots ?? [],
     failedCount: googleTimeoutProtocol.held || googleTimeoutProtocol.claimed ? 1 : 0, armed: googleTimeoutProtocol.armed,
   });
   const physical = providerNetworkEvents.get(`${event.sessionId}:${networkId}`);
   requestRecord.googleTimeoutCorrelation = {
     networkId, sessionId, messageId: root?.messageId ?? null,
-    targetIds, texts: body, source: resolver?.effectiveSourceLanguage ?? null,
-    target: resolver?.effectiveTargetLanguage ?? null, selection,
+    targetIds, texts: body, source: root?.sourceLanguage ?? null,
+    target: root?.targetLanguage ?? null, selection,
   };
   const attempt = {
     attemptId: requestRecord.physicalAttemptId ?? `googlev2-timeout-${resilienceEvidence.attempts.length + 1}`,
@@ -142,7 +139,7 @@ if (googleTimeoutProtocol && classification.provider === 'googlev2') {
     }
     return true;
   }
-  if (googleTimeoutProtocol.armed && resolver?.resolutionPending === false && resolver.effectiveSourceLanguage !== 'auto'
+  if (googleTimeoutProtocol.armed && isConcreteBatchResolution(root)
       && body.length === 25 && selection.reason !== 'not-first-google-physical-attempt') {
     googleTimeoutProtocol.selectionFailures.push({ networkId, reason: selection.reason, targetIds });
   }

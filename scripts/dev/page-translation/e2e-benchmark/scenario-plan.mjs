@@ -69,6 +69,12 @@ export function pageTranslationStartMessage(provider = 'edge') {
   return { action: 'page-translate', data: { provider, targetLanguage: 'fr' } };
 }
 
+export const CUSTOM_RUNTIME_EXPECTATIONS = Object.freeze({
+  1: Object.freeze({ characterLimit: 5000, maxConcurrent: 1 }),
+  3: Object.freeze({ characterLimit: 5000, maxConcurrent: 3 }),
+  5: Object.freeze({ characterLimit: 5000, maxConcurrent: 4 }),
+});
+
 export function validateProviderRuntime({ requestedProvider, requestedOptimizationLevel, snapshot, expectedBatching, pageWorkerCap }) {
   const issues = [];
   if (snapshot?.provider !== requestedProvider) issues.push(`effective provider mismatch: expected ${requestedProvider}, got ${snapshot?.provider ?? 'unavailable'}`);
@@ -78,9 +84,9 @@ export function validateProviderRuntime({ requestedProvider, requestedOptimizati
   if (!Number.isFinite(snapshot?.maxConcurrent) || snapshot.maxConcurrent < 1) issues.push('effective scheduler concurrency unavailable');
   else if (Number.isFinite(snapshot.configuredMaxConcurrent) && snapshot.maxConcurrent !== snapshot.configuredMaxConcurrent) issues.push('effective scheduler concurrency mismatch');
   if (requestedProvider === 'custom') {
-    const expected = { 1: 1, 3: 2, 5: 4 }[requestedOptimizationLevel];
-    if (!expected || snapshot?.batching?.characterLimit !== 5000) issues.push(`Custom characterLimit mismatch: expected 5000, got ${snapshot?.batching?.characterLimit ?? 'unavailable'}`);
-    if (snapshot?.maxConcurrent !== expected) issues.push(`Custom provider limiter mismatch: expected ${expected ?? 'unsupported'}, got ${snapshot?.maxConcurrent ?? 'unavailable'}`);
+    const expected = CUSTOM_RUNTIME_EXPECTATIONS[requestedOptimizationLevel];
+    if (!expected || snapshot?.batching?.characterLimit !== expected.characterLimit) issues.push(`Custom characterLimit mismatch: expected ${expected?.characterLimit ?? 'unsupported'}, got ${snapshot?.batching?.characterLimit ?? 'unavailable'}`);
+    if (snapshot?.maxConcurrent !== expected?.maxConcurrent) issues.push(`Custom provider limiter mismatch: expected ${expected?.maxConcurrent ?? 'unsupported'}, got ${snapshot?.maxConcurrent ?? 'unavailable'}`);
   } else if (requestedProvider === 'googlev2') {
     const expected = { 1: { characterLimit: 7500, maxConcurrent: 1 }, 3: { characterLimit: 5000, maxConcurrent: 6 }, 5: { characterLimit: 3000, maxConcurrent: 8 } }[requestedOptimizationLevel];
     if (expected && pageWorkerCap !== undefined) expected.maxConcurrent = pageWorkerCap * 2;

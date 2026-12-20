@@ -709,12 +709,12 @@ function validStopWorkerEvidence(value, sessionId, firstMessageId, secondMessage
      && physical.messageId === secondMessageId && physical.sessionId === sessionId && physical.status === 'rejected'
      && Number.isSafeInteger(physical.settledSequence)
      && physical.settledSequence > abort.sequence
-    && exact(resources, ['available', 'activeLifecycleIds', 'activeRequestIds', 'requests', 'sourceResolverPresent', 'queueEmpty', 'rateLimitIdle', 'leaseActiveCount', 'leaseTimerActive'])
+    && exact(resources, ['available', 'activeLifecycleIds', 'activeRequestIds', 'requests', 'queueEmpty', 'rateLimitIdle', 'leaseActiveCount', 'leaseTimerActive'])
     && resources.available === true && Array.isArray(resources.activeLifecycleIds) && resources.activeLifecycleIds.every(id => id !== firstMessageId && id !== secondMessageId)
     && Array.isArray(resources.activeRequestIds) && resources.activeRequestIds.every(id => id !== firstMessageId && id !== secondMessageId)
     && Array.isArray(resources.requests) && resources.requests.length === 2
     && resources.requests.every(item => exact(item, ['messageId', 'status', 'operationOwned']) && [firstMessageId, secondMessageId].includes(item.messageId) && item.operationOwned === false && !['pending', 'processing', 'streaming'].includes(item.status))
-    && resources.sourceResolverPresent === false && resources.queueEmpty === true && resources.rateLimitIdle === true
+    && resources.queueEmpty === true && resources.rateLimitIdle === true
     && resources.leaseActiveCount === 0 && resources.leaseTimerActive === false;
 }
 function isTargetIdsSubset(value) {

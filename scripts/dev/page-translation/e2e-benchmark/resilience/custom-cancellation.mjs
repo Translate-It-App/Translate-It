@@ -1,4 +1,4 @@
-import { selectResolvedCustomCancellationBatch, validateCustomCancellationEvidence } from '../resilience-probes.mjs';
+import { isConcreteBatchResolution, selectResolvedCustomCancellationBatch, validateCustomCancellationEvidence } from '../resilience-probes.mjs';
 import { classifyHeldFetchRelease as classifyReleaseEvidence, validatePostInvalidationEvidence } from '../cancellation-probes.mjs';
 
 const readPageDOM = (chrome, pageSession, contentContext, evaluate) => evaluate(chrome, pageSession,
@@ -41,27 +41,29 @@ export function createCustomCancellationProtocol() {
     admissions: [], admissionTail: Promise.resolve(), evidence: { attempts: [], admissions: [] } };
 }
 
-export async function awaitConcreteCustomCancellationResolver({ sessionId, readResources, until }) {
+export async function awaitConcreteCustomCancellationBatch({ sessionId, readSnapshot, until }) {
   return until(async () => {
-    const resources = await readResources();
-    const resolver = resources?.sourceResolvers?.[sessionId];
-    return resolver?.present && resolver.resolutionPending === false
-      && resolver.effectiveSourceLanguage && resolver.effectiveSourceLanguage.toLowerCase() !== 'auto'
-      && resolver.effectiveTargetLanguage && resolver.effectiveTargetLanguage.toLowerCase() !== 'auto'
-      ? resources : null;
+    const snapshot = await readSnapshot();
+    const resolvedRoot = (snapshot?.providerRoots ?? []).find(root => root.sessionId === sessionId
+      && isConcreteBatchResolution(root));
+    return resolvedRoot ? {
+      messageId: resolvedRoot.messageId ?? null,
+      sourceLanguage: resolvedRoot.sourceLanguage,
+      targetLanguage: resolvedRoot.targetLanguage,
+    } : null;
   });
 }
 
-export function armCustomCancellation({ protocol, sessionId, resolver, initialIds, fixtureConfig, now }) {
-  if (!resolver?.present || resolver.resolutionPending !== false
-      || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-      || !resolver.effectiveTargetLanguage) throw new Error('Custom cancellation requires concrete AUTO resolution.');
+export function armCustomCancellation({ protocol, sessionId, batchResolution, initialIds, fixtureConfig, now }) {
+  if (!isConcreteBatchResolution(batchResolution)) {
+    throw new Error('Custom cancellation requires concrete per-batch AUTO resolution.');
+  }
   protocol.armed = true;
   protocol.initialTargetIds = new Set(initialIds);
   protocol.armedWallMs = now();
   protocol.sessionId = sessionId;
   protocol.fixtureTargetBySource = new Map(fixtureConfig.targets.map(target => [target.source, target.id]));
-  protocol.evidence.arm = { sessionId, resolver, initialTargetIds: [...initialIds], armedWallMs: protocol.armedWallMs };
+  protocol.evidence.arm = { sessionId, batchResolution, initialTargetIds: [...initialIds], armedWallMs: protocol.armedWallMs };
 }
 
 export function admitCustomCancellationRequest({ protocol, event, requestRecord, requestId, reservation, body, now }) {
@@ -213,16 +215,12 @@ export async function executeCustomCancellation({ protocol, requestId, requestRe
   const networkId = admission.networkId;
   const networkSessionId = admission.networkSessionId;
   const targetIds = body.map(text => fixtureConfig.targets.find(target => target.source === text)?.id ?? null);
-  const [resources, snapshot] = await Promise.all([
-    evaluate(chrome, workerSession,
-      `globalThis.__pageTranslationBenchmark.resourceSnapshot([], [${JSON.stringify(sessionId)}])`, undefined, false),
-    evaluate(chrome, workerSession, 'globalThis.__pageTranslationBenchmark.cancellationSnapshot()', undefined, false),
-  ]);
-  const resolver = resources?.sourceResolvers?.[sessionId];
+  const snapshot = await evaluate(chrome, workerSession,
+    'globalThis.__pageTranslationBenchmark.cancellationSnapshot()', undefined, false);
   const roots = (snapshot?.providerRoots ?? []).filter(root => root.sessionId === sessionId && sameProviderTexts(root.texts, body));
   const selection = selectResolvedCustomCancellationBatch({
     request: { networkId, sessionId, physicalStartedWallMs: network.wallTime, texts: body, targetIds },
-    classification: { kind: 'provider-translation', provider: 'custom' }, resolver, roots,
+    classification: { kind: 'provider-translation', provider: 'custom' }, roots,
     expectedTargetIds: fixtureConfig.targets.map(target => target.id),
     initialTargetIds: [...protocol.initialTargetIds], armedWallMs: protocol.armedWallMs,
   });

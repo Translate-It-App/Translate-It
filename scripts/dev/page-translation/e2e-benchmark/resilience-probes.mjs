@@ -1,5 +1,8 @@
 import { TRANSLATION_BATCH_EXECUTION_TIMEOUT_MS } from '../../../../src/shared/constants/translation.js';
 
+// Mirrors ProviderConfigurations.js Custom Level 3 rateLimit.maxConcurrent (verified in Vitest).
+export const CUSTOM_LEVEL_3_MAX_CONCURRENT = 3;
+
 export const GOOGLE_TIMEOUT_TRANSPORT_WATCHDOG_MS = 30_000;
 export const GOOGLE_TIMEOUT_OBSERVATION_TIMEOUT_MS =
   TRANSLATION_BATCH_EXECUTION_TIMEOUT_MS + GOOGLE_TIMEOUT_TRANSPORT_WATCHDOG_MS;
@@ -37,17 +40,24 @@ export function validateResilienceProbeIsolation({ selected, probe, provider, op
   return true;
 }
 
-export function selectResolvedGeminiAttempt({ request, classification, resolver, failedCount, roots = [] }) {
+export function isConcreteBatchResolution(root) {
+  return typeof root?.sourceLanguage === 'string'
+    && root.sourceLanguage.trim() !== ''
+    && root.sourceLanguage.toLowerCase() !== 'auto'
+    && typeof root?.targetLanguage === 'string'
+    && root.targetLanguage.trim() !== ''
+    && root.targetLanguage.toLowerCase() !== 'auto';
+}
+
+export function selectResolvedGeminiAttempt({ request, classification, failedCount, roots = [] }) {
   if (classification?.kind !== 'provider-translation' || classification.provider !== 'gemini'
       || failedCount !== 0 || !request?.networkId) return { selected: false, reason: 'not-first-gemini-physical-attempt' };
-  if (!resolver?.present || resolver.resolutionPending !== false
-      || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-      || !resolver.effectiveTargetLanguage) return { selected: false, reason: 'source-not-concretely-resolved' };
   const matching = roots.filter(root => root.sessionId === request.sessionId
     && JSON.stringify(root.texts) === JSON.stringify(request.texts));
   if (matching.length !== 1) return { selected: false, reason: 'logical-batch-correlation-not-unique' };
-  return { selected: true, source: resolver.effectiveSourceLanguage,
-    target: resolver.effectiveTargetLanguage, messageId: matching[0].messageId };
+  if (!isConcreteBatchResolution(matching[0])) return { selected: false, reason: 'source-not-concretely-resolved' };
+  return { selected: true, source: matching[0].sourceLanguage,
+    target: matching[0].targetLanguage, messageId: matching[0].messageId };
 }
 
 export function validateGeminiQueueAttemptEvidence(events, { messageId } = {}) {
@@ -149,21 +159,16 @@ export function validateGeminiStructuredRecovery(evidence) {
   return { ok: issues.length === 0, issues };
 }
 
-export function selectResolvedCustomAttempt({ request, classification, resolver, failedCount }) {
+export function selectResolvedCustomAttempt({ request, classification, root, failedCount }) {
   if (classification?.kind !== 'provider-translation' || classification.provider !== 'custom'
       || failedCount !== 0 || !request?.networkId) return { selected: false, reason: 'not-first-custom-physical-attempt' };
-  if (!resolver?.present || resolver.resolutionPending !== false
-      || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-      || !resolver.effectiveTargetLanguage) return { selected: false, reason: 'source-not-concretely-resolved' };
-  return { selected: true, source: resolver.effectiveSourceLanguage, target: resolver.effectiveTargetLanguage };
+  if (!isConcreteBatchResolution(root)) return { selected: false, reason: 'source-not-concretely-resolved' };
+  return { selected: true, source: root.sourceLanguage, target: root.targetLanguage };
 }
 
-export function selectResolvedCustom400Batch({ request, classification, resolver, roots = [], failedCount, initialTargetIds = [], armedWallMs }) {
+export function selectResolvedCustom400Batch({ request, classification, roots = [], failedCount, initialTargetIds = [], armedWallMs }) {
   if (classification?.kind !== 'provider-translation' || classification.provider !== 'custom'
       || failedCount !== 0 || !request?.networkId) return { selected: false, reason: 'not-first-custom-400-batch' };
-  if (!resolver?.present || resolver.resolutionPending !== false
-      || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-      || !resolver.effectiveTargetLanguage) return { selected: false, reason: 'source-not-concretely-resolved' };
   if (!Number.isFinite(request.physicalStartedWallMs) || !Number.isFinite(armedWallMs)
       || request.physicalStartedWallMs < armedWallMs) return { selected: false, reason: 'request-did-not-start-after-arm' };
   const matching = roots.filter(root => root.sessionId === request.sessionId
@@ -172,23 +177,21 @@ export function selectResolvedCustom400Batch({ request, classification, resolver
       || matching[0]?.sessionId !== request.sessionId) {
     return { selected: false, reason: 'batch-size-or-logical-correlation-not-unique' };
   }
+  if (!isConcreteBatchResolution(matching[0])) return { selected: false, reason: 'source-not-concretely-resolved' };
   const targetIds = request.targetIds;
   if (!Array.isArray(targetIds) || targetIds.length !== 25 || targetIds.some(id => typeof id !== 'string')
       || new Set(targetIds).size !== 25 || targetIds.some(id => initialTargetIds.includes(id))) {
     return { selected: false, reason: 'batch-targets-invalid-or-initial' };
   }
-  return { selected: true, source: resolver.effectiveSourceLanguage,
-    target: resolver.effectiveTargetLanguage, messageId: matching[0].messageId,
+  return { selected: true, source: matching[0].sourceLanguage,
+    target: matching[0].targetLanguage, messageId: matching[0].messageId,
     sessionId: matching[0].sessionId, targetIds: [...targetIds], texts: [...request.texts] };
 }
 
-export function selectResolvedCustomCancellationBatch({ request, classification, resolver, roots = [],
+export function selectResolvedCustomCancellationBatch({ request, classification, roots = [],
   expectedTargetIds = [], initialTargetIds = [], armedWallMs }) {
   if (classification?.kind !== 'provider-translation' || classification.provider !== 'custom'
       || !request?.networkId) return { selected: false, reason: 'not-custom-physical-request' };
-  if (!resolver?.present || resolver.resolutionPending !== false
-      || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-      || !resolver.effectiveTargetLanguage) return { selected: false, reason: 'source-not-concretely-resolved' };
   if (!Number.isFinite(request.physicalStartedWallMs) || !Number.isFinite(armedWallMs)
       || request.physicalStartedWallMs < armedWallMs) return { selected: false, reason: 'request-did-not-start-after-arm' };
   const matching = roots.filter(root => root.sessionId === request.sessionId
@@ -201,7 +204,9 @@ export function selectResolvedCustomCancellationBatch({ request, classification,
       || new Set(targetIds).size !== 25 || targetIds.some(id => initialTargetIds.includes(id))) {
     return { selected: false, reason: 'batch-owner-or-target-correlation-invalid' };
   }
-  return { selected: true, messageId: matching[0].messageId, sessionId: matching[0].sessionId,
+  if (!isConcreteBatchResolution(matching[0])) return { selected: false, reason: 'source-not-concretely-resolved' };
+  return { selected: true, source: matching[0].sourceLanguage, target: matching[0].targetLanguage,
+    messageId: matching[0].messageId, sessionId: matching[0].sessionId,
     targetIds: [...targetIds], texts: [...request.texts] };
 }
 
@@ -325,9 +330,11 @@ export function validateCustom400Evidence(evidence) {
       || translation.sessionOwner !== failed?.pageSessionId) {
     issues.push('Custom 400 partial-success accounting, failed-source preservation, terminal, session, or Restore evidence failed');
   }
-  if (!Number.isFinite(evidence.concurrency?.peakPhysical) || evidence.concurrency.peakPhysical > 2
-      || !Number.isFinite(evidence.concurrency?.peakLogical) || evidence.concurrency.peakLogical > 2
-      || evidence.concurrency?.effectiveProviderLimiterCapacity !== 2) issues.push('Custom Level 3 concurrency exceeded two or lacks exact limiter-capacity evidence');
+  if (!Number.isFinite(evidence.concurrency?.peakPhysical) || evidence.concurrency.peakPhysical > CUSTOM_LEVEL_3_MAX_CONCURRENT
+      || !Number.isFinite(evidence.concurrency?.peakLogical) || evidence.concurrency.peakLogical > CUSTOM_LEVEL_3_MAX_CONCURRENT
+      || evidence.concurrency?.effectiveProviderLimiterCapacity !== CUSTOM_LEVEL_3_MAX_CONCURRENT) {
+    issues.push(`Custom Level 3 concurrency exceeded ${CUSTOM_LEVEL_3_MAX_CONCURRENT} or lacks exact limiter-capacity evidence`);
+  }
   if (evidence.resources?.rateLimit?.Custom?.isCircuitOpen !== false) issues.push('Custom provider circuit-breaker state is open or unavailable');
   if (evidence.cleanup?.ok !== true) issues.push('runtime resources did not settle cleanly');
   return { ok: issues.length === 0, issues };
@@ -411,9 +418,7 @@ export function validateCustomCancellationEvidence(input) {
     || (!attempt.selected && !['fulfilled', 'rejected', null].includes(attempt.correlation?.physicalStatus))
     || (attempt.status === null && !statusNullAbortMatched(attempt));
   if (evidence.arm?.sessionId !== held?.pageSessionId || !Number.isFinite(evidence.arm?.armedWallMs)
-      || evidence.arm?.resolver?.resolutionPending !== false
-      || !evidence.arm?.resolver?.effectiveSourceLanguage || evidence.arm.resolver.effectiveSourceLanguage === 'auto'
-      || !evidence.arm?.resolver?.effectiveTargetLanguage) issues.push('initial band and concrete AUTO resolution were not proven before arming');
+      || !isConcreteBatchResolution(evidence.arm?.batchResolution)) issues.push('initial band and concrete AUTO resolution were not proven before arming');
   if (!held?.requestId || !held.networkId || !held.networkSessionId || !held.attemptId || !held.messageId
       || held.pageSessionId !== evidence.arm?.sessionId || held.method !== 'POST'
       || held.targetIds?.length !== 25 || new Set(held.targetIds).size !== 25
@@ -558,7 +563,6 @@ export function validateCustomCancellationEvidence(input) {
       || evidence.cleanup?.pageScheduler?.pendingSettlementCount !== 0
       || evidence.cleanup?.pageScheduler?.batchTimerActive !== false
       || evidence.cleanup?.pageScheduler?.completionTimerActive !== false
-      || evidence.resources?.sourceResolvers?.[held?.pageSessionId]?.present !== false
       || evidence.cleanup?.contentDrain?.pendingOperations !== 0
       || evidence.cleanup?.workerDrain?.ledger?.pending !== 0
       || !Array.isArray(evidence.cleanup?.workerDrain?.providerRoots)
@@ -680,10 +684,12 @@ export function validateCustomCancellationEvidence(input) {
           || !attempts.some(attempt => attempt.logicalMessageId === controller.messageId
             && attempt.correlation?.controllerAborted === controller.aborted))))
      issues.push('worker-drain controllers do not match the cancelled-session attempt ledger');
-  if (!Number.isFinite(evidence.concurrency?.peakPhysical) || evidence.concurrency.peakPhysical > 2
-      || !Number.isFinite(evidence.concurrency?.peakLogical) || evidence.concurrency.peakLogical > 2
-      || evidence.concurrency?.providerLimiterCapacity !== 2
-      || evidence.concurrency?.pageWorkerLimit !== 2) issues.push('Custom Level 3 physical/logical concurrency exceeded or lacked the existing limit of two');
+  if (!Number.isFinite(evidence.concurrency?.peakPhysical) || evidence.concurrency.peakPhysical > CUSTOM_LEVEL_3_MAX_CONCURRENT
+      || !Number.isFinite(evidence.concurrency?.peakLogical) || evidence.concurrency.peakLogical > CUSTOM_LEVEL_3_MAX_CONCURRENT
+      || evidence.concurrency?.providerLimiterCapacity !== CUSTOM_LEVEL_3_MAX_CONCURRENT
+      || evidence.concurrency?.pageWorkerLimit !== CUSTOM_LEVEL_3_MAX_CONCURRENT) {
+    issues.push(`Custom Level 3 physical/logical concurrency exceeded or lacked the configured limit of ${CUSTOM_LEVEL_3_MAX_CONCURRENT}`);
+  }
   if (evidence.releaseClassification?.ok !== true) issues.push('held Fetch release failure was not positively classified after matching cancellation');
   if (evidence.handlerError) issues.push(`held Fetch handler failed: ${evidence.handlerError.message}`);
   return { ok: issues.length === 0, issues };
@@ -700,7 +706,7 @@ export function validateCustom429Evidence(evidence) {
   const b = evidence.roles?.B;
   const pending = evidence.pendingLimiterSibling;
   const cooldown = evidence.cooldown;
-  const armedResolver = evidence.arm?.resolver;
+  const armedBatch = evidence.arm?.batchResolution;
   if (evidence.injected429?.length !== 1 || failed?.status !== 429 || failed?.retryAfterSeconds !== 5
       || failed?.retryAfterHeader !== '5') issues.push('expected exactly one HTTP 429 with Retry-After: 5');
   const retry = evidence.attempts?.filter(attempt => attempt.retryOf === failed?.attemptId) ?? [];
@@ -718,11 +724,9 @@ export function validateCustom429Evidence(evidence) {
       || JSON.stringify(failed?.targetIds) !== JSON.stringify(a?.targetIds)
       || a.sessionId !== b.sessionId || a.sessionId !== failed?.pageSessionId
       || evidence.arm?.sessionId !== failed?.pageSessionId
-      || !armedResolver?.present || armedResolver.resolutionPending !== false
-      || !armedResolver.effectiveSourceLanguage || armedResolver.effectiveSourceLanguage === 'auto'
-      || !armedResolver.effectiveTargetLanguage
-      || a.source !== armedResolver.effectiveSourceLanguage || b.source !== armedResolver.effectiveSourceLanguage
-      || a.target !== armedResolver.effectiveTargetLanguage || b.target !== armedResolver.effectiveTargetLanguage
+      || !isConcreteBatchResolution(armedBatch)
+      || !isConcreteBatchResolution({ sourceLanguage: a.source, targetLanguage: a.target })
+      || !isConcreteBatchResolution({ sourceLanguage: b.source, targetLanguage: b.target })
       || !Array.isArray(a.targetIds) || !a.targetIds.length || !Array.isArray(b.targetIds) || !b.targetIds.length
       || a.targetIds.some(id => b.targetIds.includes(id))
       || a.fetchHeldAt429 !== true || b.heldThroughCooldownEstablished !== true) issues.push('A/B did not overlap with distinct same-session roots and disjoint target IDs');
@@ -799,30 +803,26 @@ export function validateCustom429Evidence(evidence) {
       || evidence.translation?.sessionOwner !== failed?.pageSessionId
       || evidence.translation?.duplicateAcceptedIds?.length
       || evidence.translation?.acceptedTargetCount !== 1000) issues.push('exact source/target count, accepted DOM uniqueness, session owner, terminal or Restore evidence failed');
-  if (!Number.isFinite(evidence.concurrency?.peakPhysical) || evidence.concurrency.peakPhysical > 2
-      || !Number.isFinite(evidence.concurrency?.peakLogical) || evidence.concurrency.peakLogical > 2) {
-    issues.push('logical or physical concurrency exceeded two or lacks evidence');
+  if (!Number.isFinite(evidence.concurrency?.peakPhysical) || evidence.concurrency.peakPhysical > CUSTOM_LEVEL_3_MAX_CONCURRENT
+      || !Number.isFinite(evidence.concurrency?.peakLogical) || evidence.concurrency.peakLogical > CUSTOM_LEVEL_3_MAX_CONCURRENT) {
+    issues.push(`logical or physical concurrency exceeded ${CUSTOM_LEVEL_3_MAX_CONCURRENT} or lacks evidence`);
   }
   if (evidence.cleanup?.ok !== true) issues.push('runtime resources did not settle cleanly');
   return { ok: issues.length === 0, issues };
 }
 
-export function selectResolvedGoogleAttempt({ request, classification, resolver, failedCount }) {
+export function selectResolvedGoogleAttempt({ request, classification, root, failedCount }) {
   if (classification?.kind !== 'provider-translation' || classification.provider !== 'googlev2'
       || failedCount !== 0 || !request?.networkId) return { selected: false, reason: 'not-first-google-physical-attempt' };
-  if (!resolver?.present || resolver.resolutionPending !== false
-      || !resolver.effectiveSourceLanguage || resolver.effectiveSourceLanguage === 'auto'
-      || !resolver.effectiveTargetLanguage) return { selected: false, reason: 'source-not-concretely-resolved' };
-  if (request.sourceLanguage && request.sourceLanguage !== resolver.effectiveSourceLanguage) {
-    return { selected: false, reason: 'request-source-does-not-match-resolved-page-source' };
+  if (!isConcreteBatchResolution(root)) return { selected: false, reason: 'source-not-concretely-resolved' };
+  if (request.sourceLanguage && request.sourceLanguage !== root.sourceLanguage) {
+    return { selected: false, reason: 'request-source-does-not-match-resolved-batch-source' };
   }
-  return { selected: true, source: resolver.effectiveSourceLanguage, target: resolver.effectiveTargetLanguage };
+  return { selected: true, source: root.sourceLanguage, target: root.targetLanguage };
 }
 
-export function selectResolvedGoogleTimeoutBatch({ request, classification, resolver, roots = [], failedCount, armed = false }) {
+export function selectResolvedGoogleTimeoutBatch({ request, classification, roots = [], failedCount, armed = false }) {
   if (!armed) return { selected: false, reason: 'initial-band-not-yet-accepted' };
-  const selected = selectResolvedGoogleAttempt({ request, classification, resolver, failedCount });
-  if (!selected.selected) return selected;
   const matches = roots.filter(root => root.sessionId === request.sessionId
     && typeof root.messageId === 'string' && root.messageId
     && Array.isArray(root.texts) && JSON.stringify(root.texts) === JSON.stringify(request.texts));
@@ -832,6 +832,8 @@ export function selectResolvedGoogleTimeoutBatch({ request, classification, reso
       || targetIds.some(id => typeof id !== 'string') || new Set(targetIds).size !== 25) {
     return { selected: false, reason: 'batch-size-or-logical-correlation-not-unique' };
   }
+  const selected = selectResolvedGoogleAttempt({ request, classification, root: matches[0], failedCount });
+  if (!selected.selected) return selected;
   return { ...selected, selected: true, messageId: matches[0].messageId,
     sessionId: matches[0].sessionId, targetIds: [...targetIds], texts: [...request.texts] };
 }

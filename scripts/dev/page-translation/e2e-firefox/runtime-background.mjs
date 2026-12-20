@@ -389,12 +389,11 @@ function collectPageStopWorkerEvidence(sessionId, firstMessageId, secondMessageI
   const cancel = operations.find(item => item.kind === 'service.cancelRequest' && item.messageId === secondMessageId && item.sessionId === sessionId);
   const abort = operations.find(item => item.kind === 'controller.abort' && item.messageId === secondMessageId && item.sessionId === sessionId);
   const physical = operations.find(item => item.kind === 'provider.physical' && item.messageId === secondMessageId && item.sessionId === sessionId);
-  const resources = benchmark.resourceSnapshot([firstMessageId, secondMessageId], [sessionId]);
+  const resources = benchmark.resourceSnapshot([firstMessageId, secondMessageId]);
   const queueDepths = resources?.queue?.depths;
   const processing = resources?.queue?.processing;
   const rateLimit = resources?.rateLimit;
   const service = resources?.service;
-  const resolver = resources?.sourceResolvers?.[sessionId];
   return {
     providerRoots: [firstMessageId, secondMessageId].map(messageId => {
       const item = root(messageId); const operation = rootOperation(messageId);
@@ -421,7 +420,6 @@ function collectPageStopWorkerEvidence(sessionId, firstMessageId, secondMessageI
       activeLifecycleIds: resources?.lifecycle?.activeIds ?? null,
       activeRequestIds: service?.activeRequestIds ?? null,
       requests: service?.requests ?? null,
-      sourceResolverPresent: resolver?.present ?? null,
       queueEmpty: !!queueDepths && Object.values(queueDepths).every(depth => depth === 0)
         && !!processing && Object.values(processing).every(active => active === false || active === 0 || active === null)
         && resources?.queue?.retryTimeoutCount === 0,
