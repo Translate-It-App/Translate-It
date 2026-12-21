@@ -31,7 +31,21 @@
  * explicitly marked `reported-snippet-reconstructed-context`.
  */
 
-export const BENCHMARK_SCHEMA_VERSION = 2;
+export const BENCHMARK_SCHEMA_VERSION = 3;
+
+export const DATASET_IDS = Object.freeze(['phase2', 'phase3']);
+
+export const TRANSLATABLE_ATTRIBUTES = Object.freeze(['title', 'alt', 'placeholder']);
+
+/**
+ * Exact verbatim reported Persian tweet text (separate from reconstructed DOM).
+ */
+export const VERBATIM_REPORTED_FA_TWEET = Object.freeze({
+  leadingFragment: 'من قبلا',
+  mention: '@blubank_com',
+  continuation:
+    'رو از خارج با اینترنت خارجی و بدون وی پی ان ایرانی باز کردم و پول جابجا کردم الان با وی پی ان ایران هم نمیتونم بازش کنم.\n\nجریان چیه؟ میشه دوباره دسترسی بدین.',
+});
 
 export const POLICY_IDS = Object.freeze([
   'none',
@@ -654,7 +668,569 @@ export const FIXTURES = Object.freeze([
       </p>
     `,
   },
+
+  // ===========================================================================
+  // PHASE 3 EXPANDED DATASET — dataset: "phase3"
+  // Preserves all Phase 2 fixtures above untouched for baseline comparison.
+  // Partitioned into independent tuning and held-out validation splits.
+  // ===========================================================================
+
+  // --- Phase 3 Tuning Split ---
+  {
+    id: 'p3-fa-tweet-verbatim-standard',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'reported-verbatim',
+    provenance: 'verbatim-text-standard-inline-dom',
+    targetLanguage: 'fa',
+    description:
+      'Exact reported Persian tweet verbatim text with standard inline <a> mention markup.',
+    html: `
+      <article>
+        <div dir="auto">
+          <span data-expect="skip" data-segment-kind="short-fragment" data-reported-exact="true">${VERBATIM_REPORTED_FA_TWEET.leadingFragment}</span>
+          <a href="https://example.com/blubank_com" data-expect="ignore" data-segment-kind="mention">${VERBATIM_REPORTED_FA_TWEET.mention}</a>
+          <span data-expect="skip" data-segment-kind="full-sentence">${VERBATIM_REPORTED_FA_TWEET.continuation}</span>
+        </div>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-fa-tweet-verbatim-x-wrapper',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'reported-verbatim',
+    provenance: 'verbatim-text-reconstructed-x-inline-dom',
+    targetLanguage: 'fa',
+    description:
+      'Exact reported Persian tweet verbatim text inside reconstructed X/Twitter-style display:inline <div><span><a> mention wrappers.',
+    html: `
+      <article data-testid="tweet">
+        <div data-testid="tweetText" dir="auto">
+          <span data-expect="skip" data-segment-kind="short-fragment" data-reported-exact="true">${VERBATIM_REPORTED_FA_TWEET.leadingFragment}</span>
+          <div style="display:inline"><span style="display:inline"><a href="https://example.com/blubank_com" dir="ltr" style="display:inline" data-expect="ignore" data-segment-kind="mention">${VERBATIM_REPORTED_FA_TWEET.mention}</a></span></div>
+          <span data-expect="skip" data-segment-kind="full-sentence">${VERBATIM_REPORTED_FA_TWEET.continuation}</span>
+        </div>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-fa-mention-hashtag-url-br',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'token-interruptions',
+    provenance: 'phase3-tuning-synthetic',
+    targetLanguage: 'fa',
+    description: 'Persian post interrupted by @mention, #hashtag, URL, and <br> leaving multiple short Persian fragments.',
+    html: `
+      <article>
+        <div dir="auto">
+          <span data-expect="skip" data-segment-kind="short-fragment">دیروز با</span>
+          <a href="https://example.com/dev" data-expect="ignore" data-segment-kind="mention">@tehran_dev</a>
+          <span data-expect="skip" data-segment-kind="short-fragment">روی نسخه</span>
+          <a href="https://example.com/tag" data-expect="ignore" data-segment-kind="hashtag">#مرورگر</a>
+          <br>
+          <span data-expect="skip" data-segment-kind="full-sentence">تنظیمات جدید را بررسی کردیم و متوجه شدیم جملات کوتاه وسط لینک ها بیشتر در معرض بازنویسی قرار می گیرند.</span>
+          <a href="https://example.com/issue" data-expect="ignore" data-segment-kind="url">https://example.com/issue</a>
+        </div>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-short-same-script-ar-in-fa-tune',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-tuning-synthetic',
+    targetLanguage: 'fa',
+    description: 'Short Arabic phrase (8 chars) adjacent to @mention inside a dominant Persian post.',
+    html: `
+      <article>
+        <div dir="auto">
+          <span data-expect="skip" data-segment-kind="full-sentence">این یادداشت درباره تجربه کاربران با ترجمه خودکار صفحات طولانی در مرورگر است و در انتها نوشته</span>
+          <a href="https://example.com/bot" data-expect="ignore" data-segment-kind="mention">@help_bot</a>
+          <span data-expect="translate" data-segment-kind="short-fragment">اضغط هنا</span>
+          <span data-expect="skip" data-segment-kind="full-sentence">تا راهنمای کامل تنظیمات زبان را در صفحه اصلی مشاهده کنند.</span>
+        </div>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-short-same-script-fr-in-en-tune',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-tuning-synthetic',
+    targetLanguage: 'en',
+    description: 'Short French inline link phrase (9 chars) inside a dominant English paragraph.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="full-sentence">This release note summarizes every compatibility update for multilingual pages while keeping the link</span>
+        <a href="https://example.com/fr" data-expect="translate" data-segment-kind="short-fragment">Lire plus</a>
+        <span data-expect="skip" data-segment-kind="full-sentence">inside the same inline paragraph container.</span>
+      </p>
+    `,
+  },
+  {
+    id: 'p3-inline-controls-and-attrs-en-tune',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'inline-controls-attributes',
+    provenance: 'phase3-tuning-synthetic',
+    targetLanguage: 'en',
+    description: 'Inline formatting, link, button, and title/alt/placeholder attributes in an English card.',
+    html: `
+      <article>
+        <p>
+          <span data-expect="skip" data-segment-kind="full-sentence">Open the settings panel to inspect how browser translation handles inline controls and short attributes.</span>
+          <strong data-expect="skip" data-segment-kind="short-fragment">Quick tip</strong>
+          <button type="button" data-expect="translate" data-segment-kind="short-fragment">Mehr dazu</button>
+          <span data-expect="skip" data-segment-kind="short-fragment" title="Open settings" data-expect-title="skip" data-segment-kind-title="attr-short">here</span>
+        </p>
+        <img src="about:blank" alt="Cerrar ventana" data-expect-alt="translate" data-segment-kind-alt="attr-short">
+        <input type="text" placeholder="Rechercher" data-expect-placeholder="translate" data-segment-kind-placeholder="attr-short">
+      </article>
+    `,
+  },
+  {
+    id: 'p3-multilingual-feed-no-article-tune',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'multilingual-feed',
+    provenance: 'phase3-tuning-synthetic',
+    targetLanguage: 'fa',
+    description: 'Containerless multilingual feed inside a single <div> mixing Persian, English, and Arabic posts without <article> boundaries.',
+    html: `
+      <div class="feed">
+        <div>
+          <span data-expect="skip" data-segment-kind="short-fragment">صبح بخیر</span>
+          <span data-expect="skip" data-segment-kind="full-sentence">این پست فارسی درباره بررسی عملکرد ترجمه خودکار در صفحات خبری چندزبانه نوشته شده است.</span>
+        </div>
+        <div>
+          <span data-expect="translate" data-segment-kind="short-fragment">See more</span>
+          <span data-expect="translate" data-segment-kind="full-sentence">This second post in the same wrapper div is written in English and must be translated.</span>
+        </div>
+        <div>
+          <span data-expect="translate" data-segment-kind="short-fragment">اقرأ الآن</span>
+          <span data-expect="translate" data-segment-kind="full-sentence">هذا المنشور الثالث داخل نفس الحاوية مكتوب باللغة العربية ويجب إرساله للترجمة دائماً.</span>
+        </div>
+      </div>
+    `,
+  },
+  {
+    id: 'p3-shadow-open-short-target-fa',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'shadow-dom',
+    provenance: 'phase3-tuning-shadow-dom',
+    targetLanguage: 'fa',
+    description: 'Open Shadow DOM containing the verbatim Persian tweet fragment split by an inline @blubank_com mention.',
+    html: `<div data-shadow-host="true"></div>`,
+    shadowHtml: `
+      <article>
+        <div dir="auto">
+          <span data-expect="skip" data-segment-kind="short-fragment" data-reported-exact="true">${VERBATIM_REPORTED_FA_TWEET.leadingFragment}</span>
+          <a href="https://example.com/blubank_com" data-expect="ignore" data-segment-kind="mention">${VERBATIM_REPORTED_FA_TWEET.mention}</a>
+          <span data-expect="skip" data-segment-kind="full-sentence">${VERBATIM_REPORTED_FA_TWEET.continuation}</span>
+        </div>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-ambiguous-shared-words-tune',
+    dataset: 'phase3',
+    split: 'tuning',
+    category: 'ambiguous-fragments',
+    provenance: 'phase3-tuning-synthetic',
+    targetLanguage: 'fa',
+    description: 'Shared Arabic/Persian word ("سلام") embedded inside a Persian post; scored separately as ambiguous.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="full-sentence">در این گفتگو کاربران پیام های روزانه خود را در کنار هم می نویسند و معمولا ابتدا می گویند</span>
+        <span data-expect="ambiguous" data-segment-kind="ambiguous-shared-word">سلام</span>
+        <span data-expect="skip" data-segment-kind="full-sentence">و سپس درباره تنظیمات مرورگر و کیفیت ترجمه متن های طولانی صحبت می کنند.</span>
+      </p>
+    `,
+  },
+
+  // --- Phase 3 Held-Out Validation Split (NOT used for policy tuning) ---
+  {
+    id: 'p3-val-short-ar-mention-in-fa',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'fa',
+    description: 'Short Arabic fragment (8 chars) immediately adjacent to @news_bot inside a dominant Persian post.',
+    html: `
+      <article>
+        <div dir="auto">
+          <span data-expect="skip" data-segment-kind="full-sentence">گزارش جدید نشان می دهد کاربران هنگام مرور صفحه های چندزبانه روی دکمه کنار نام حساب</span>
+          <a href="https://example.com/news_bot" data-expect="ignore" data-segment-kind="mention">@news_bot</a>
+          <span data-expect="translate" data-segment-kind="short-fragment">اقرأ هنا</span>
+          <span data-expect="skip" data-segment-kind="full-sentence">کلیک می کنند تا متن کامل اطلاعیه را مشاهده نمایند.</span>
+        </div>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-short-ur-in-fa-br',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'fa',
+    description: 'Short Urdu phrase separated by <br> inside a dominant Persian block.',
+    html: `
+      <article>
+        <p>
+          <span data-expect="skip" data-segment-kind="full-sentence">این راهنمای فنی مراحل بررسی دقت ترجمه و جلوگیری از رد کردن اشتباه جملات خارجی کوتاه را شرح می دهد.</span><br>
+          <span data-expect="translate" data-segment-kind="short-fragment">مزید دیکھیں</span>
+        </p>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-short-fa-in-ar-link',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'ar',
+    description: 'Short Persian link text inside a dominant Arabic paragraph.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="full-sentence">يوضح هذا المستند خطوات اختبار اكتشاف اللغة في الصفحات الطويلة داخل المتصفح مع الحفاظ على رابط</span>
+        <a href="https://example.com/fa" data-expect="translate" data-segment-kind="short-fragment">اطلاعات بیشتر</a>
+        <span data-expect="skip" data-segment-kind="full-sentence">قابلاً للترجمة دون تخطيه بالخطأ.</span>
+      </p>
+    `,
+  },
+  {
+    id: 'p3-val-short-de-in-en-inline',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'en',
+    description: 'Short German phrase (9 chars) emphasized inside an English paragraph.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="full-sentence">Reviewers check every inline element across browsers to ensure the embedded German note</span>
+        <em data-expect="translate" data-segment-kind="short-fragment">mehr dazu</em>
+        <span data-expect="skip" data-segment-kind="full-sentence">is always sent to the translation provider rather than skipped.</span>
+      </p>
+    `,
+  },
+  {
+    id: 'p3-val-short-es-in-en-button',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'inline-controls-attributes',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'en',
+    description: 'Short Spanish button label (7 chars) embedded inside a dominant English card.',
+    html: `
+      <article>
+        <p data-expect="skip" data-segment-kind="full-sentence">This summary card describes our cross-browser evaluation workflow for short inline interface labels.</p>
+        <button type="button" data-expect="translate" data-segment-kind="short-fragment">Ver más</button>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-short-pt-in-es-url',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'es',
+    description: 'Short Portuguese phrase (9 chars) next to a URL inside a Spanish post.',
+    html: `
+      <article>
+        <p>
+          <span data-expect="skip" data-segment-kind="full-sentence">Esta nota explica cómo validar fragmentos cortos junto a enlaces externos antes de publicar la actualización.</span>
+          <a href="https://example.com/ref" data-expect="ignore" data-segment-kind="url">https://example.com/ref</a>
+          <span data-expect="translate" data-segment-kind="short-fragment">Veja aqui</span>
+        </p>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-short-uk-in-ru-hashtag',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'short-foreign-same-script',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'ru',
+    description: 'Short Ukrainian phrase (10 chars) next to a hashtag inside a Russian post.',
+    html: `
+      <article>
+        <p>
+          <span data-expect="skip" data-segment-kind="full-sentence">В этом сообщении описана проверка коротких вставок на других славянских языках рядом с тегом</span>
+          <a href="https://example.com/tag" data-expect="ignore" data-segment-kind="hashtag">#новости</a>
+          <span data-expect="translate" data-segment-kind="short-fragment">Читати тут</span>
+        </p>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-short-foreign-attrs-in-fa',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'inline-controls-attributes',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'fa',
+    description: 'Dominant Persian block carrying short foreign title (Arabic), alt (English), and placeholder (French) attributes.',
+    html: `
+      <article>
+        <p data-expect="skip" data-segment-kind="full-sentence" title="عرض المزيد" data-expect-title="translate" data-segment-kind-title="attr-short">این پاراگراف کاملا فارسی است ولی ویژگی های عنوان و متن جایگزین آن به زبان های دیگر نوشته شده اند.</p>
+        <img src="about:blank" alt="Open menu" data-expect-alt="translate" data-segment-kind-alt="attr-short">
+        <input type="text" placeholder="Rechercher" data-expect-placeholder="translate" data-segment-kind-placeholder="attr-short">
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-inline-target-short-en',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'token-interruptions',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'en',
+    description: 'Short English inline fragments split by <b> and @team inside an English paragraph.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="short-fragment">Last week</span>
+        <a href="https://example.com/team" data-expect="ignore" data-segment-kind="mention">@team</a>
+        <b data-expect="skip" data-segment-kind="short-fragment">we saw</b>
+        <span data-expect="skip" data-segment-kind="full-sentence">the exact same fragmentation behavior whenever mentions split a normal sentence into separate text nodes.</span>
+      </p>
+    `,
+  },
+  {
+    id: 'p3-val-inline-target-short-fa',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'token-interruptions',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'fa',
+    description: 'Short Persian inline fragments split by @mention and <br> inside a Persian post.',
+    html: `
+      <article>
+        <div dir="auto">
+          <span data-expect="skip" data-segment-kind="short-fragment">امروز صبح</span>
+          <a href="https://example.com/support" data-expect="ignore" data-segment-kind="mention">@support_ir</a>
+          <span data-expect="skip" data-segment-kind="short-fragment">از طریق</span><br>
+          <span data-expect="skip" data-segment-kind="full-sentence">نسخه جدید افزونه پیام داد و گفت مشکل تغییر جملات کوتاه فارسی همچنان در برخی پست ها دیده می شود.</span>
+        </div>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-inline-target-short-ru',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'token-interruptions',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'ru',
+    description: 'Short Russian inline fragment split by #релиз hashtag inside a Russian post.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="short-fragment">Вчера мы</span>
+        <a href="https://example.com/rel" data-expect="ignore" data-segment-kind="hashtag">#релиз</a>
+        <span data-expect="skip" data-segment-kind="full-sentence">проверили обработку коротких фрагментов в многоязычных текстах и зафиксировали результаты для обоих браузеров.</span>
+      </p>
+    `,
+  },
+  {
+    id: 'p3-val-multilingual-para-br-fa',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'multilingual-paragraph',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'fa',
+    description: 'Single <p> mixing Persian prose with short English and Arabic lines separated by <br>.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="full-sentence">این پاراگراف برای بررسی خط های کوتاه چندزبانه در کنار متن فارسی در یک بلوک واحد طراحی شده است.</span><br>
+        <span data-expect="translate" data-segment-kind="short-fragment">click here</span><br>
+        <span data-expect="translate" data-segment-kind="short-fragment">عرض الكل</span>
+      </p>
+    `,
+  },
+  {
+    id: 'p3-val-multilingual-feed-no-article',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'multilingual-feed',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'es',
+    description: 'Containerless feed <div> mixing Spanish, short Portuguese, and short English posts without <article> boundaries.',
+    html: `
+      <div class="feed">
+        <div>
+          <span data-expect="skip" data-segment-kind="full-sentence">Esta publicación está escrita en español y explica cómo funcionan las pruebas en páginas de noticias mixtas.</span>
+        </div>
+        <div>
+          <span data-expect="translate" data-segment-kind="short-fragment">Saiba mais</span>
+          <span data-expect="translate" data-segment-kind="full-sentence">Esta segunda publicação está em português dentro da mesma lista sem contêiner semântico.</span>
+        </div>
+        <div>
+          <span data-expect="translate" data-segment-kind="short-fragment">Read full post</span>
+        </div>
+      </div>
+    `,
+  },
+  {
+    id: 'p3-shadow-open-short-foreign-in-fa',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'shadow-dom',
+    provenance: 'phase3-validation-shadow-dom',
+    targetLanguage: 'fa',
+    description: 'Open Shadow DOM containing a dominant Persian paragraph with a short Arabic inline fragment.',
+    html: `<div data-shadow-host="true"></div>`,
+    shadowHtml: `
+      <article>
+        <p>
+          <span data-expect="skip" data-segment-kind="full-sentence">این متن داخل یک ریشه سایه باز قرار دارد و باید مثل محتوای عادی صفحه بررسی و شمارش شود ولی عبارت</span>
+          <em data-expect="translate" data-segment-kind="short-fragment">اقرأ المزيد</em>
+          <span data-expect="skip" data-segment-kind="full-sentence">نباید به اشتباه رد شود.</span>
+        </p>
+      </article>
+    `,
+  },
+  {
+    id: 'p3-val-ambiguous-cognates',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'ambiguous-fragments',
+    provenance: 'phase3-validation-holdout',
+    targetLanguage: 'en',
+    description: 'Shared Latin cognates ("Radio", "Hotel") valid across en/de/fr; scored separately as ambiguous.',
+    html: `
+      <p>
+        <span data-expect="skip" data-segment-kind="full-sentence">These standalone words are spelled identically across multiple European languages and remain genuinely ambiguous without context.</span>
+        <span data-expect="ambiguous" data-segment-kind="ambiguous-cognate">Radio</span>
+        <span data-expect="ambiguous" data-segment-kind="ambiguous-cognate">Hotel</span>
+      </p>
+    `,
+  },
 ]);
+
+/**
+ * Dynamic DOM mutation scenarios executed against real PageTranslationBridge
+ * with `autoTranslateOnDOMChanges: true` to verify rediscovery and fresh
+ * per-item guard evaluation (no stale context inheritance).
+ */
+export const DYNAMIC_FIXTURES = Object.freeze([
+  {
+    id: 'p3-dyn-target-to-foreign-mutation',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'dynamic-mutation',
+    targetLanguage: 'fa',
+    description: 'Short target-language fragment mutates via characterData to a short Arabic phrase inside an unchanged Persian block.',
+    initialHtml: `
+      <article>
+        <p>
+          <span id="dyn-target" data-expect="skip" data-segment-kind="short-fragment">امروز صبح</span>
+          <span data-expect="skip" data-segment-kind="full-sentence">این توضیح کامل به زبان فارسی است و برای بررسی تغییر متن کوتاه در زمان اجرا طراحی شده است.</span>
+        </p>
+      </article>
+    `,
+    mutationType: 'characterData',
+    targetSelector: '#dyn-target',
+    mutatedText: 'عرض المزيد الآن',
+    mutatedExpect: 'translate',
+  },
+  {
+    id: 'p3-dyn-insert-short-foreign-into-target-block',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'dynamic-mutation',
+    targetLanguage: 'fa',
+    description: 'Short English and Arabic nodes are dynamically appended into an already-discovered Persian block.',
+    initialHtml: `
+      <article>
+        <p id="dyn-container">
+          <span data-expect="skip" data-segment-kind="full-sentence">این پاراگراف اولیه کاملا به زبان فارسی است و پس از کشف اولیه، گره های کوتاه خارجی به آن اضافه می شوند.</span>
+        </p>
+      </article>
+    `,
+    mutationType: 'appendChildren',
+    targetSelector: '#dyn-container',
+    insertedNodes: [
+      { tag: 'span', text: 'Read more', expect: 'translate', segmentKind: 'short-fragment' },
+      { tag: 'span', text: 'اقرأ هنا', expect: 'translate', segmentKind: 'short-fragment' },
+    ],
+  },
+  {
+    id: 'p3-dyn-block-prose-mutates-to-foreign',
+    dataset: 'phase3',
+    split: 'validation',
+    category: 'dynamic-mutation',
+    targetLanguage: 'fa',
+    description: 'Surrounding Persian sentence mutates to English while an adjacent short fragment stays unchanged.',
+    initialHtml: `
+      <article>
+        <p>
+          <span data-expect="skip" data-segment-kind="short-fragment">من قبلا</span>
+          <span id="dyn-prose" data-expect="skip" data-segment-kind="full-sentence">این توضیح کامل فارسی را در صفحه اصلی دیده بودم و هنوز در حال بررسی رفتار آن هستم.</span>
+        </p>
+      </article>
+    `,
+    mutationType: 'characterData',
+    targetSelector: '#dyn-prose',
+    mutatedText: 'This surrounding sentence mutated to English and must never be falsely skipped.',
+    mutatedExpect: 'translate',
+    companionShortText: 'من قبلا',
+  },
+]);
+
+/**
+ * Compare two string arrays as multisets, preserving exact multiplicity.
+ * Reports missing, unexpected, and duplicate-excess items.
+ */
+export function compareMultisets(expected, actual) {
+  const expectedCounts = new Map();
+  for (const item of expected) {
+    expectedCounts.set(item, (expectedCounts.get(item) || 0) + 1);
+  }
+  const actualCounts = new Map();
+  for (const item of actual) {
+    actualCounts.set(item, (actualCounts.get(item) || 0) + 1);
+  }
+  const missing = [];
+  const unexpected = [];
+  for (const [item, count] of expectedCounts.entries()) {
+    const got = actualCounts.get(item) || 0;
+    if (got < count) missing.push({ text: item, expected: count, actual: got });
+  }
+  for (const [item, count] of actualCounts.entries()) {
+    const exp = expectedCounts.get(item) || 0;
+    if (count > exp) unexpected.push({ text: item, expected: exp, actual: count });
+  }
+  return {
+    matches: missing.length === 0 && unexpected.length === 0,
+    missing,
+    unexpected,
+  };
+}
+
+/**
+ * Mount a fixture into `fixtureRoot`, attaching an open Shadow Root when
+ * `fixture.shadowHtml` is provided.
+ */
+export function mountFixture(fixtureRoot, fixture) {
+  fixtureRoot.innerHTML = fixture.html;
+  if (fixture.shadowHtml) {
+    const host = fixtureRoot.querySelector('[data-shadow-host="true"]');
+    if (host) {
+      const shadowRoot = host.shadowRoot || host.attachShadow({ mode: 'open' });
+      shadowRoot.innerHTML = fixture.shadowHtml;
+    }
+  }
+}
 
 /**
  * Independent PR #553 regression cases for OperationSourceLanguageResolver.
@@ -734,30 +1310,73 @@ export const PR553_BATCH_CASES = Object.freeze([
 ]);
 
 /**
- * Count all non-empty primitive text nodes under `[data-expect]` in `fixtureRoot`.
+ * Count all non-empty primitive text nodes and translatable attribute nodes
+ * (`title`, `alt`, `placeholder`) under `fixtureRoot`, traversing open Shadow Roots.
  * Used to verify discovery accounting against what PageTranslationBridge emits.
  */
-export function countExpectedDomUnits(fixtureRoot) {
+export function countExpectedDomUnits(
+  fixtureRoot,
+  { translatableAttributeNames = TRANSLATABLE_ATTRIBUTES } = {},
+) {
   const units = [];
-  const walker = fixtureRoot.ownerDocument.createTreeWalker(fixtureRoot, 4 /* NodeFilter.SHOW_TEXT */);
-  let node;
-  while ((node = walker.nextNode()) !== null) {
-    const trimmed = (node.nodeValue || '').trim();
-    if (!trimmed) continue;
-    const annotation = resolveExpectedAnnotation(node, fixtureRoot);
-    units.push({ text: trimmed, ...annotation });
-  }
+  const doc = fixtureRoot.ownerDocument;
+  const attrList = Array.from(translatableAttributeNames);
+
+  const walkRoot = (root, insideShadow = false) => {
+    const walker = doc.createTreeWalker(root, 5 /* NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT */);
+    let node;
+    while ((node = walker.nextNode()) !== null) {
+      if (node.nodeType === 1 /* Node.ELEMENT_NODE */) {
+        if (node.getAttribute?.('translate') === 'no' || node.classList?.contains?.('notranslate')) {
+          continue;
+        }
+        for (const attrName of attrList) {
+          const attr = node.getAttributeNode?.(attrName);
+          if (!attr) continue;
+          const trimmed = (attr.value || '').trim();
+          if (!trimmed) continue;
+          const annotation = resolveExpectedAnnotation(attr, fixtureRoot);
+          units.push({ text: trimmed, nodeType: 2, attrName, ...annotation });
+        }
+        if (node.shadowRoot) {
+          walkRoot(node.shadowRoot, true);
+        }
+        continue;
+      }
+
+      if (insideShadow && node.parentNode === root) continue;
+      const trimmed = (node.nodeValue || '').trim();
+      if (!trimmed) continue;
+      const annotation = resolveExpectedAnnotation(node, fixtureRoot);
+      units.push({ text: trimmed, nodeType: 3, ...annotation });
+    }
+  };
+
+  walkRoot(fixtureRoot);
   return units;
 }
 
 /**
- * Resolve detector-independent expected label for a discovered DOM node.
- * Walks ancestors to the nearest `[data-expect]` marker inside `fixtureRoot`.
+ * Resolve detector-independent expected label for a discovered DOM node
+ * (Text node or Attribute node, including inside open Shadow Roots).
  */
 export function resolveExpectedAnnotation(node, fixtureRoot) {
+  const isAttr = node?.nodeType === 2;
+  const attrName = isAttr ? String(node.name || '').toLowerCase() : null;
+  if (isAttr && node.ownerElement) {
+    const attrExpect = node.ownerElement.getAttribute?.(`data-expect-${attrName}`);
+    if (attrExpect) {
+      return {
+        expect: attrExpect,
+        segmentKind: node.ownerElement.getAttribute?.(`data-segment-kind-${attrName}`) || 'attr-short',
+        reportedExact: false,
+      };
+    }
+  }
+
   let current = node?.nodeType === 1 ? node : (node?.ownerElement || node?.parentElement || null);
   let expect = 'translate';
-  let segmentKind = 'unlabeled';
+  let segmentKind = isAttr ? 'attr-short' : 'unlabeled';
   let reportedExact = false;
 
   while (current && current !== fixtureRoot) {
@@ -766,11 +1385,11 @@ export function resolveExpectedAnnotation(node, fixtureRoot) {
     }
     if (expect === 'translate' && current.hasAttribute?.('data-expect')) {
       expect = current.getAttribute('data-expect');
-      segmentKind = current.getAttribute('data-segment-kind') || 'unlabeled';
+      segmentKind = current.getAttribute('data-segment-kind') || segmentKind;
       reportedExact = current.getAttribute('data-reported-exact') === 'true';
       break;
     }
-    current = current.parentElement;
+    current = current.parentElement || current.getRootNode?.()?.host || null;
   }
 
   return { expect, segmentKind, reportedExact };

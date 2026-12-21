@@ -2,7 +2,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { FIXTURES, POLICY_IDS, PR553_BATCH_CASES } from './fixtures.mjs';
+import { DYNAMIC_FIXTURES, FIXTURES, POLICY_IDS, PR553_BATCH_CASES, compareMultisets } from './fixtures.mjs';
+
+const SHORT_SEGMENT_KINDS = new Set(['short-fragment', 'attr-short']);
+
+function isShortNode(node) {
+  return SHORT_SEGMENT_KINDS.has(node?.segmentKind);
+}
 
 function emptyPolicyStats(id) {
   return {
@@ -23,6 +29,7 @@ function emptyPolicyStats(id) {
     dispatchedChars: 0,
     totalEligibleChars: 0,
     detectorCalls: 0,
+    evalMs: 0,
     falseSkipDetails: [],
     missedSkipDetails: [],
     ambiguousDetails: [],
@@ -38,20 +45,24 @@ function finalizeStats(statsById) {
     s.charReductionPct = s.totalEligibleChars > 0
       ? Number((((s.totalEligibleChars - s.dispatchedChars) / s.totalEligibleChars) * 100).toFixed(1))
       : 0;
+    s.evalMs = Number(s.evalMs.toFixed(2));
   }
   return POLICY_IDS.map(id => statsById[id]);
 }
 
-function accumulateFixtures(fixtures) {
+function accumulateFixtures(fixtures, nodePredicate = () => true) {
   const statsById = Object.fromEntries(POLICY_IDS.map(id => [id, emptyPolicyStats(id)]));
 
   for (const fixture of fixtures) {
     for (const node of fixture.nodes ?? []) {
       const eligible = node.shouldTranslate && node.expect !== 'ignore';
       if (!eligible) {
-        for (const id of POLICY_IDS) statsById[id].ignoredOrFiltered += 1;
+        if (nodePredicate(node)) {
+          for (const id of POLICY_IDS) statsById[id].ignoredOrFiltered += 1;
+        }
         continue;
       }
+      if (!nodePredicate(node)) continue;
 
       for (const id of POLICY_IDS) {
         const s = statsById[id];
@@ -59,10 +70,12 @@ function accumulateFixtures(fixtures) {
         s.totalEligible += 1;
         s.totalEligibleChars += node.length;
         s.detectorCalls += decision.calls;
+        if (Number.isFinite(decision.evalMs)) s.evalMs += decision.evalMs;
 
         if (node.reportedExact) {
           s.reportedSnippetOutcomes.push({
             fixtureId: fixture.id,
+            dataset: fixture.dataset ?? 'phase2',
             split: fixture.split ?? 'tuning',
             text: node.text,
             expect: node.expect,
@@ -81,6 +94,7 @@ function accumulateFixtures(fixtures) {
           }
           s.ambiguousDetails.push({
             fixtureId: fixture.id,
+            dataset: fixture.dataset ?? 'phase2',
             split: fixture.split ?? 'tuning',
             category: fixture.category,
             segmentKind: node.segmentKind,
@@ -93,7 +107,7 @@ function accumulateFixtures(fixtures) {
           s.expectedSkip += 1;
           if (decision.skip) {
             s.correctSkips += 1;
-            if (node.segmentKind === 'short-fragment') s.correctSkipsShort += 1;
+            if (isShortNode(node)) s.correctSkipsShort += 1;
             else s.correctSkipsFull += 1;
           } else {
             s.missedSkips += 1;
@@ -101,6 +115,7 @@ function accumulateFixtures(fixtures) {
             s.dispatchedChars += node.length;
             s.missedSkipDetails.push({
               fixtureId: fixture.id,
+              dataset: fixture.dataset ?? 'phase2',
               split: fixture.split ?? 'tuning',
               category: fixture.category,
               segmentKind: node.segmentKind,
@@ -114,6 +129,7 @@ function accumulateFixtures(fixtures) {
             s.falseSkips += 1;
             s.falseSkipDetails.push({
               fixtureId: fixture.id,
+              dataset: fixture.dataset ?? 'phase2',
               split: fixture.split ?? 'tuning',
               category: fixture.category,
               segmentKind: node.segmentKind,
@@ -133,6 +149,19 @@ function accumulateFixtures(fixtures) {
   return finalizeStats(statsById);
 }
 
+function buildDatasetSummary(fixtures) {
+  const tuning = fixtures.filter(f => (f.split ?? 'tuning') === 'tuning');
+  const validation = fixtures.filter(f => f.split === 'validation');
+  return {
+    fixtureCount: fixtures.length,
+    tuning: { fixtureCount: tuning.length, policies: accumulateFixtures(tuning) },
+    validation: { fixtureCount: validation.length, policies: accumulateFixtures(validation) },
+    combined: accumulateFixtures(fixtures),
+    shortFragments: accumulateFixtures(fixtures, isShortNode),
+    fullItems: accumulateFixtures(fixtures, (node) => !isShortNode(node)),
+  };
+}
+
 function isValidPolicyDecision(decision) {
   return Boolean(
     decision
@@ -141,7 +170,9 @@ function isValidPolicyDecision(decision) {
     && typeof decision.reason === 'string'
     && decision.reason.length > 0
     && Number.isInteger(decision.calls)
-    && decision.calls >= 0,
+    && decision.calls >= 0
+    && Number.isFinite(decision.evalMs)
+    && decision.evalMs >= 0,
   );
 }
 
@@ -156,6 +187,7 @@ export function evaluateRunValidity(
   {
     expectedFixtures = FIXTURES,
     expectedPr553Cases = PR553_BATCH_CASES,
+    expectedDynamicScenarios = DYNAMIC_FIXTURES,
   } = {},
 ) {
   const invalidReasons = [];
@@ -184,7 +216,7 @@ export function evaluateRunValidity(
     addReason('missing-or-empty-fixtures');
   } else {
     const seenFixtureIds = new Set();
-    const expectedFixtureIds = new Set(expectedFixtures.map(f => f.id));
+    const expectedFixtureById = new Map(expectedFixtures.map(f => [f.id, f]));
 
     for (const f of fixtures) {
       if (!f || typeof f.id !== 'string') {
@@ -195,8 +227,17 @@ export function evaluateRunValidity(
         addReason(`duplicate-fixture:${f.id}`);
       }
       seenFixtureIds.add(f.id);
-      if (!expectedFixtureIds.has(f.id)) {
+      const expectedFixture = expectedFixtureById.get(f.id);
+      if (!expectedFixture) {
         addReason(`unexpected-fixture:${f.id}`);
+      } else {
+        const expectedDataset = expectedFixture.dataset ?? 'phase2';
+        if (typeof f.dataset !== 'string' || f.dataset !== expectedDataset) {
+          addReason(`fixture-dataset-mismatch:${f.id}`);
+        }
+        if (typeof f.split !== 'string' || f.split !== expectedFixture.split) {
+          addReason(`fixture-split-mismatch:${f.id}`);
+        }
       }
 
       if (!f.discoveryAudit || typeof f.discoveryAudit !== 'object') {
@@ -387,6 +428,140 @@ export function evaluateRunValidity(
     }
   }
 
+  const dynamicScenarios = capture?.deterministicResults?.dynamicScenarios;
+  if (expectedDynamicScenarios.length > 0) {
+    if (!Array.isArray(dynamicScenarios) || dynamicScenarios.length === 0) {
+      addReason('missing-or-empty-dynamic-scenarios');
+    } else {
+      const seenDynIds = new Set();
+      const expectedDynById = new Map(expectedDynamicScenarios.map(d => [d.id, d]));
+      for (const d of dynamicScenarios) {
+        if (!d || typeof d.id !== 'string') {
+          addReason('invalid-dynamic-scenario-entry');
+          continue;
+        }
+        if (seenDynIds.has(d.id)) addReason(`duplicate-dynamic-scenario:${d.id}`);
+        seenDynIds.add(d.id);
+        const expectedDyn = expectedDynById.get(d.id);
+        if (!expectedDyn) {
+          addReason(`unexpected-dynamic-scenario:${d.id}`);
+          continue;
+        }
+        if (d.dataset !== expectedDyn.dataset) addReason(`dynamic-dataset-mismatch:${d.id}`);
+        if (d.split !== expectedDyn.split) addReason(`dynamic-split-mismatch:${d.id}`);
+        if (d.targetLanguage !== expectedDyn.targetLanguage) addReason(`dynamic-target-mismatch:${d.id}`);
+        if (d.passed !== true) addReason(`dynamic-scenario-failed:${d.id}`);
+        if (d.initialDiscoveryDrained !== true) addReason(`dynamic-initial-discovery-failed:${d.id}`);
+        if (d.mutationApplied !== true) addReason(`dynamic-mutation-not-applied:${d.id}`);
+        if (d.allRediscovered !== true) addReason(`dynamic-rediscovery-failed:${d.id}`);
+        if (d.allSettled !== true) addReason(`dynamic-settlement-failed:${d.id}`);
+        if (d.allDispatchMembershipValid !== true) addReason(`dynamic-dispatch-membership-failed:${d.id}`);
+        if (d.simulatedBlockCacheScope !== 'benchmark-only-phase2-has-no-block-cache') {
+          addReason(`dynamic-missing-cache-scope:${d.id}`);
+        }
+        if (d.cachePopulatedBeforeMutation !== true) addReason(`dynamic-cache-not-populated:${d.id}`);
+        if (d.cacheInvalidated !== true) addReason(`dynamic-cache-not-invalidated:${d.id}`);
+        if (d.allProductionSkipsMatchGuard !== true) addReason(`dynamic-production-skip-mismatch:${d.id}`);
+        if (d.noGuardFalseSkip !== true) addReason(`dynamic-guard-false-skip:${d.id}`);
+
+        const canonicalExpectedTexts = expectedDyn.mutationType === 'characterData'
+          ? [expectedDyn.mutatedText]
+          : (expectedDyn.insertedNodes ?? []).map(n => n.text);
+        const canonicalExpectedPairs = expectedDyn.mutationType === 'characterData'
+          ? [`${expectedDyn.mutatedText}\0${expectedDyn.mutatedExpect || 'translate'}`]
+          : (expectedDyn.insertedNodes ?? []).map(n => `${n.text}\0${n.expect}`);
+
+        if (!Array.isArray(d.expectedMutatedTexts)
+            || !compareMultisets(canonicalExpectedTexts, d.expectedMutatedTexts).matches) {
+          addReason(`dynamic-expected-mutations-mismatch:${d.id}`);
+        }
+        if (!Array.isArray(d.rediscoveredTexts)
+            || !compareMultisets(canonicalExpectedTexts, d.rediscoveredTexts).matches) {
+          addReason(`dynamic-rediscovery-multiset-mismatch:${d.id}`);
+        }
+
+        if (!Array.isArray(d.policyChecks)
+            || d.policyChecks.length !== canonicalExpectedTexts.length
+            || d.policyChecks.length === 0) {
+          addReason(`dynamic-invalid-policy-checks:${d.id}`);
+        } else {
+          const observedPairs = [];
+          const expectedDispatchedTexts = [];
+          let recomputedSkippedCount = 0;
+
+          for (let i = 0; i < d.policyChecks.length; i++) {
+            const pc = d.policyChecks[i];
+            const validGuard = isValidPolicyDecision(pc?.guardDecision);
+            const validSimulated = isValidPolicyDecision(pc?.simulatedCandidate);
+            const validSettlement = pc?.settlementState === 'accepted' || pc?.settlementState === 'skipped';
+            const expectedState = pc?.guardDecision?.skip ? 'skipped' : 'accepted';
+
+            if (!pc || typeof pc.text !== 'string' || !pc.text.length
+                || typeof pc.expect !== 'string' || !pc.expect.length
+                || !validGuard
+                || !validSimulated
+                || !validSettlement
+                || pc.expectedSettlementState !== expectedState
+                || pc.settlementState !== expectedState
+                || typeof pc.dispatchedToProvider !== 'boolean'
+                || pc.dispatchMembershipValid !== true
+                || (pc.guardDecision.skip ? pc.dispatchedToProvider : !pc.dispatchedToProvider)
+                || typeof pc.productionGuardSkipped !== 'boolean'
+                || pc.productionGuardSkipped !== (pc.settlementState === 'skipped')
+                || pc.productionSkipMatchesGuard !== true) {
+              addReason(`dynamic-invalid-policy-check:${d.id}#${i}`);
+            } else {
+              observedPairs.push(`${pc.text}\0${pc.expect}`);
+              if (pc.expect === 'translate' && pc.guardDecision.skip === true) {
+                addReason(`dynamic-guard-false-skip-recomputed:${d.id}#${i}`);
+              }
+              if (pc.settlementState === 'skipped') recomputedSkippedCount += 1;
+              else expectedDispatchedTexts.push(pc.text);
+            }
+          }
+
+          if (observedPairs.length === canonicalExpectedPairs.length
+              && !compareMultisets(canonicalExpectedPairs, observedPairs).matches) {
+            addReason(`dynamic-policy-check-identity-mismatch:${d.id}`);
+          }
+
+          if (!Array.isArray(d.postMutationDispatchedTexts)) {
+            addReason(`dynamic-missing-dispatched-texts:${d.id}`);
+          } else {
+            if (!compareMultisets(expectedDispatchedTexts, d.postMutationDispatchedTexts).matches) {
+              addReason(`dynamic-dispatch-multiset-mismatch:${d.id}`);
+            }
+            if (!Number.isInteger(d.postMutationDispatchedCount)
+                || d.postMutationDispatchedCount !== d.postMutationDispatchedTexts.length) {
+              addReason(`dynamic-dispatched-count-mismatch:${d.id}`);
+            }
+          }
+          if (!Number.isInteger(d.postMutationSkippedCount)
+              || d.postMutationSkippedCount !== recomputedSkippedCount) {
+            addReason(`dynamic-skipped-count-mismatch:${d.id}`);
+          }
+        }
+
+        if (expectedDyn.companionShortText) {
+          const cc = d.companionShortCheck;
+          if (!cc || cc.text !== expectedDyn.companionShortText
+              || !isValidPolicyDecision(cc.before)
+              || !isValidPolicyDecision(cc.after)
+              || cc.before.skip !== true
+              || cc.after.skip !== false
+              || cc.staleCacheReused !== false) {
+            addReason(`dynamic-companion-short-invalid:${d.id}`);
+          }
+        }
+      }
+      for (const expected of expectedDynamicScenarios) {
+        if (!seenDynIds.has(expected.id)) {
+          addReason(`missing-dynamic-scenario:${expected.id}`);
+        }
+      }
+    }
+  }
+
   return {
     valid: invalidReasons.length === 0,
     invalidReasons,
@@ -442,6 +617,18 @@ export function scoreCapture(capture, validationOptions = {}) {
     cases: pr553,
   };
 
+  const phase2Fixtures = fixtures.filter(f => (f.dataset ?? 'phase2') === 'phase2');
+  const phase3Fixtures = fixtures.filter(f => f.dataset === 'phase3');
+  const dynamicScenarios = Array.isArray(capture?.deterministicResults?.dynamicScenarios)
+    ? capture.deterministicResults.dynamicScenarios
+    : [];
+  const dynamicScenarioSummary = {
+    totalScenarios: dynamicScenarios.length,
+    passedScenarios: dynamicScenarios.filter(d => d.passed).length,
+    allPassed: dynamicScenarios.length > 0 && dynamicScenarios.every(d => d.passed),
+    scenarios: dynamicScenarios,
+  };
+
   return {
     browser: capture?.browser ?? null,
     browserVersion: capture?.browserVersion ?? null,
@@ -456,6 +643,19 @@ export function scoreCapture(capture, validationOptions = {}) {
           validation: { fixtureCount: validationFixtures.length, policies: accumulateFixtures(validationFixtures) },
         }
       : null,
+    datasetSummaries: runValidity.valid
+      ? {
+          phase2: buildDatasetSummary(phase2Fixtures),
+          phase3: buildDatasetSummary(phase3Fixtures),
+        }
+      : null,
+    stratifiedSummaries: runValidity.valid
+      ? {
+          shortFragments: accumulateFixtures(fixtures, isShortNode),
+          fullItems: accumulateFixtures(fixtures, (node) => !isShortNode(node)),
+        }
+      : null,
+    dynamicScenarioSummary,
     discoverySummary,
     schedulerSummary,
     pr553Summary,
@@ -465,14 +665,14 @@ export function scoreCapture(capture, validationOptions = {}) {
 
 function renderPolicyTable(policies) {
   const lines = [
-    '| Policy | False Skips | Correct Skips (Short / Full) | Missed Skips | Ambiguous (Skip / Total) | Char Reduction | Detector Calls |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| Policy | False Skips | Correct Skips (Short / Full) | Missed Skips | Ambiguous (Skip / Total) | Char Reduction | Detector Calls | Eval Time (ms) |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   ];
   for (const s of policies) {
     lines.push(
       `| \`${s.policyId}\` | ${s.falseSkips}/${s.expectedTranslate} (${(s.falseSkipRate * 100).toFixed(1)}%) `
       + `| ${s.correctSkips}/${s.expectedSkip} (${s.correctSkipsShort} short / ${s.correctSkipsFull} full) `
-      + `| ${s.missedSkips} | ${s.ambiguousSkipped}/${s.expectedAmbiguous} | ${s.charReductionPct}% | ${s.detectorCalls} |`,
+      + `| ${s.missedSkips} | ${s.ambiguousSkipped}/${s.expectedAmbiguous} | ${s.charReductionPct}% | ${s.detectorCalls} | ${s.evalMs} |`,
     );
   }
   return lines;
@@ -495,6 +695,11 @@ export function renderMarkdownReport(report) {
     '',
   ];
 
+  lines.push(
+    `- Dynamic DOM mutation scenarios: **${report.dynamicScenarioSummary?.passedScenarios ?? 0}/${report.dynamicScenarioSummary?.totalScenarios ?? 0} passed**`,
+    '',
+  );
+
   if (!report.runValidity?.valid) {
     lines.push('## Run Status: INVALID', '');
     lines.push('Comparative policy metrics were withheld because this capture failed validation:', '');
@@ -511,18 +716,86 @@ export function renderMarkdownReport(report) {
     return `${lines.join('\n')}\n`;
   }
 
+  if (report.datasetSummaries) {
+    const p2 = report.datasetSummaries.phase2;
+    const p3 = report.datasetSummaries.phase3;
+    lines.push(
+      `## Original Phase 2 Dataset (${p2.fixtureCount} fixtures — Baseline Comparison)`,
+      '',
+      `### Phase 2 Tuning (${p2.tuning.fixtureCount} fixtures)`,
+      '',
+      ...renderPolicyTable(p2.tuning.policies),
+      '',
+      `### Phase 2 Validation (${p2.validation.fixtureCount} fixtures)`,
+      '',
+      ...renderPolicyTable(p2.validation.policies),
+      '',
+      '### Phase 2 Combined',
+      '',
+      ...renderPolicyTable(p2.combined),
+      '',
+      `## Expanded Phase 3 Dataset (${p3.fixtureCount} fixtures)`,
+      '',
+      `### Phase 3 Tuning (${p3.tuning.fixtureCount} fixtures)`,
+      '',
+      ...renderPolicyTable(p3.tuning.policies),
+      '',
+      `### Phase 3 Held-Out Validation (${p3.validation.fixtureCount} fixtures)`,
+      '',
+      ...renderPolicyTable(p3.validation.policies),
+      '',
+      '### Phase 3 Combined',
+      '',
+      ...renderPolicyTable(p3.combined),
+      '',
+    );
+  }
+
+  if (report.stratifiedSummaries) {
+    lines.push(
+      '## Short-Fragment vs. Full-Item Breakdown (All Datasets)',
+      '',
+      '### Short Fragments (`short-fragment` / `attr-short`)',
+      '',
+      ...renderPolicyTable(report.stratifiedSummaries.shortFragments),
+      '',
+      '### Full Items',
+      '',
+      ...renderPolicyTable(report.stratifiedSummaries.fullItems),
+      '',
+    );
+  }
+
   lines.push(
-    `## Tuning Split (${report.splitSummaries.tuning.fixtureCount} fixtures)`,
+    `## Tuning Split — All Datasets (${report.splitSummaries.tuning.fixtureCount} fixtures)`,
     '',
     ...renderPolicyTable(report.splitSummaries.tuning.policies),
     '',
-    `## Validation Split — Independent Holdout (${report.splitSummaries.validation.fixtureCount} fixtures)`,
+    `## Validation Split — All Datasets (${report.splitSummaries.validation.fixtureCount} fixtures)`,
     '',
     ...renderPolicyTable(report.splitSummaries.validation.policies),
     '',
-    '## Combined Summary',
+    '## Combined Summary (Phase 2 + Phase 3)',
     '',
     ...renderPolicyTable(report.policySummary),
+    '',
+    '## Dynamic DOM Mutation Scenarios',
+    '',
+  );
+  if ((report.dynamicScenarioSummary?.scenarios?.length ?? 0) === 0) {
+    lines.push('Not run.');
+  } else {
+    lines.push('_Note: Phase 2 production code has no block-context cache. Cache invalidation below is simulated in the benchmark harness strictly to evaluate candidate context-based policies._', '');
+    lines.push('| Scenario | Target | Drained / Mutated / Settled | Dispatch Valid | Simulated Cache Invalidated | Production Skip Match | Result |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- |');
+    for (const d of report.dynamicScenarioSummary.scenarios) {
+      lines.push(
+        `| \`${d.id}\` | \`${d.targetLanguage}\` | ${d.initialDiscoveryDrained ? 'Y' : 'N'}/${d.mutationApplied ? 'Y' : 'N'}/${d.allSettled ? 'Y' : 'N'} | ${d.allDispatchMembershipValid ? 'YES' : 'NO'} | ${d.cachePopulatedBeforeMutation && d.cacheInvalidated ? 'YES (sim)' : 'NO'} | ${d.allProductionSkipsMatchGuard && d.noGuardFalseSkip ? 'YES' : 'NO'} | ${d.passed ? 'PASS' : 'FAIL'} |`,
+      );
+    }
+  }
+
+  lines.push(
     '',
     '## Exact Reported Fragment (`"من قبلا"`) Outcomes',
     '',
