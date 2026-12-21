@@ -322,6 +322,35 @@ function messageMembers(message) {
   } catch { return null; }
 }
 
+/**
+ * Verifies that `messageMembersList` is a non-empty, order-preserving subset
+ * of `batchMembersList` with exact `(id, text)` matching. Supports both exact
+ * matches and batches filtered prior to dispatch (e.g. same-language skips or
+ * pre-dispatch eligibility checks) while rejecting reordered, mutated, unknown,
+ * or empty payloads.
+ */
+function isOrderedBatchSubset(batchMembersList, messageMembersList) {
+  if (!Array.isArray(batchMembersList) || !batchMembersList.length
+      || !Array.isArray(messageMembersList) || !messageMembersList.length
+      || messageMembersList.length > batchMembersList.length) {
+    return false;
+  }
+  let batchIndex = 0;
+  for (const msgItem of messageMembersList) {
+    if (msgItem?.id == null || msgItem?.text == null) return false;
+    let matched = false;
+    while (batchIndex < batchMembersList.length) {
+      const candidate = batchMembersList[batchIndex++];
+      if (candidate?.id === msgItem.id && candidate?.text === msgItem.text) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) return false;
+  }
+  return true;
+}
+
 export function selectCustomPhysicalOperation({ operations, sessionId, messageId, wireIds, texts }) {
   const issues = [];
   if (!Array.isArray(operations) || typeof sessionId !== 'string' || !sessionId
@@ -389,7 +418,7 @@ export function validateSuccessfulReplyCapture({ expectedSessionId, selectedBatc
   if (gateSnapshot?.descriptor?.action !== 'PAGE_TRANSLATE_BATCH') issues.push('gate descriptor is not scoped to the symbolic Page batch action');
   if (capturedMessage?.sessionId !== expectedSessionId || gateSnapshot?.descriptor?.sessionId !== expectedSessionId) issues.push('gate or message sessionId does not match the expected Page session');
   if (!Array.isArray(selectedBatch?.members) || !selectedBatch.members.length) issues.push('selected scheduler batch members are unavailable');
-  if (JSON.stringify(selectedBatch?.members) !== JSON.stringify(capturedMessage?.members)) issues.push('captured message body differs from exact selected scheduler batch IDs/text');
+  if (!isOrderedBatchSubset(selectedBatch?.members, capturedMessage?.members)) issues.push('captured message body differs from exact selected scheduler batch IDs/text');
   if (gateSnapshot?.captured !== true || gateSnapshot?.status !== 'captured') issues.push('gate did not positively capture a successful reply');
   if (gateSnapshot?.success !== true) issues.push('captured source outcome was not a genuine success');
   if (gateSnapshot?.error !== null) issues.push('gate reports an error');
@@ -756,6 +785,8 @@ export function installSuccessfulReplyProbe({ runtime, scheduler, gateFactory = 
       contextOwned: this.sessionContext === flushContext,
       flushContext,
       members,
+      dispatchedMembers: null,
+      dispatched: false,
       batchTrackedAtEntry: !!activeBatch,
       messageId: null,
     };
@@ -789,20 +820,79 @@ export function installSuccessfulReplyProbe({ runtime, scheduler, gateFactory = 
     return result;
   };
 
+  const attributeBatchMessage = (message, msgMembers) => {
+    const sessionId = message?.data?.sessionId;
+    if (typeof sessionId !== 'string' || !sessionId || !Array.isArray(msgMembers) || !msgMembers.length) {
+      return { execution: null, ambiguous: false, candidates: [] };
+    }
+
+    // Fast path: synchronous dispatch before _executeBatchRequest first yields.
+    const stackExecution = executionStack.at(-1);
+    if (stackExecution) {
+      const valid = inFlightExecutions.has(stackExecution)
+        && !stackExecution.dispatched
+        && stackExecution.sessionId === sessionId
+        && isOrderedBatchSubset(stackExecution.members, msgMembers);
+      return { execution: valid ? stackExecution : null, ambiguous: false, candidates: valid ? [stackExecution] : [] };
+    }
+
+    // Async pre-dispatch path: _executeBatchRequest yielded (e.g. same-language guard)
+    // before calling safeSendMessage. Match uniquely among in-flight undispatched executions
+    // by exact sessionId and order-preserving batch membership.
+    const candidates = [...inFlightExecutions].filter(candidate => (
+      !candidate.dispatched
+      && candidate.sessionId === sessionId
+      && isOrderedBatchSubset(candidate.members, msgMembers)
+    ));
+    if (candidates.length === 1) {
+      return { execution: candidates[0], ambiguous: false, candidates };
+    }
+    return { execution: null, ambiguous: candidates.length > 1, candidates };
+  };
+
   const interceptSchedulerBatchReply = (message, originalPromise) => {
     if (message?.action === PAGE_TRANSLATE_BATCH_WIRE_ACTION && typeof message?.messageId === 'string') {
       sentPageBatches.push({ messageId: message.messageId, sessionId: message?.data?.sessionId ?? null, at: Date.now() });
     }
-    const execution = executionStack.at(-1);
-    const isTarget = armed && !closed && !gate && execution && execution === selectedBatch && message?.action === PAGE_TRANSLATE_BATCH_WIRE_ACTION
-      && message?.data?.sessionId === execution.sessionId && typeof message?.messageId === 'string';
-    if (!isTarget) return originalPromise;
+    if (message?.action !== PAGE_TRANSLATE_BATCH_WIRE_ACTION || typeof message?.messageId !== 'string') {
+      return originalPromise;
+    }
+
+    const msgMembers = messageMembers(message);
+    const attribution = attributeBatchMessage(message, msgMembers);
+    if (attribution.ambiguous) {
+      const details = {
+        sessionId: message?.data?.sessionId ?? null,
+        messageId: message.messageId,
+        candidateCount: attribution.candidates.length,
+        includesSelectedBatch: attribution.candidates.includes(selectedBatch),
+        members: msgMembers,
+      };
+      record('batch-attribution-ambiguous', details);
+      if (details.includesSelectedBatch) {
+        instrumentationErrors.push(`Ambiguous scheduler batch attribution for message ${message.messageId} across ${attribution.candidates.length} concurrent executions`);
+      }
+      return originalPromise;
+    }
+
+    const execution = attribution.execution;
+    if (!execution) return originalPromise;
+
+    execution.dispatched = true;
+    execution.dispatchedMembers = msgMembers;
+
+    const isTarget = armed && !closed && !gate && execution === selectedBatch
+      && message?.data?.sessionId === execution.sessionId;
+    if (!isTarget) {
+      if (!execution.messageId) execution.messageId = message.messageId;
+      return originalPromise;
+    }
 
     const captured = {
       action: message.action,
       messageId: message.messageId,
       sessionId: message.data.sessionId,
-      members: messageMembers(message),
+      members: msgMembers,
     };
     execution.messageId = captured.messageId;
     capturedMessage = captured;
@@ -879,6 +969,7 @@ export function installSuccessfulReplyProbe({ runtime, scheduler, gateFactory = 
           contextOwned: selectedBatch.contextOwned,
           batchTrackedAtEntry: selectedBatch.batchTrackedAtEntry,
           members: selectedBatch.members,
+          dispatchedMembers: selectedBatch.dispatchedMembers,
           messageId: selectedBatch.messageId,
         } : null,
         capturedMessage,

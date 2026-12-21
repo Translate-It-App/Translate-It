@@ -261,6 +261,18 @@ export class PageTranslationBridge extends ResourceTracker {
     };
     const targetGenerations = new WeakMap();
     const applyDecisions = new WeakMap();
+    // Session-scoped, weakly referenced tracking of unchanged same-language skipped nodes.
+    // Kept strictly separate from acceptedOriginals / nodeStorage so skipped nodes never
+    // acquire DOM writes or Restore eligibility, and fresh sessions re-evaluate them.
+    const skippedSameLanguage = new WeakMap();
+
+    const isUnchangedSkippedNode = (node, sourceValue = getCurrentNodeValue(node)) => (
+      Boolean(node && skippedSameLanguage.has(node) && skippedSameLanguage.get(node) === sourceValue)
+    );
+
+    const clearSkippedNode = (node) => {
+      if (node) skippedSameLanguage.delete(node);
+    };
 
     const nextTargetGeneration = (node) => {
       const generation = (targetGenerations.get(node) || 0) + 1;
@@ -537,10 +549,31 @@ export class PageTranslationBridge extends ResourceTracker {
               && decision.settlement?.state === 'skipped') {
             // Same-language skipped items stay completely untouched in the DOM:
             // no node write, no acceptedTranslation, no restorable-original tracking.
+            // Record the skip marker only when the node is still fresh in the active session
+            // so stale/cancelled/mutated results never establish skip markers.
+            const isCurrentGeneration = decision.generation === targetGenerations.get(node);
+            const isCurrentSession = currentSession.active && bridge.session === currentSession;
+            if (isFreshTarget(node, decision.sourceValue, decision.generation)) {
+              skippedSameLanguage.set(node, decision.sourceValue);
+            }
             if (decision.ownsStorage
-                && decision.generation === targetGenerations.get(node)
+                && isCurrentGeneration
                 && this.nodeStorage.get(node) === nodeData) {
               this.nodeStorage.delete(node);
+            } else if (isCurrentSession
+                && isCurrentGeneration
+                && this.nodeStorage.get(node) === nodeData) {
+              const retained = acceptedOriginals.get(node);
+              const accepted = actualNodeData.acceptedTranslation;
+              if (accepted && accepted.text !== decision.sourceValue) {
+                delete actualNodeData.acceptedTranslation;
+              }
+              if (retained && retained.text !== decision.sourceValue) {
+                bridge._forgetAcceptedOriginal(node);
+              }
+              if (!actualNodeData.acceptedTranslation) {
+                this.nodeStorage.delete(node);
+              }
             }
             forgetApplyDecision(node, taskGeneration);
             finishAdmission(node, nodeData, admissionRecord);
@@ -581,6 +614,7 @@ export class PageTranslationBridge extends ResourceTracker {
           }
 
           try {
+            clearSkippedNode(node);
             actualNodeData.originalText = getCurrentNodeValue(node);
             setCurrentNodeValue(node, text);
             delete actualNodeData.pageTranslationFailure;
@@ -775,6 +809,7 @@ export class PageTranslationBridge extends ResourceTracker {
       currentSession.intersectionScheduler.add = function(node, callback) {
         // Restore ownership must survive even when visibility defers translation.
         if (retainAcceptedTranslation(node)) return;
+        if (isUnchangedSkippedNode(node)) return;
         if (!currentSession.slicedDiscoveryEnabled) return originalAdd.call(this, node, callback);
         const record = currentSession.admissionContext?.node === node
           ? currentSession.admissionContext : null;
@@ -788,7 +823,8 @@ export class PageTranslationBridge extends ResourceTracker {
         }
         const action = (target) => {
           if (record?.retired || !isFreshTarget(target, sourceValue, generation)
-              || targetGenerations.get(target) !== generation || !filter(target)) {
+              || targetGenerations.get(target) !== generation || !filter(target)
+              || isUnchangedSkippedNode(target, sourceValue)) {
             if (record) retireAdmission(record);
             return;
           }
@@ -817,6 +853,8 @@ export class PageTranslationBridge extends ResourceTracker {
     nodesTranslator.translate = function(node, callback) {
       retainAcceptedTranslation(node);
       if (this.has(node)) return originalTranslate.call(this, node, callback);
+      if (isUnchangedSkippedNode(node)) return;
+      clearSkippedNode(node);
       const admission = currentSession.admissionContext?.node === node
         ? currentSession.admissionContext : null;
       this.currentNode = node;
@@ -835,6 +873,8 @@ export class PageTranslationBridge extends ResourceTracker {
 
     const originalUpdate = nodesTranslator.update;
     nodesTranslator.update = function(node, callback) {
+      if (isUnchangedSkippedNode(node)) return;
+      clearSkippedNode(node);
       const admission = currentSession.admissionContext?.node === node
         ? currentSession.admissionContext : null;
       this.currentNode = node;
@@ -1052,9 +1092,16 @@ export class PageTranslationBridge extends ResourceTracker {
           || !filter(node)) return;
       retainAcceptedTranslation(node);
       const sourceValue = getCurrentNodeValue(node);
-      if (!sourceValue.trim()) return;
       const nodeData = nodesTranslator.nodeStorage.get(node);
       const accepted = nodeData?.acceptedTranslation;
+      const retained = acceptedOriginals.get(node);
+      if ((retained && sourceValue !== retained.text)
+          || (accepted && sourceValue !== accepted.text)) {
+        bridge._forgetAcceptedOriginal(node);
+      }
+      if (!sourceValue.trim()) return;
+      if (isUnchangedSkippedNode(node, sourceValue)) return;
+      clearSkippedNode(node);
       if (accepted && nodeData.updateId === accepted.updateId && accepted.text === sourceValue) return;
       const failed = nodeData?.pageTranslationFailure;
       if (failed && failed.updateId === nodeData.updateId && failed.sourceValue === sourceValue) return;
@@ -1112,6 +1159,8 @@ export class PageTranslationBridge extends ResourceTracker {
     // synchronous step, so re-running the exclusion rules there only doubles
     // the selector work for every discovered node.
     const translateValidatedPrimitive = (node, callback) => {
+      if (isUnchangedSkippedNode(node)) return;
+      clearSkippedNode(node);
       const scheduler = currentSession.intersectionScheduler;
       if (scheduler && node.getRootNode() !== node) {
         scheduler.add(node, (target) => {
@@ -1142,6 +1191,8 @@ export class PageTranslationBridge extends ResourceTracker {
           || (accepted && currentValue !== accepted.text)) {
         bridge._forgetAcceptedOriginal(node);
       }
+      if (isUnchangedSkippedNode(node, currentValue)) return;
+      clearSkippedNode(node);
       if (!isActiveTarget(node) || !filter(node)) {
         if (nodeData && accepted && currentValue !== accepted.text) {
           delete nodeData.acceptedTranslation;
@@ -1352,7 +1403,8 @@ export class PageTranslationBridge extends ResourceTracker {
               if (step.done) {
                 viewportWindow.canonicalDone = true;
                 viewportWindow.phase = 'geometry';
-              } else if (step.node && isCurrentDiscoveryTarget(step.node) && filter(step.node)) {
+              } else if (step.node && isCurrentDiscoveryTarget(step.node) && filter(step.node)
+                  && !isUnchangedSkippedNode(step.node)) {
                 viewportWindow.candidates.push({ node: step.node, visible: false });
               }
               continue;
@@ -1628,7 +1680,7 @@ export class PageTranslationBridge extends ResourceTracker {
     const translateAddedNode = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
         if (!node.parentElement) return;
-        if (currentSession.domTranslator.has(node)) return;
+        if (currentSession.domTranslator.has(node) || isUnchangedSkippedNode(node)) return;
       } else if (node.nodeType !== Node.ELEMENT_NODE) {
         return;
       }

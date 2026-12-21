@@ -805,6 +805,7 @@ export class PageTranslationManager extends ResourceTracker {
       const resultData = {
         url: this.currentUrl,
         translatedCount: this.scheduler.translatedCount,
+        skippedCount: this.scheduler.skippedCount || 0,
         isTranslated: this.isTranslated,
         isAutoTranslating: false,
         hasManualContinuity: this.hasManualContinuity,

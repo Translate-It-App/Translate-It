@@ -1145,13 +1145,15 @@ export function usePageTranslation() {
     } else {
       isAutoTranslating.value = false;
       isTranslating.value = false;
+      if (data?.skipped !== undefined) skippedCount.value = data.skipped;
+      else if (data?.skippedCount !== undefined) skippedCount.value = data.skippedCount;
     }
     const isMainFrame = typeof window !== 'undefined' && window.self === window.top;
 
     // Skip empty/invalid messages - they might come from empty frames
     // Only process messages with meaningful translation data
     // BUT: Allow if it's aggregated or from the main frame
-    if (!data.isAggregated && !isMainFrame && (!data || (data.translatedCount === 0 && !data.isTranslated))) {
+    if (!data.isAggregated && !isMainFrame && (!data || (data.translatedCount === 0 && !data.skippedCount && !data.isTranslated))) {
       // If this is an invalid message, refresh status from content script to get accurate state
       refreshStatus().catch(() => {});
       return;

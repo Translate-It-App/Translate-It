@@ -182,6 +182,18 @@ function splitAtMidpoint(text) {
   return [first, second];
 }
 
+function findNonTargetLanguage(nativeResult, targetLanguage) {
+  const langs = Array.isArray(nativeResult?.languages) ? nativeResult.languages : [];
+  for (const entry of langs) {
+    const pct = Number.isFinite(entry?.percentage) ? entry.percentage : 0;
+    if (pct <= 0) continue;
+    if (!entry?.language || !languagesMatchTarget(entry.language, targetLanguage)) {
+      return entry?.language || 'unknown';
+    }
+  }
+  return null;
+}
+
 function evaluateNativePurity(nativeResult, targetLanguage) {
   const langs = Array.isArray(nativeResult?.languages) ? nativeResult.languages : [];
   if (langs.length === 0) return { pass: false, reason: 'no-native-result' };
@@ -198,6 +210,10 @@ function evaluateNativePurity(nativeResult, targetLanguage) {
   const pct = Number.isFinite(primary.percentage) ? primary.percentage : 0;
   if (pct < SAME_LANGUAGE_GUARD_THRESHOLDS.minPurityPct) {
     return { pass: false, reason: `low-purity:${pct}` };
+  }
+  const nonTarget = findNonTargetLanguage(nativeResult, targetLanguage);
+  if (nonTarget) {
+    return { pass: false, reason: `mixed-language:${nonTarget}` };
   }
   return { pass: true, reason: 'ok', percentage: pct, primary: primary.language };
 }
@@ -256,6 +272,10 @@ export async function shouldSkipSameLanguageItem(
       const primary = halfNative?.languages?.[0];
       if (!primary?.language || !languagesMatchTarget(primary.language, targetLanguage)) {
         return { skip: false, reason: `split-disagree:${primary?.language || 'none'}`, calls };
+      }
+      const halfNonTarget = findNonTargetLanguage(halfNative, targetLanguage);
+      if (halfNonTarget) {
+        return { skip: false, reason: `split-mixed-language:${halfNonTarget}`, calls };
       }
     }
 
