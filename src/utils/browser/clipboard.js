@@ -25,12 +25,16 @@ export function copyTextFallback(text) {
     }
   } finally {
     textarea.remove();
-    active?.focus?.({ preventScroll: true });
-    if (fieldSelection) {
-      active.setSelectionRange(...fieldSelection);
-    } else if (ranges.length) {
-      selection.removeAllRanges();
-      for (const range of ranges) selection.addRange(range);
+    try {
+      if (active?.isConnected) active.focus?.({ preventScroll: true });
+      if (fieldSelection) {
+        if (active.isConnected) active.setSelectionRange(...fieldSelection);
+      } else if (ranges.length && ranges.every(range => range.commonAncestorContainer.isConnected)) {
+        selection.removeAllRanges();
+        for (const range of ranges) selection.addRange(range);
+      }
+    } catch {
+      // Page handlers can change the DOM during copy. Preserve the original result.
     }
   }
 }

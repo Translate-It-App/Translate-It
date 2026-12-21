@@ -30,6 +30,56 @@ describe('writeClipboardText', () => {
     expect(document.querySelector('textarea')).toBeNull();
   });
 
+  it('restores focus and selection inside nested shadow roots', async () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const inner = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+    const field = inner.attachShadow({ mode: 'open' }).appendChild(document.createElement('input'));
+    field.value = 'original';
+    field.focus();
+    field.setSelectionRange(1, 5, 'backward');
+    document.execCommand = vi.fn(() => {
+      field.setSelectionRange(0, 0);
+      return true;
+    });
+
+    await writeClipboardText('hello');
+    expect(inner.shadowRoot.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([1, 5, 'backward']);
+  });
+
+  it('leaves a replacement field focused when the original is detached during copy', async () => {
+    const field = document.body.appendChild(document.createElement('input'));
+    const replacement = document.body.appendChild(document.createElement('input'));
+    field.focus();
+    const focus = vi.spyOn(field, 'focus');
+    document.execCommand = vi.fn(() => {
+      field.remove();
+      replacement.focus();
+      return true;
+    });
+
+    await writeClipboardText('hello');
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(replacement);
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it.each([true, false])('keeps the copy result when restoring the selection throws (copied: %s)', async (copied) => {
+    const field = document.body.appendChild(document.createElement('input'));
+    field.focus();
+    vi.spyOn(field, 'setSelectionRange').mockImplementation(() => { throw new Error('selection unavailable'); });
+    const blocked = new Error('copy blocked');
+    document.execCommand = vi.fn(() => {
+      if (!copied) throw blocked;
+      return true;
+    });
+
+    const result = writeClipboardText('hello');
+    if (copied) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toBe(blocked);
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
   it('restores the page selection and removes the temporary field even if copy throws', async () => {
     const text = document.createTextNode('original text');
     document.body.appendChild(text);
