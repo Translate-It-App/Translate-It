@@ -407,6 +407,24 @@ describe('PageTranslationView page action', () => {
     expect(wrapper.text()).toContain('Completed with some content untranslated')
   })
 
+  it('displays processed count (translated + failed + skipped) in progress counter and percentage', () => {
+    mobileStore.pageTranslationData.value = {
+      ...mobileStore.pageTranslationData.value,
+      status: 'translating',
+      isTranslating: true,
+      isTranslated: false,
+      translatedCount: 1,
+      failedCount: 1,
+      skippedCount: 2,
+      totalCount: 5,
+    }
+
+    const wrapper = mount(PageTranslationView)
+
+    expect(wrapper.get('.ti-m-progress-counter').text()).toBe('4 / 5')
+    expect(wrapper.get('.ti-m-progress-value').text()).toBe('80%')
+  })
+
   it('shows both scope rows and routes the actions to the rules composable', async () => {
     const wrapper = mount(PageTranslationView)
     const rows = wrapper.findAll('.ti-m-auto-translate-row')

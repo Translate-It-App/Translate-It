@@ -19,6 +19,7 @@ import { shouldApplyRtl } from '@/shared/utils/text/textAnalysis.js';
 import { DEFAULT_PAGE_TRANSLATION_SETTINGS, PAGE_TRANSLATION_TIMING } from './PageTranslationConstants.js';
 import { PageTranslationQueueFilter } from './utils/PageTranslationQueueFilter.js';
 import { PageTranslationFluidFilter } from './utils/PageTranslationFluidFilter.js';
+import { shouldSkipSameLanguageItem } from './utils/PageTranslationSameLanguageGuard.js';
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
 import { sendRegularMessage, safeSendMessage } from '@/shared/messaging/core/UnifiedMessaging.js';
 import { registryIdToName, isProviderType, ProviderTypes } from '@/features/translation/providers/ProviderConstants.js';
@@ -53,6 +54,7 @@ export class PageTranslationScheduler extends ResourceTracker {
     this._adaptiveRecheckToken = 0;
     this.translatedCount = 0;
     this.failedCount = 0;
+    this.skippedCount = 0;
     this.totalTasks = 0;
     this.activeFlushes = 0;
     this.fatalErrorOccurred = false;
@@ -181,6 +183,7 @@ export class PageTranslationScheduler extends ResourceTracker {
     this.stop();
     this.translatedCount = 0;
     this.failedCount = 0;
+    this.skippedCount = 0;
     this.totalTasks = 0;
     this.highPriorityCount = 0;
     this.isWaitingForVisibility = false;
@@ -278,8 +281,9 @@ export class PageTranslationScheduler extends ResourceTracker {
         state = outcome;
         this.pendingSettlements.delete(settlement);
         if (outcome === 'accepted') this.translatedCount++;
+        if (outcome === 'skipped') this.skippedCount++;
         if (outcome === 'stale' || outcome === 'failed') this.failedCount++;
-        if (outcome === 'accepted' || outcome === 'stale') {
+        if (outcome === 'accepted' || outcome === 'stale' || outcome === 'skipped') {
           this._reportProgress();
           this._checkCompletion();
         }
@@ -915,6 +919,59 @@ export class PageTranslationScheduler extends ResourceTracker {
       return;
     }
     if (eligibleBatch.length !== batch.length) batch = eligibleBatch;
+
+    // Phase 2 same-language protection (`item-p4c-split`):
+    // Only applies to Page Translation with AUTO source language.
+    const requestedSourceLanguage = this.settings.sourceLanguage || AUTO_DETECT_VALUE;
+    const shouldCheckSameLanguage = requestedSourceLanguage === AUTO_DETECT_VALUE
+      && typeof config?.targetLanguage === 'string'
+      && config.targetLanguage.length > 0
+      && config.targetLanguage !== AUTO_DETECT_VALUE;
+
+    if (shouldCheckSameLanguage) {
+      const decisions = new Array(batch.length);
+      let cursor = 0;
+      const workerCount = Math.min(4, batch.length);
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (cursor < batch.length) {
+          if (!this._ownsFlushSession(flushSessionId, flushContext) || this.fatalErrorOccurred) return;
+          const index = cursor++;
+          decisions[index] = await shouldSkipSameLanguageItem(batch[index].text, config.targetLanguage);
+        }
+      }));
+
+      if (!this._ownsFlushSession(flushSessionId, flushContext) || this.fatalErrorOccurred) {
+        batch.forEach(item => this._resolveItem(item, item.text, 'cancelled'));
+        return;
+      }
+
+      const sendBatch = [];
+      for (let i = 0; i < batch.length; i++) {
+        const item = batch[i];
+        let eligible = true;
+        try {
+          if (item.isEligible) eligible = item.isEligible();
+        } catch {
+          eligible = false;
+        }
+        if (!eligible) {
+          this._resolveItem(item, item.text, 'stale');
+          continue;
+        }
+        if (decisions[i]?.skip) {
+          this._resolveItem(item, item.text, 'skipped');
+          continue;
+        }
+        sendBatch.push(item);
+      }
+
+      if (sendBatch.length === 0) {
+        this._checkCompletion();
+        return;
+      }
+      if (sendBatch.length !== batch.length) batch = sendBatch;
+    }
+
     const textsToTranslate = batch.map(item => ({ id: item.id, text: item.text }));
     
     const batchMessage = MessageFormat.create(
@@ -923,7 +980,7 @@ export class PageTranslationScheduler extends ResourceTracker {
         text: JSON.stringify(textsToTranslate),
         provider: config.providerRegistryId,
         isExplicitProvider: this.settings.isExplicitProvider,
-        sourceLanguage: AUTO_DETECT_VALUE, 
+        sourceLanguage: AUTO_DETECT_VALUE,
         targetLanguage: config.targetLanguage,
         mode: TranslationMode.Page,
         contextMetadata: this.settings.aiContextTranslationEnabled ? { pageTitle: document.title } : null,
@@ -1225,6 +1282,7 @@ export class PageTranslationScheduler extends ResourceTracker {
         translatedCount: this.translatedCount, 
         totalCount: this.totalTasks,
         failedCount: this.failedCount,
+        skippedCount: this.skippedCount,
         isAutoTranslating: !!this.settings.autoTranslateOnDOMChanges && this.isTranslated
       });
       return;
@@ -1250,7 +1308,7 @@ export class PageTranslationScheduler extends ResourceTracker {
       this._completionTimer = null;
       if (!this.isTranslated || this.discoveryPending || this.activeFlushes > 0) return;
 
-      const processedCount = this.translatedCount + this.failedCount;
+      const processedCount = this.translatedCount + this.failedCount + this.skippedCount;
       const isAuto = !!this.settings.autoTranslateOnDOMChanges && this.isTranslated;
 
       // Case 1: Pure Completion (Everything in queue is done)
@@ -1262,18 +1320,21 @@ export class PageTranslationScheduler extends ResourceTracker {
             translatedCount: this.translatedCount,
             totalCount: this.totalTasks,
             failedCount: this.failedCount,
+            skippedCount: this.skippedCount,
             isAutoTranslating: true
           });
         } else {
           this.logger.info('Scheduler detected total completion', { 
             translated: this.translatedCount, 
             total: this.totalTasks,
-            failed: this.failedCount
+            failed: this.failedCount,
+            skipped: this.skippedCount
           });
           this._emitLifecycle(MessageActions.PAGE_TRANSLATE_COMPLETE, {
             translatedCount: this.translatedCount,
             totalCount: this.totalTasks,
             failedCount: this.failedCount,
+            skippedCount: this.skippedCount,
             isAutoTranslating: false,
             ...(this.translatedCount === 0
               && this.failedCount > 0
@@ -1297,6 +1358,7 @@ export class PageTranslationScheduler extends ResourceTracker {
           && previous.sessionContext === this.sessionContext
           && previous.translatedCount === this.translatedCount
           && previous.failedCount === this.failedCount
+          && previous.skippedCount === this.skippedCount
           && previous.totalCount === this.totalTasks
           && previous.isAutoTranslating === isAuto
           && previous.queuedItemIds.size === queuedItemIds.size
@@ -1307,6 +1369,7 @@ export class PageTranslationScheduler extends ResourceTracker {
             sessionContext: this.sessionContext,
             translatedCount: this.translatedCount,
             failedCount: this.failedCount,
+            skippedCount: this.skippedCount,
             totalCount: this.totalTasks,
             isAutoTranslating: isAuto,
             queuedItemIds,
@@ -1316,6 +1379,7 @@ export class PageTranslationScheduler extends ResourceTracker {
             translatedCount: this.translatedCount,
             totalCount: this.totalTasks,
             failedCount: this.failedCount,
+            skippedCount: this.skippedCount,
             isAutoTranslating: isAuto
           });
         }

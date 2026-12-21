@@ -1306,4 +1306,152 @@ describe('successful stale Page reply probe', () => {
     expect(scheduler._executeBatchRequest).toBe(originalExecute);
     expect(originalSend).not.toBe(runtime.sendMessage);
   });
+
+  it('attributes async pre-dispatch batches uniquely across concurrent executions and filtered membership', async () => {
+    const selectedPreDispatch = deferred();
+    const siblingPreDispatch = deferred();
+    const selectedReply = deferred();
+    const siblingReply = deferred();
+    const captured = deferred();
+    const runtime = {
+      sendMessage: vi.fn((message) => (
+        message.messageId === 'batch-selected' ? selectedReply.promise : siblingReply.promise
+      )),
+    };
+    const context = Symbol('concurrent-session-A');
+    const scheduler = {
+      translationSessionId: 'session-A',
+      sessionContext: context,
+      async _executeBatchRequest(batch, config, flushContext, sessionId) {
+        if (config.role === 'selected') {
+          await selectedPreDispatch.promise;
+          // Simulate pre-dispatch filtering (e.g. same-language guard skipping batch[0])
+          const filtered = batch.slice(1);
+          const response = await runtime.sendMessage({
+            action: 'page-translate-batch',
+            messageId: 'batch-selected',
+            data: { sessionId, text: JSON.stringify(filtered) },
+          });
+          return { response, owns: this._ownsFlushSession(sessionId, flushContext) };
+        }
+        await siblingPreDispatch.promise;
+        const response = await runtime.sendMessage({
+          action: 'page-translate-batch',
+          messageId: 'batch-sibling',
+          data: { sessionId, text: JSON.stringify(batch) },
+        });
+        return { response, owns: this._ownsFlushSession(sessionId, flushContext) };
+      },
+      _ownsFlushSession() { return false; },
+    };
+
+    const probe = installSuccessfulReplyProbe({
+      runtime,
+      scheduler,
+      timeoutMs: 1_000,
+      gateFactory: options => createSuccessfulReplyGate({
+        ...options,
+        onEvent: event => {
+          options.onEvent(event);
+          if (event.type === 'captured') captured.resolve();
+        },
+      }),
+    });
+    probe.arm();
+
+    const selectedBatch = [
+      { id: 'target-skip', text: 'same-language skipped item' },
+      { id: 'target-keep', text: 'foreign item to translate' },
+    ];
+    const siblingBatch = [{ id: 'target-sibling', text: 'concurrent sibling item' }];
+    const selectedExec = scheduler._executeBatchRequest(selectedBatch, { role: 'selected' }, context, 'session-A');
+    const siblingExec = scheduler._executeBatchRequest(siblingBatch, { role: 'sibling' }, context, 'session-A');
+
+    // Sibling dispatches and completes BEFORE selectedBatch finishes async pre-dispatch work
+    siblingPreDispatch.resolve();
+    siblingReply.resolve({ success: true, translatedText: 'sibling ok' });
+    await expect(siblingExec).resolves.toMatchObject({ response: { success: true, translatedText: 'sibling ok' } });
+    expect(probe.snapshot().gate).toBeNull();
+
+    // Now selectedBatch finishes async pre-dispatch work and dispatches its filtered subset
+    selectedPreDispatch.resolve();
+    selectedReply.resolve({ success: true, translatedText: 'selected ok' });
+    await captured.promise;
+
+    const preRelease = probe.snapshot();
+    expect(preRelease.selectedBatch).toMatchObject({
+      sessionId: 'session-A',
+      messageId: 'batch-selected',
+      members: selectedBatch,
+      dispatchedMembers: [{ id: 'target-keep', text: 'foreign item to translate' }],
+    });
+    expect(preRelease.capturedMessage).toMatchObject({
+      action: 'page-translate-batch',
+      messageId: 'batch-selected',
+      sessionId: 'session-A',
+      members: [{ id: 'target-keep', text: 'foreign item to translate' }],
+    });
+    expect(validateSuccessfulReplyCapture({
+      expectedSessionId: 'session-A',
+      selectedBatch: preRelease.selectedBatch,
+      capturedMessage: preRelease.capturedMessage,
+      gateSnapshot: preRelease.gate,
+    })).toMatchObject({ ok: true, issues: [] });
+
+    expect(probe.release()).toBe(true);
+    await expect(selectedExec).resolves.toMatchObject({ response: { success: true, translatedText: 'selected ok' }, owns: false });
+    expect(probe.snapshot().staleGuard).toMatchObject({
+      sessionId: 'session-A',
+      messageId: 'batch-selected',
+      ownsSession: false,
+      afterRelease: true,
+    });
+    probe.close();
+  });
+
+  it('rejects ambiguous async attribution when two concurrent executions match the same message', async () => {
+    const gateA = deferred();
+    const gateB = deferred();
+    const runtime = {
+      sendMessage: vi.fn(() => Promise.resolve({ success: true, translatedText: 'ok' })),
+    };
+    const context = Symbol('ambiguous-session-A');
+    const scheduler = {
+      translationSessionId: 'session-A',
+      sessionContext: context,
+      async _executeBatchRequest(batch, config, _flushContext, sessionId) {
+        await (config.first ? gateA.promise : gateB.promise);
+        return runtime.sendMessage({
+          action: 'page-translate-batch',
+          messageId: config.first ? 'batch-1' : 'batch-2',
+          data: { sessionId, text: JSON.stringify(batch) },
+        });
+      },
+      _ownsFlushSession() { return false; },
+    };
+
+    const probe = installSuccessfulReplyProbe({ runtime, scheduler, timeoutMs: 1_000 });
+    probe.arm();
+
+    const duplicateItems = [{ id: 'dup-1', text: 'identical text' }];
+    const exec1 = scheduler._executeBatchRequest(duplicateItems, { first: true }, context, 'session-A');
+    const exec2 = scheduler._executeBatchRequest(duplicateItems, { first: false }, context, 'session-A');
+
+    // Both executions yield before dispatch with identical (sessionId, id, text)
+    gateA.resolve();
+    await exec1;
+    const afterAmbiguous = probe.snapshot();
+    expect(afterAmbiguous.gate).toBeNull();
+    expect(afterAmbiguous.capturedMessage).toBeNull();
+    expect(afterAmbiguous.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'batch-attribution-ambiguous', messageId: 'batch-1', candidateCount: 2, includesSelectedBatch: true }),
+    ]));
+    expect(afterAmbiguous.instrumentationErrors).toEqual(expect.arrayContaining([
+      expect.stringContaining('Ambiguous scheduler batch attribution for message batch-1'),
+    ]));
+
+    gateB.resolve();
+    await exec2;
+    probe.close();
+  });
 });

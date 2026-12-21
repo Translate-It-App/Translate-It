@@ -925,6 +925,29 @@ describe('usePageTranslation Composable', () => {
       expect(pageTranslation.canRestore.value).toBe(true);
     });
 
+    it('applies skippedCount on terminal non-aggregate error events', async () => {
+      const pageTranslation = usePageTranslation();
+
+      const errorListener = pageEventBus.on.mock.calls.find(c => c[0] === 'page-translation-error')[1];
+      await errorListener({
+        error: 'network failure',
+        errorDetails: { type: 'TRANSLATION_FAILED', message: 'network failure' },
+        translatedCount: 1,
+        failedCount: 2,
+        skippedCount: 3,
+        totalCount: 6,
+        isTranslated: true,
+        isTranslating: false,
+        isAutoTranslating: false,
+      });
+
+      expect(pageTranslation.isTranslating.value).toBe(false);
+      expect(pageTranslation.translatedCount.value).toBe(1);
+      expect(pageTranslation.failedCount.value).toBe(2);
+      expect(pageTranslation.skippedCount.value).toBe(3);
+      expect(pageTranslation.totalNodes.value).toBe(6);
+    });
+
     it('should update progress when pageEventBus emits', () => {
       // Manual trigger of the listener if we were testing the live component
       // But we can test the internal updateProgress logic by getting the listener
@@ -4938,6 +4961,51 @@ describe('usePageTranslation Composable', () => {
       });
       expect(pageTranslation.isTranslating.value).toBe(true);
       expect(pageTranslation.translatedCount.value).toBe(1);
+    });
+
+    it('resets skippedCount after a successful restorePage response', async () => {
+      const pageTranslation = await createPageTranslation();
+      browser.tabs.onActivated.addListener.mock.calls.at(-1)[0]({ tabId: 1, windowId: 10 });
+      emitAggregate(MessageActions.PAGE_TRANSLATE_PROGRESS, 'frame-a', {
+        isTranslating: false,
+        isTranslated: true,
+        translatedCount: 2,
+        failedCount: 1,
+        skippedCount: 3,
+        totalCount: 6,
+      });
+      expect(pageTranslation.skippedCount.value).toBe(3);
+
+      sendRegularMessage.mockResolvedValueOnce({ success: true, restoredCount: 2 });
+      await pageTranslation.restorePage();
+
+      expect(pageTranslation.translatedCount.value).toBe(0);
+      expect(pageTranslation.failedCount.value).toBe(0);
+      expect(pageTranslation.skippedCount.value).toBe(0);
+      expect(pageTranslation.totalNodes.value).toBe(0);
+    });
+
+    it('applies skippedCount on aggregate error events while other frames remain active', async () => {
+      const pageTranslation = await createPageTranslation();
+      browser.tabs.onActivated.addListener.mock.calls.at(-1)[0]({ tabId: 1, windowId: 10 });
+      await pageTranslation.translatePage();
+
+      emitAggregate(MessageActions.PAGE_TRANSLATE_ERROR, 'frame-a', {
+        isTranslating: true,
+        isAutoTranslating: false,
+        isFatal: false,
+        errorDetails: { type: ErrorTypes.NETWORK_ERROR, message: 'network failure' },
+        translatedCount: 1,
+        failedCount: 1,
+        skippedCount: 2,
+        totalCount: 5,
+      });
+      await new Promise(resolve => setTimeout(resolve, 20));
+
+      expect(pageTranslation.translatedCount.value).toBe(1);
+      expect(pageTranslation.failedCount.value).toBe(1);
+      expect(pageTranslation.skippedCount.value).toBe(2);
+      expect(pageTranslation.totalNodes.value).toBe(5);
     });
   });
 

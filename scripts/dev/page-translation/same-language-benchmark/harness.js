@@ -189,12 +189,16 @@ async function discoverFixtureNodes(fixture) {
  * Exercise the REAL PageTranslationScheduler._executeBatchRequest path and
  * capture outgoing PAGE_TRANSLATE_BATCH messages at the browser.runtime.sendMessage
  * boundary, returning deterministic mock responses.
+ *
+ * Accounts for legitimate Phase 2 same-language skips (`settlement.state === 'skipped'`)
+ * and strictly verifies that skipped items never reach the provider.
  */
 async function verifySchedulerDispatch(fixture, discoveredNodes) {
   const scheduler = new PageTranslationScheduler();
   const sessionId = `sched-${fixture.id}`;
   const sessionContext = { sessionId };
   const capturedMessages = [];
+  const skippedTexts = [];
   const originalSendMessage = browser.runtime.sendMessage;
 
   browser.runtime.sendMessage = async (message) => {
@@ -251,20 +255,32 @@ async function verifySchedulerDispatch(fixture, discoveredNodes) {
     );
     await scheduler.flush();
     const settlements = await Promise.all(enqueuePromises);
-    for (const settlement of settlements) {
+    const skippedByIndex = discoveredNodes.map(() => false);
+    for (let i = 0; i < settlements.length; i++) {
+      const settlement = settlements[i];
       if (settlement && settlement.__pageTranslationSettlement === true) {
-        settlement.settle('accepted');
+        if (settlement.state === 'skipped') {
+          skippedByIndex[i] = true;
+          skippedTexts.push(settlement.text);
+        } else {
+          settlement.settle('accepted');
+        }
       }
     }
     scheduler.stop('completed');
+    verifySchedulerDispatch._lastSkippedByIndex = skippedByIndex;
   } catch (error) {
     thrownError = error?.message || String(error);
+    verifySchedulerDispatch._lastSkippedByIndex = discoveredNodes.map(() => false);
   } finally {
     browser.runtime.sendMessage = originalSendMessage;
   }
+  const skippedByIndex = verifySchedulerDispatch._lastSkippedByIndex;
+  delete verifySchedulerDispatch._lastSkippedByIndex;
 
   const expectedTexts = discoveredNodes.filter(item => item.shouldTranslate).map(item => item.text);
   const expectedEnqueued = expectedTexts.length;
+  const skippedCount = skippedTexts.length;
   const dispatchedTexts = capturedMessages.flatMap(m => m.texts);
   const dispatchedItems = capturedMessages.reduce((sum, m) => sum + m.itemCount, 0);
   const allBatchesAutoSource = capturedMessages.every(m => m.sourceLanguage === AUTO_DETECT_VALUE);
@@ -272,16 +288,47 @@ async function verifySchedulerDispatch(fixture, discoveredNodes) {
   const allBatchesPageMode = capturedMessages.every(m => m.mode === TranslationMode.Page);
   const noParseErrors = capturedMessages.every(m => !m.payloadParseError);
 
-  const expectedSorted = [...expectedTexts].sort();
-  const dispatchedSorted = [...dispatchedTexts].sort();
-  const payloadsMatchExpected =
-    expectedSorted.length === dispatchedSorted.length
-    && expectedSorted.every((t, i) => t === dispatchedSorted[i]);
+  // Subtract skipped multiset from expectedTexts to confirm exact non-skipped dispatch
+  // AND prove zero skipped items reached the provider.
+  const remainingExpectedCounts = new Map();
+  for (const text of expectedTexts) {
+    remainingExpectedCounts.set(text, (remainingExpectedCounts.get(text) || 0) + 1);
+  }
+  const skippedCounts = new Map();
+  for (const text of skippedTexts) {
+    skippedCounts.set(text, (skippedCounts.get(text) || 0) + 1);
+    const next = (remainingExpectedCounts.get(text) || 0) - 1;
+    if (next <= 0) remainingExpectedCounts.delete(text);
+    else remainingExpectedCounts.set(text, next);
+  }
+  const dispatchedCounts = new Map();
+  for (const text of dispatchedTexts) {
+    dispatchedCounts.set(text, (dispatchedCounts.get(text) || 0) + 1);
+  }
+
+  let payloadsMatchExpected = remainingExpectedCounts.size === dispatchedCounts.size;
+  if (payloadsMatchExpected) {
+    for (const [text, count] of remainingExpectedCounts.entries()) {
+      if (dispatchedCounts.get(text) !== count) {
+        payloadsMatchExpected = false;
+        break;
+      }
+    }
+  }
+
+  // Zero overlap between skipped texts and dispatched texts (strictly verify no skip leaked)
+  const noSkippedReachedProvider = payloadsMatchExpected && [...skippedCounts.entries()].every(([text]) => {
+    const totalExpectedForText = expectedTexts.filter(t => t === text).length;
+    const totalSkippedForText = skippedCounts.get(text) || 0;
+    const totalDispatchedForText = dispatchedCounts.get(text) || 0;
+    return totalDispatchedForText === totalExpectedForText - totalSkippedForText;
+  });
 
   return {
     usedRealExecuteBatchRequest: true,
     expectedEnqueued,
     enqueuedCount: scheduler.totalTasks,
+    skippedCount,
     dispatchedItems,
     batchCount: capturedMessages.length,
     allBatchesAutoSource,
@@ -289,16 +336,21 @@ async function verifySchedulerDispatch(fixture, discoveredNodes) {
     allBatchesPageMode,
     noParseErrors,
     payloadsMatchExpected,
+    noSkippedReachedProvider,
+    skippedTexts,
+    skippedByIndex,
     thrownError,
     passed:
       !thrownError
       && scheduler.totalTasks === expectedEnqueued
-      && dispatchedItems === expectedEnqueued
+      && scheduler.skippedCount === skippedCount
+      && dispatchedItems + skippedCount === expectedEnqueued
       && allBatchesAutoSource
       && allBatchesTargetMatch
       && allBatchesPageMode
       && noParseErrors
-      && payloadsMatchExpected,
+      && payloadsMatchExpected
+      && noSkippedReachedProvider,
   };
 }
 
@@ -367,7 +419,14 @@ async function runBenchmark() {
     const nodes = [];
     let evaluatedCount = 0;
 
-    for (const item of discovered) {
+    const perItemMismatches = [];
+    const schedulerFalseSkips = [];
+    const skippedByIndex = schedulerVerification.skippedByIndex;
+    delete schedulerVerification.skippedByIndex;
+
+    for (let i = 0; i < discovered.length; i++) {
+      const item = discovered[i];
+      const schedulerSkipped = skippedByIndex?.[i] === true;
       let policies;
       let nativeSample = null;
       if (!item.shouldTranslate || item.expect === 'ignore') {
@@ -385,6 +444,24 @@ async function runBenchmark() {
           root: fixtureHost,
           blockCache,
         });
+        const expectedGuardSkip = policies['item-p4c-split']?.skip === true;
+        if (schedulerSkipped !== expectedGuardSkip) {
+          perItemMismatches.push({
+            index: i,
+            text: item.text,
+            schedulerSkipped,
+            guardSkipped: expectedGuardSkip,
+            guardReason: policies['item-p4c-split']?.reason ?? null,
+          });
+        }
+        if (schedulerSkipped && item.expect === 'translate') {
+          schedulerFalseSkips.push({
+            index: i,
+            text: item.text,
+            expect: item.expect,
+            guardReason: policies['item-p4c-split']?.reason ?? null,
+          });
+        }
       }
 
       nodes.push({
@@ -396,10 +473,16 @@ async function runBenchmark() {
         expect: item.expect,
         segmentKind: item.segmentKind,
         reportedExact: item.reportedExact,
+        schedulerSkipped,
         nativeSample,
         policies,
       });
     }
+
+    schedulerVerification.perItemGuardMatches = perItemMismatches.length === 0;
+    schedulerVerification.perItemMismatches = perItemMismatches;
+    schedulerVerification.schedulerFalseSkips = schedulerFalseSkips;
+    schedulerVerification.passed = schedulerVerification.passed && schedulerVerification.perItemGuardMatches;
 
     fixtureRecords.push({
       id: fixture.id,

@@ -483,6 +483,7 @@ export class PageTranslationManager extends ResourceTracker {
       sessionId: attempt.messageId,
       translatedCount: this.scheduler.translatedCount || 0,
       failedCount: this.scheduler.failedCount || 0,
+      skippedCount: this.scheduler.skippedCount || 0,
       totalCount: this.scheduler.totalTasks || 0,
       isTranslated: this.isTranslated,
       isTranslating: false,
@@ -514,6 +515,7 @@ export class PageTranslationManager extends ResourceTracker {
           sessionId: attempt.messageId,
           translatedCount: this.scheduler.translatedCount || 0,
           failedCount: this.scheduler.failedCount || 0,
+          skippedCount: this.scheduler.skippedCount || 0,
           totalCount: this.scheduler.totalTasks || 0,
           isTranslated: this.isTranslated,
           isTranslating: false,
@@ -540,6 +542,7 @@ export class PageTranslationManager extends ResourceTracker {
       errorDetails: MessageFormat.serializeTranslationError(error),
       translatedCount: this.scheduler.translatedCount || 0,
       failedCount: this.scheduler.failedCount || 0,
+      skippedCount: this.scheduler.skippedCount || 0,
       totalCount: this.scheduler.totalTasks || 0,
       isTranslated: this.isTranslated,
       isTranslating: false,
@@ -624,6 +627,7 @@ export class PageTranslationManager extends ResourceTracker {
 
     const translatedCount = this.scheduler.translatedCount || 0;
     const failedCount = this.scheduler.failedCount || 0;
+    const skippedCount = this.scheduler.skippedCount || 0;
     const totalCount = this.scheduler.totalTasks || 0;
     const isTranslated = translatedCount > 0 || this.bridge.hasRestorableTranslations === true;
     const sessionId = this.acceptedLifecycleSessionId ?? this.translationMessageId;
@@ -652,6 +656,7 @@ export class PageTranslationManager extends ResourceTracker {
       sessionId,
       translatedCount,
       failedCount,
+      skippedCount,
       totalCount,
       isTranslated,
       isTranslating: false,
@@ -800,6 +805,7 @@ export class PageTranslationManager extends ResourceTracker {
       const resultData = {
         url: this.currentUrl,
         translatedCount: this.scheduler.translatedCount,
+        skippedCount: this.scheduler.skippedCount || 0,
         isTranslated: this.isTranslated,
         isAutoTranslating: false,
         hasManualContinuity: this.hasManualContinuity,
@@ -1015,6 +1021,7 @@ export class PageTranslationManager extends ResourceTracker {
     this.isFatalErrorHandling = true;
     const hadManualContinuity = this.hasManualContinuity;
     const translatedCount = this.scheduler.translatedCount;
+    const skippedCount = this.scheduler.skippedCount || 0;
 
     const isContextError = ExtensionContextManager.isContextError(error);
 
@@ -1083,6 +1090,7 @@ export class PageTranslationManager extends ResourceTracker {
         errorDetails: MessageFormat.serializeTranslationError(error),
         errorType: errorType || ErrorTypes.TRANSLATION_FAILED,
         translatedCount,
+        skippedCount,
         isFatal: true
       }, sessionId);
     }
@@ -1282,6 +1290,7 @@ export class PageTranslationManager extends ResourceTracker {
       hasManualContinuity: this.hasManualContinuity,
       manualContinuityGeneration: this.manualContinuityGeneration,
       translatedCount: this.scheduler.translatedCount,
+      skippedCount: this.scheduler.skippedCount || 0,
       currentUrl: window.location.href,
       settings: this.settings,
     };
