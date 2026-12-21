@@ -47,7 +47,7 @@ export const getWritingScriptFamilies = (text) => {
   return families;
 };
 
-const LANGUAGE_SCRIPT_FAMILIES = {
+export const LANGUAGE_SCRIPT_FAMILIES = Object.freeze({
   ...Object.fromEntries(LATIN_SCRIPT_LANGUAGES.map((language) => [language, 'latin'])),
   ...Object.fromEntries(['af', 'ca', 'cs', 'da', 'et', 'fi', 'hr', 'hu', 'lt', 'lv', 'no', 'pl', 'sk', 'sl', 'sq', 'sv', 'vi']
     .map((language) => [language, 'latin'])),
@@ -60,7 +60,7 @@ const LANGUAGE_SCRIPT_FAMILIES = {
   he: 'hebrew', el: 'greek', ja: 'cjk', ko: 'hangul',
   sr: ['latin', 'cyrillic'],
   ku: ['arabic', 'latin', 'cyrillic'],
-};
+});
 
 const getMixedLanguage = (languages = []) => new Set(
   languages
@@ -296,6 +296,33 @@ export class LanguageDetectionService {
     } catch (error) {
       logger.error(`[LanguageDetectionService] Error in detection flow:`, error);
       return unknownDetection();
+    }
+  }
+
+  /**
+   * Native-only browser detection without user-preference storage fallback.
+   * Returns raw native reliability and language distribution for conservative
+   * callers such as Page Translation same-language protection.
+   *
+   * @param {string} text - Text to analyze
+   * @returns {Promise<{ isReliable: boolean, languages: Array<{ language: string, percentage: number }> }>}
+   */
+  static async detectNativeDetailed(text) {
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      return { isReliable: false, languages: [] };
+    }
+
+    try {
+      const sample = sanitizeDetectionSample(text.trim());
+      if (!sample) return { isReliable: false, languages: [] };
+      const result = await browser.i18n.detectLanguage(sample);
+      return {
+        isReliable: result?.isReliable === true,
+        languages: Array.isArray(result?.languages) ? result.languages : [],
+      };
+    } catch (error) {
+      logger.debug('[LanguageDetectionService] Native detection error:', error);
+      return { isReliable: false, languages: [] };
     }
   }
 

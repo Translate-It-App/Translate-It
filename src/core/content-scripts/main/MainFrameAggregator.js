@@ -93,6 +93,7 @@ export class MainFrameAggregator {
   getGlobalPageTranslationStatus() {
     let grandTotalTranslated = 0;
     let grandTotalFailed = 0;
+    let grandTotalSkipped = 0;
     let grandTotalCount = 0;
     let anyAutoTranslating = false;
     let hasManualContinuity = false;
@@ -102,6 +103,7 @@ export class MainFrameAggregator {
     for (const progress of this.frameProgressMap.values()) {
       grandTotalTranslated += progress.translatedCount || 0;
       grandTotalFailed += progress.failedCount || progress.failed || 0;
+      grandTotalSkipped += progress.skippedCount || 0;
       grandTotalCount += progress.totalCount || 0;
       
       if (progress.isAutoTranslating) anyAutoTranslating = true;
@@ -113,7 +115,9 @@ export class MainFrameAggregator {
       
       // A frame is actively translating if it hasn't signaled 'idle' and has remaining tasks
       const isExplicitlyIdle = progress.status === 'idle' || progress.isTranslating === false;
-      const processed = (progress.translatedCount || 0) + (progress.failedCount || progress.failed || 0);
+      const processed = (progress.translatedCount || 0)
+        + (progress.failedCount || progress.failed || 0)
+        + (progress.skippedCount || 0);
       if (!isExplicitlyIdle && (processed < progress.totalCount || progress.totalCount === 0)) {
         anyActiveTranslating = true;
       }
@@ -131,6 +135,7 @@ export class MainFrameAggregator {
       }),
       translatedCount: grandTotalTranslated,
       failedCount: grandTotalFailed,
+      skippedCount: grandTotalSkipped,
       totalCount: grandTotalCount,
       aggregateScope: this.aggregateScope,
       aggregateRevision: this.aggregateRevision,
@@ -156,6 +161,7 @@ export class MainFrameAggregator {
         // Override with aggregated values to ensure they are not overwritten by frame-specific data
         translatedCount: status.translatedCount,
         failedCount: status.failedCount,
+        skippedCount: status.skippedCount,
         totalCount: status.totalCount,
         isTranslated: status.isTranslated,
         isAutoTranslating: status.isAutoTranslating,
@@ -193,6 +199,7 @@ export class MainFrameAggregator {
         payload.hasManualContinuity = false;
         payload.translatedCount = 0;
         payload.failedCount = 0;
+        payload.skippedCount = 0;
         payload.totalCount = 0;
         payload.status = 'idle';
         payload.url = window.location.href;

@@ -1375,7 +1375,7 @@ export async function handlePageTranslation(message, sender) {
         const data = message.data || {};
         // Skip completion messages with no meaningful data
         // BUT: Always allow if isAutoTranslating is false (signaling a stop)
-        if (!data.translatedCount && !data.totalCount && !data.isTranslated && !data.messageId && data.isAutoTranslating !== false) {
+        if (!data.translatedCount && !data.skippedCount && !data.totalCount && !data.isTranslated && !data.messageId && data.isAutoTranslating !== false) {
           logger.debug('Skipping empty PAGE_TRANSLATE_COMPLETE message');
           return { success: true };
         }
@@ -1386,7 +1386,7 @@ export async function handlePageTranslation(message, sender) {
         const data = message.data || {};
         // Skip auto-restore messages with no translation data
         // BUT: Always allow if isAutoTranslating is false (signaling a stop)
-        if (!data.translatedCount && !data.isTranslated && data.isAutoTranslating !== false) {
+        if (!data.translatedCount && !data.skippedCount && !data.isTranslated && data.isAutoTranslating !== false) {
           logger.debug('Skipping empty PAGE_AUTO_RESTORE_COMPLETE message');
           return { success: true };
         }
@@ -1727,10 +1727,12 @@ export async function handlePageTranslation(message, sender) {
                            { success: false, error: 'No active translation found' };
                            
         const totalCount = statusResponses.reduce((acc, r) => acc + (r?.translatedCount || 0), 0);
-        const anyAutoTranslating = statusResponses.some(r => r && r.isAutoTranslating && (r.isTranslating || r.isTranslated));
+        const totalSkipped = statusResponses.reduce((acc, r) => acc + (r?.skippedCount || 0), 0);
+        const anyAutoTranslating = statusResponses.some(r => r && r.isAutoTranslating && (r.isTranslating || r.isTranslated || r.skippedCount > 0));
         
         if (bestResponse.success) {
           bestResponse.translatedCount = totalCount;
+          bestResponse.skippedCount = totalSkipped;
           bestResponse.isAutoTranslating = anyAutoTranslating;
         }
         

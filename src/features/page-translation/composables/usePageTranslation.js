@@ -40,6 +40,7 @@ export function usePageTranslation() {
   const manualContinuityGeneration = ref(-1);
   const translatedCount = ref(0);
   const failedCount = ref(0);
+  const skippedCount = ref(0);
   const totalNodes = ref(0);
   const message = ref('');
   const error = ref(null);
@@ -47,7 +48,7 @@ export function usePageTranslation() {
   const progress = computed(() => {
     if (error.value && !isTranslating.value && !isAutoTranslating.value) return 0;
     if (!totalNodes.value || totalNodes.value === 0) return 0;
-    const processed = translatedCount.value + failedCount.value;
+    const processed = translatedCount.value + failedCount.value + skippedCount.value;
     return Math.min(100, Math.round((processed / totalNodes.value) * 100));
   });
 
@@ -128,12 +129,14 @@ export function usePageTranslation() {
       if (data.isAutoTranslating !== undefined) isAutoTranslating.value = !!data.isAutoTranslating;
       if (data.translatedCount !== undefined) translatedCount.value = data.translatedCount;
       if (data.failedCount !== undefined) failedCount.value = data.failedCount;
+      if (data.skippedCount !== undefined) skippedCount.value = data.skippedCount;
       if (data.totalCount !== undefined) totalNodes.value = data.totalCount;
     } else {
       isTranslated.value = false;
       if (data?.isAutoTranslating !== undefined) isAutoTranslating.value = !!data.isAutoTranslating;
       translatedCount.value = 0;
       failedCount.value = 0;
+      skippedCount.value = 0;
       totalNodes.value = 0;
     }
     error.value = null;
@@ -294,6 +297,7 @@ export function usePageTranslation() {
     isAutoTranslating.value = false;
     translatedCount.value = 0;
     failedCount.value = 0;
+    skippedCount.value = 0;
     totalNodes.value = 0;
     error.value = null;
     message.value = restrictedMessage;
@@ -383,6 +387,9 @@ export function usePageTranslation() {
         }
         if (result.failedCount !== undefined) {
           failedCount.value = result.failedCount;
+        }
+        if (result.skippedCount !== undefined) {
+          skippedCount.value = result.skippedCount;
         }
         if (result.totalCount !== undefined) {
           totalNodes.value = result.totalCount;
@@ -735,6 +742,7 @@ export function usePageTranslation() {
         message.value = `Restored ${result.restoredCount} elements`;
         translatedCount.value = 0;
         failedCount.value = 0;
+        skippedCount.value = 0;
         totalNodes.value = 0;
       } else {
         throw new Error(result.reason || 'Restore failed');
@@ -810,11 +818,13 @@ export function usePageTranslation() {
         const hasFrameTranslationState = deliveryComplete && frames.some((frame => frame.isTranslated !== undefined || frame.translatedCount !== undefined));
         const translated = aggregateValue('translatedCount');
         const failed = aggregateValue('failedCount');
+        const skipped = aggregateValue('skippedCount');
         const reportedTranslation = result.isTranslated ?? (hasFrameTranslationState ? frameTranslated : undefined);
         const isStillTranslated = translated !== undefined ? translated > 0 || reportedTranslation === true : reportedTranslation;
         if (isStillTranslated !== undefined) isTranslated.value = !!isStillTranslated;
         if (translated !== undefined) translatedCount.value = translated;
         if (failed !== undefined) failedCount.value = failed;
+        if (skipped !== undefined) skippedCount.value = skipped;
         if (deliveryComplete) {
           isAutoTranslating.value = false;
           isTranslating.value = false;
@@ -865,6 +875,7 @@ export function usePageTranslation() {
       isAutoTranslating.value = false;
       translatedCount.value = 0;
       failedCount.value = 0;
+      skippedCount.value = 0;
       message.value = 'Translation cancelled';
     }
   }
@@ -904,6 +915,12 @@ export function usePageTranslation() {
       failedCount.value = data.failed;
     } else if (data.failedCount !== undefined) {
       failedCount.value = data.failedCount;
+    }
+
+    if (data.skipped !== undefined) {
+      skippedCount.value = data.skipped;
+    } else if (data.skippedCount !== undefined) {
+      skippedCount.value = data.skippedCount;
     }
 
     if (data.total !== undefined) {
@@ -956,6 +973,7 @@ export function usePageTranslation() {
       if (data.isAutoTranslating !== undefined) isAutoTranslating.value = !!data.isAutoTranslating;
       if (data.translatedCount !== undefined) translatedCount.value = data.translatedCount;
       if (data.failedCount !== undefined) failedCount.value = data.failedCount;
+      if (data.skippedCount !== undefined) skippedCount.value = data.skippedCount;
       if (data.totalNodes !== undefined) totalNodes.value = data.totalNodes;
       else if (data.totalCount !== undefined) totalNodes.value = data.totalCount;
       return;
@@ -975,7 +993,7 @@ export function usePageTranslation() {
     // Skip empty/invalid messages - they might come from iframes or initialization
     // BUT: process if it is aggregated as it represents the whole page state
     // OR: if we are in the main frame/popup context
-    if (!data.isAggregated && !isMainFrame && (!data || (data.translatedCount === 0 && data.failedCount === 0 && !data.isTranslated))) {
+    if (!data.isAggregated && !isMainFrame && (!data || (data.translatedCount === 0 && data.failedCount === 0 && !data.skippedCount && !data.isTranslated))) {
       // Refresh status to get accurate state from content script
       refreshStatus().catch(() => {});
       return;
@@ -998,6 +1016,7 @@ export function usePageTranslation() {
 
     if (data.translatedCount !== undefined) translatedCount.value = data.translatedCount;
     if (data.failedCount !== undefined) failedCount.value = data.failedCount;
+    if (data.skippedCount !== undefined) skippedCount.value = data.skippedCount;
     if (data.totalNodes !== undefined) totalNodes.value = data.totalNodes;
     else if (data.totalCount !== undefined) totalNodes.value = data.totalCount;
   }
@@ -1025,6 +1044,7 @@ export function usePageTranslation() {
       else if (data.translatedCount !== undefined) isTranslated.value = data.translatedCount > 0;
       if (data.translatedCount !== undefined) translatedCount.value = data.translatedCount;
       if (data.failedCount !== undefined) failedCount.value = data.failedCount;
+      if (data.skippedCount !== undefined) skippedCount.value = data.skippedCount;
       if (data.totalCount !== undefined) totalNodes.value = data.totalCount;
     }
     if (isActiveAggregate && data.isFatal === true && sessionId) suppressSession(sessionId);
@@ -1060,6 +1080,7 @@ export function usePageTranslation() {
 
     if (data.translatedCount !== undefined) translatedCount.value = data.translatedCount;
     if (data.failedCount !== undefined) failedCount.value = data.failedCount;
+    if (data.skippedCount !== undefined) skippedCount.value = data.skippedCount;
     if (data.totalCount !== undefined) totalNodes.value = data.totalCount;
 
     error.value = displayError;
@@ -1080,6 +1101,7 @@ export function usePageTranslation() {
     isAutoTranslating.value = false;
     translatedCount.value = 0;
     failedCount.value = 0;
+    skippedCount.value = 0;
     totalNodes.value = 0;
     message.value = `Restore complete! ${data.restoredCount} elements restored`;
   }
@@ -1103,6 +1125,8 @@ export function usePageTranslation() {
       else if (data.translatedCount !== undefined) translatedCount.value = data.translatedCount;
       if (data.failed !== undefined) failedCount.value = data.failed;
       else if (data.failedCount !== undefined) failedCount.value = data.failedCount;
+      if (data.skipped !== undefined) skippedCount.value = data.skipped;
+      else if (data.skippedCount !== undefined) skippedCount.value = data.skippedCount;
       if (data.total !== undefined) totalNodes.value = data.total;
       else if (data.totalNodes !== undefined) totalNodes.value = data.totalNodes;
       else if (data.totalCount !== undefined) totalNodes.value = data.totalCount;
@@ -1752,6 +1776,7 @@ export function usePageTranslation() {
     progress,
     translatedCount,
     failedCount,
+    skippedCount,
     totalNodes,
     message,
     error,

@@ -63,6 +63,7 @@ export class MainFrameCoordinator {
       manualContinuityGeneration: data.manualContinuityGeneration,
       translatedCount: 0,
       failedCount: 0,
+      skippedCount: 0,
       totalCount: 0,
       failed: 0,
       errorDetails: null,

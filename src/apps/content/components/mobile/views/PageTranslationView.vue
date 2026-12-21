@@ -99,7 +99,7 @@
           v-if="pageTranslationData.status !== 'error'"
           class="ti-m-progress-counter"
         >
-          {{ pageTranslationData.translatedCount }} /
+          {{ processedCount }} /
           {{ pageTranslationData.totalCount || "?" }}
         </div>
       </div>
@@ -371,6 +371,13 @@ const handleBulkNotSupported = async (error) => {
   );
 };
 
+const processedCount = computed(
+  () =>
+    (pageTranslationData.value.translatedCount || 0) +
+    (pageTranslationData.value.failedCount || 0) +
+    (pageTranslationData.value.skippedCount || 0),
+);
+
 const computedProgress = computed(() => {
   if (pageTranslationData.value.status === "error") return 0;
   if (pageTranslationData.value.status === "completed") return 100;
@@ -379,12 +386,9 @@ const computedProgress = computed(() => {
     pageTranslationData.value.totalCount === 0
   )
     return 0;
-  const processed =
-    (pageTranslationData.value.translatedCount || 0) +
-    (pageTranslationData.value.failedCount || 0);
   return Math.min(
     100,
-    Math.round((processed / pageTranslationData.value.totalCount) * 100),
+    Math.round((processedCount.value / pageTranslationData.value.totalCount) * 100),
   );
 });
 

@@ -261,6 +261,12 @@ export function evaluateRunValidity(
               addReason(`invalid-policy-decision:${f.id}#${i}:${policyId}`);
             }
           }
+          if (typeof node.schedulerSkipped !== 'boolean') {
+            addReason(`invalid-scheduler-skipped:${f.id}#${i}`);
+          } else if (isValidPolicyDecision(node.policies['item-p4c-split'])
+              && node.schedulerSkipped !== node.policies['item-p4c-split'].skip) {
+            addReason(`scheduler-guard-mismatch:${f.id}#${i}`);
+          }
         }
 
         if (!Number.isInteger(f.evaluatedCount) || f.evaluatedCount !== eligibleCount) {
@@ -268,13 +274,32 @@ export function evaluateRunValidity(
         }
 
         if (f.schedulerVerification && typeof f.schedulerVerification === 'object') {
-          if (!Number.isInteger(f.schedulerVerification.enqueuedCount)
-              || f.schedulerVerification.enqueuedCount !== shouldTranslateCount) {
+          const sv = f.schedulerVerification;
+          if (!Number.isInteger(sv.enqueuedCount) || sv.enqueuedCount !== shouldTranslateCount) {
             addReason(`scheduler-enqueued-mismatch:${f.id}`);
           }
-          if (!Number.isInteger(f.schedulerVerification.dispatchedItems)
-              || f.schedulerVerification.dispatchedItems !== shouldTranslateCount) {
+          if (!Number.isInteger(sv.skippedCount) || sv.skippedCount < 0 || sv.skippedCount > shouldTranslateCount) {
+            addReason(`scheduler-skipped-invalid:${f.id}`);
+          }
+          if (!Number.isInteger(sv.dispatchedItems) || sv.dispatchedItems < 0) {
             addReason(`scheduler-dispatched-mismatch:${f.id}`);
+          } else if (Number.isInteger(sv.skippedCount)
+              && sv.dispatchedItems + sv.skippedCount !== shouldTranslateCount) {
+            addReason(`scheduler-dispatched-mismatch:${f.id}`);
+          }
+          if (sv.noSkippedReachedProvider !== true) {
+            addReason(`scheduler-skip-leaked:${f.id}`);
+          }
+          if (sv.payloadsMatchExpected !== true) {
+            addReason(`scheduler-payload-mismatch:${f.id}`);
+          }
+          if (sv.perItemGuardMatches !== true
+              || !Array.isArray(sv.perItemMismatches)
+              || sv.perItemMismatches.length !== 0) {
+            addReason(`scheduler-per-item-mismatch:${f.id}`);
+          }
+          if (!Array.isArray(sv.schedulerFalseSkips)) {
+            addReason(`invalid-scheduler-false-skips:${f.id}`);
           }
         }
       }
@@ -400,8 +425,11 @@ export function scoreCapture(capture, validationOptions = {}) {
       .filter(f => !f.schedulerVerification || f.schedulerVerification.passed !== true)
       .map(f => ({ id: f.id, verification: f.schedulerVerification ?? null })),
     totalEnqueued: fixtures.reduce((sum, f) => sum + (f.schedulerVerification?.enqueuedCount ?? 0), 0),
+    totalSkipped: fixtures.reduce((sum, f) => sum + (f.schedulerVerification?.skippedCount ?? 0), 0),
     totalDispatched: fixtures.reduce((sum, f) => sum + (f.schedulerVerification?.dispatchedItems ?? 0), 0),
     totalBatches: fixtures.reduce((sum, f) => sum + (f.schedulerVerification?.batchCount ?? 0), 0),
+    totalPerItemMismatches: fixtures.reduce((sum, f) => sum + (f.schedulerVerification?.perItemMismatches?.length ?? 0), 0),
+    totalSchedulerFalseSkips: fixtures.reduce((sum, f) => sum + (f.schedulerVerification?.schedulerFalseSkips?.length ?? 0), 0),
   };
 
   const pr553 = Array.isArray(capture?.deterministicResults?.pr553Verification)
@@ -462,7 +490,7 @@ export function renderMarkdownReport(report) {
     '',
     `- Run validity: **${report.runValidity?.valid ? 'VALID' : 'INVALID'}**`,
     `- Discovery accounting: **${report.discoverySummary.allAccountedFor ? 'PASS' : 'FAIL'}** (${report.discoverySummary.totalDiscoveredUnits}/${report.discoverySummary.totalExpectedBridgeUnits} bridge units discovered, ${report.discoverySummary.totalEvaluatedUnits} eligible evaluated)`,
-    `- Scheduler dispatch verification: **${report.schedulerSummary.allPassed ? 'PASS' : 'FAIL'}** (${report.schedulerSummary.totalDispatched}/${report.schedulerSummary.totalEnqueued} dispatched across ${report.schedulerSummary.totalBatches} real PAGE_TRANSLATE_BATCH messages)`,
+    `- Scheduler dispatch verification: **${report.schedulerSummary.allPassed ? 'PASS' : 'FAIL'}** (${report.schedulerSummary.totalDispatched} dispatched + ${report.schedulerSummary.totalSkipped} skipped = ${report.schedulerSummary.totalEnqueued} enqueued across ${report.schedulerSummary.totalBatches} real PAGE_TRANSLATE_BATCH messages; ${report.schedulerSummary.totalPerItemMismatches} per-item guard mismatches, ${report.schedulerSummary.totalSchedulerFalseSkips} scheduler false skips)`,
     `- PR #553 independent AUTO verification: **${report.pr553Summary.passedCases}/${report.pr553Summary.totalCases} passed**`,
     '',
   ];

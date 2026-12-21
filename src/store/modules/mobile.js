@@ -37,6 +37,7 @@ export const useMobileStore = defineStore('mobile', () => {
     manualContinuityGeneration: -1,
     translatedCount: 0,
     failedCount: 0,
+    skippedCount: 0,
     totalCount: 0,
     status: TRANSLATION_STATUS.IDLE, // 'idle' | 'translating' | 'completed' | 'error'
     errorMessage: null
@@ -161,6 +162,7 @@ export const useMobileStore = defineStore('mobile', () => {
       manualContinuityGeneration,
       translatedCount: 0,
       failedCount: 0,
+      skippedCount: 0,
       totalCount: 0,
       status: TRANSLATION_STATUS.IDLE,
       errorMessage: null
@@ -178,6 +180,7 @@ export const useMobileStore = defineStore('mobile', () => {
       manualContinuityGeneration: manualContinuityGeneration ?? -1,
       translatedCount: 0,
       failedCount: 0,
+      skippedCount: 0,
       totalCount: 0,
       status: TRANSLATION_STATUS.IDLE,
       errorMessage: null

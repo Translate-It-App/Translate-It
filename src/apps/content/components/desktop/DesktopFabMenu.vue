@@ -1317,7 +1317,7 @@ const pageTranslationStatus = computed(() => {
   const isError = data.status === TRANSLATION_STATUS.ERROR;
 
   const isActive = isTranslating || isAuto || hasManualContinuity || isCompleted || isError;
-  const processedCount = (data.translatedCount || 0) + (data.failedCount || 0);
+  const processedCount = (data.translatedCount || 0) + (data.failedCount || 0) + (data.skippedCount || 0);
   const percent =
     data.totalCount > 0
       ? Math.round((processedCount / data.totalCount) * 100)

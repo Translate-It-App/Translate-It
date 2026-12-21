@@ -1096,4 +1096,79 @@ describe('useContentAppPageTranslation', () => {
     expect(state).not.toHaveProperty('canRetry');
     expect(mobileStore.pageTranslationData).not.toHaveProperty('canRetry');
   });
+
+  it('propagates and resets skippedCount across start, progress, error, auto-restore, complete, and restore events', async () => {
+    listeners.get(MessageActions.PAGE_TRANSLATE_PROGRESS)({
+      isAggregated: true,
+      translatedCount: 1,
+      failedCount: 1,
+      skippedCount: 2,
+      totalCount: 4,
+      isTranslating: false,
+      isAutoTranslating: false,
+    });
+    expect(mobileStore.pageTranslationData).toMatchObject({
+      translatedCount: 1,
+      failedCount: 1,
+      skippedCount: 2,
+      totalCount: 4,
+      status: 'completed',
+    });
+
+    await listeners.get(MessageActions.PAGE_TRANSLATE_ERROR)({
+      errorDetails: { type: ErrorTypes.NETWORK_ERROR, message: 'network failure' },
+      isFatal: true,
+      isAggregated: true,
+      translatedCount: 1,
+      skippedCount: 2,
+    });
+    expect(mobileStore.pageTranslationData).toMatchObject({
+      translatedCount: 1,
+      skippedCount: 2,
+      status: 'error',
+    });
+
+    listeners.get(MessageActions.PAGE_AUTO_RESTORE_COMPLETE)({
+      isAggregated: true,
+      translatedCount: 0,
+      failedCount: 0,
+      skippedCount: 3,
+      totalCount: 3,
+      isTranslated: false,
+      isTranslating: false,
+      isAutoTranslating: false,
+    });
+    expect(mobileStore.pageTranslationData).toMatchObject({
+      translatedCount: 0,
+      failedCount: 0,
+      skippedCount: 3,
+      totalCount: 3,
+      isTranslated: false,
+    });
+
+    await listeners.get(MessageActions.PAGE_TRANSLATE_COMPLETE)({
+      isAggregated: false,
+      translatedCount: 0,
+      failedCount: 0,
+      skippedCount: 3,
+      totalCount: 3,
+      isTranslated: false,
+      isAutoTranslating: false,
+    });
+    expect(mobileStore.pageTranslationData).toMatchObject({
+      translatedCount: 0,
+      failedCount: 0,
+      skippedCount: 3,
+      totalCount: 3,
+      isTranslated: false,
+      status: 'completed',
+    });
+
+    listeners.get(MessageActions.PAGE_TRANSLATE_START)({});
+    expect(mobileStore.pageTranslationData.skippedCount).toBe(0);
+
+    mobileStore.pageTranslationData.skippedCount = 4;
+    listeners.get(MessageActions.PAGE_RESTORE_COMPLETE)({});
+    expect(mobileStore.resetPageTranslation).toHaveBeenCalled();
+  });
 });

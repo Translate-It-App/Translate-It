@@ -85,6 +85,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
         status: TRANSLATION_STATUS.TRANSLATING,
         translatedCount: 0,
         failedCount: 0,
+        skippedCount: 0,
         totalCount: 0,
         errorMessage: null,
       });
@@ -126,10 +127,11 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
 
       const translatedCount = detail.translatedCount ?? detail.translated ?? mobileStore.pageTranslationData.translatedCount;
       const failedCount = detail.failedCount ?? detail.failed ?? 0;
+      const skippedCount = detail.skippedCount ?? detail.skipped ?? 0;
       const totalCount = detail.totalCount ?? mobileStore.pageTranslationData.totalCount;
 
       // Use status from aggregator if available, otherwise calculate based on counts
-      let finalStatus = detail.status || ((translatedCount + failedCount) >= totalCount ? TRANSLATION_STATUS.COMPLETED : TRANSLATION_STATUS.TRANSLATING);
+      let finalStatus = detail.status || ((translatedCount + failedCount + skippedCount) >= totalCount ? TRANSLATION_STATUS.COMPLETED : TRANSLATION_STATUS.TRANSLATING);
 
       // Map 'idle' status to COMPLETED for UI purposes (shows the badge/restore button)
       if (finalStatus === 'idle') {
@@ -139,6 +141,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
       mobileStore.setPageTranslation({
         translatedCount,
         failedCount,
+        skippedCount,
         totalCount,
         isTranslating: detail.isTranslating !== undefined ? detail.isTranslating : mobileStore.pageTranslationData.isTranslating,
         isAutoTranslating: detail.isAutoTranslating !== undefined ? detail.isAutoTranslating : mobileStore.pageTranslationData.isAutoTranslating,
@@ -160,12 +163,14 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
 
       const translatedCount = detail.translatedCount ?? detail.translated ?? mobileStore.pageTranslationData.translatedCount;
       const failedCount = detail.failedCount ?? detail.failed ?? 0;
+      const skippedCount = detail.skippedCount ?? detail.skipped ?? 0;
       const totalCount = detail.totalCount ?? mobileStore.pageTranslationData.totalCount;
 
       // IDLE means visible content is done but more might be hidden - show as COMPLETED for UI
       mobileStore.setPageTranslation({
         translatedCount,
         failedCount,
+        skippedCount,
         totalCount,
         isTranslating: false,
         isAutoTranslating: detail.isAutoTranslating !== undefined ? detail.isAutoTranslating : mobileStore.pageTranslationData.isAutoTranslating,
@@ -179,7 +184,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
       if (isObsoleteGeneration(detail)) return;
       // Skip empty/invalid completion messages - they might come from iframes or initialization
       // BUT: process if it is aggregated as it represents the whole page state
-      if (!detail.isAggregated && (!detail || (detail.translatedCount === 0 && detail.failedCount === 0 && !detail.isTranslated && !mobileStore.pageTranslationData.isTranslating))) {
+      if (!detail.isAggregated && (!detail || (detail.translatedCount === 0 && detail.failedCount === 0 && !detail.skippedCount && !detail.isTranslated && !mobileStore.pageTranslationData.isTranslating))) {
         logger.debug('Skipping empty PAGE_TRANSLATE_COMPLETE message:', detail);
         return;
       }
@@ -187,7 +192,8 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
       const revision = ++errorPresentationRevision;
       const translatedCount = detail.translatedCount ?? mobileStore.pageTranslationData.translatedCount;
       const failedCount = detail.failedCount ?? detail.failed ?? 0;
-      const totalCount = detail.totalCount ?? mobileStore.pageTranslationData.totalCount ?? (translatedCount + failedCount);
+      const skippedCount = detail.skippedCount ?? detail.skipped ?? 0;
+      const totalCount = detail.totalCount ?? mobileStore.pageTranslationData.totalCount ?? (translatedCount + failedCount + skippedCount);
       const isZeroResult = translatedCount === 0 && failedCount > 0;
       let errorMessage = null;
 
@@ -206,6 +212,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
         status: isZeroResult ? TRANSLATION_STATUS.ERROR : TRANSLATION_STATUS.COMPLETED,
         translatedCount,
         failedCount,
+        skippedCount,
         totalCount,
         errorMessage,
       });
@@ -241,6 +248,12 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
         ? detail.isAutoTranslating
         : currentState.isAutoTranslating;
 
+      const skippedCount = typeof detail.skippedCount === 'number'
+        ? detail.skippedCount
+        : typeof detail.skipped === 'number'
+          ? detail.skipped
+          : null;
+
       if (revision !== errorPresentationRevision
         || (isObsoleteGeneration(detail) && !hasConfirmedSessionRevocation(detail))) return;
       mobileStore.setPageTranslation({ 
@@ -248,6 +261,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
         isAutoTranslating,
         isTranslated: hasCommittedContent,
         ...(translatedCount !== null && { translatedCount }),
+        ...(skippedCount !== null && { skippedCount }),
         status: TRANSLATION_STATUS.ERROR,
         errorMessage: presentation.message,
         ...manualContinuityPatch(detail),
@@ -297,6 +311,11 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
         : typeof detail.failed === 'number'
           ? detail.failed
           : currentState.failedCount;
+      const skippedCount = typeof detail.skippedCount === 'number'
+        ? detail.skippedCount
+        : typeof detail.skipped === 'number'
+          ? detail.skipped
+          : currentState.skippedCount;
       const totalCount = typeof detail.totalCount === 'number'
         ? detail.totalCount
         : currentState.totalCount;
@@ -332,6 +351,7 @@ export function useContentAppPageTranslation(mobileStore, tracker) {
             : TRANSLATION_STATUS.IDLE,
         translatedCount,
         failedCount,
+        skippedCount,
         totalCount,
         ...manualContinuityPatch(detail)
       };

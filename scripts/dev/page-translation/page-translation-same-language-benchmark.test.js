@@ -42,6 +42,7 @@ function makeFullValidCapture(overrides = {}) {
         expect: unit.expect,
         segmentKind: unit.segmentKind,
         reportedExact: unit.reportedExact,
+        schedulerSkipped: false,
         policies: Object.fromEntries(POLICY_IDS.map(id => [
           id,
           { skip: false, reason: eligible ? 'test' : 'ignored', calls: eligible ? 1 : 0 },
@@ -70,6 +71,7 @@ function makeFullValidCapture(overrides = {}) {
       schedulerVerification: {
         usedRealExecuteBatchRequest: true,
         enqueuedCount: shouldTranslateCount,
+        skippedCount: 0,
         dispatchedItems: shouldTranslateCount,
         batchCount: shouldTranslateCount > 0 ? 1 : 0,
         allBatchesAutoSource: true,
@@ -77,6 +79,10 @@ function makeFullValidCapture(overrides = {}) {
         allBatchesPageMode: true,
         noParseErrors: true,
         payloadsMatchExpected: true,
+        noSkippedReachedProvider: true,
+        perItemGuardMatches: true,
+        perItemMismatches: [],
+        schedulerFalseSkips: [],
         passed: true,
       },
       nodes,
@@ -265,6 +271,76 @@ describe('Page Translation same-language benchmark', () => {
     const r12 = evaluateRunValidity(missingRunValidity);
     expect(r12.valid).toBe(false);
     expect(r12.invalidReasons).toContain('missing-or-invalid-run-validity');
+
+    // 13. Valid scheduler accounting with legitimate same-language skips passes
+    const validWithSkips = makeFullValidCapture();
+    const skipFix = validWithSkips.deterministicResults.fixtures.find(
+      f => f.schedulerVerification.enqueuedCount >= 2 && f.evaluatedCount >= 1,
+    );
+    const skipIdx = skipFix.nodes.findIndex(n => n.shouldTranslate && n.expect !== 'ignore');
+    skipFix.nodes[skipIdx].schedulerSkipped = true;
+    skipFix.nodes[skipIdx].policies['item-p4c-split'].skip = true;
+    skipFix.schedulerVerification.skippedCount = 1;
+    skipFix.schedulerVerification.dispatchedItems = skipFix.schedulerVerification.enqueuedCount - 1;
+    expect(evaluateRunValidity(validWithSkips).valid).toBe(true);
+
+    // 14. Skipped item leaked to provider must invalidate
+    const leakedSkip = makeFullValidCapture();
+    const leakFix = leakedSkip.deterministicResults.fixtures.find(f => f.schedulerVerification.enqueuedCount >= 2);
+    leakFix.schedulerVerification.skippedCount = 1;
+    leakFix.schedulerVerification.dispatchedItems = leakFix.schedulerVerification.enqueuedCount - 1;
+    leakFix.schedulerVerification.noSkippedReachedProvider = false;
+    const r14 = evaluateRunValidity(leakedSkip);
+    expect(r14.valid).toBe(false);
+    expect(r14.invalidReasons).toContain(`scheduler-skip-leaked:${leakFix.id}`);
+
+    // 15. Mismatched dispatched + skipped !== enqueued must invalidate
+    const mismatchSkip = makeFullValidCapture();
+    const mmFix = mismatchSkip.deterministicResults.fixtures.find(f => f.schedulerVerification.enqueuedCount >= 2);
+    mmFix.schedulerVerification.skippedCount = 1;
+    mmFix.schedulerVerification.dispatchedItems = mmFix.schedulerVerification.enqueuedCount;
+    const r15 = evaluateRunValidity(mismatchSkip);
+    expect(r15.valid).toBe(false);
+    expect(r15.invalidReasons).toContain(`scheduler-dispatched-mismatch:${mmFix.id}`);
+
+    // 16. Missing skippedCount must invalidate
+    const missingSkippedCount = makeFullValidCapture();
+    const msFix = missingSkippedCount.deterministicResults.fixtures[0];
+    delete msFix.schedulerVerification.skippedCount;
+    const r16 = evaluateRunValidity(missingSkippedCount);
+    expect(r16.valid).toBe(false);
+    expect(r16.invalidReasons).toContain(`scheduler-skipped-invalid:${msFix.id}`);
+
+    // 17. Per-item schedulerSkipped mismatch against production guard must invalidate
+    // even when aggregate counts match
+    const perItemMismatch = makeFullValidCapture();
+    const pmFix = perItemMismatch.deterministicResults.fixtures.find(f => f.evaluatedCount >= 1);
+    const pmIdx = pmFix.nodes.findIndex(n => n.shouldTranslate && n.expect !== 'ignore');
+    pmFix.nodes[pmIdx].schedulerSkipped = true;
+    const r17 = evaluateRunValidity(perItemMismatch);
+    expect(r17.valid).toBe(false);
+    expect(r17.invalidReasons).toContain(`scheduler-guard-mismatch:${pmFix.id}#${pmIdx}`);
+
+    // 18. Missing node.schedulerSkipped must invalidate
+    const missingNodeSkip = makeFullValidCapture();
+    const mnFix = missingNodeSkip.deterministicResults.fixtures.find(f => f.evaluatedCount >= 1);
+    const mnIdx = mnFix.nodes.findIndex(n => n.shouldTranslate && n.expect !== 'ignore');
+    delete mnFix.nodes[mnIdx].schedulerSkipped;
+    const r18 = evaluateRunValidity(missingNodeSkip);
+    expect(r18.valid).toBe(false);
+    expect(r18.invalidReasons).toContain(`invalid-scheduler-skipped:${mnFix.id}#${mnIdx}`);
+
+    // 19. Matching per-item schedulerSkipped and item-p4c-split guard passes
+    const matchingPerItemSkip = makeFullValidCapture();
+    const okFix = matchingPerItemSkip.deterministicResults.fixtures.find(
+      f => f.schedulerVerification.enqueuedCount >= 2 && f.evaluatedCount >= 1,
+    );
+    const okIdx = okFix.nodes.findIndex(n => n.shouldTranslate && n.expect !== 'ignore');
+    okFix.nodes[okIdx].schedulerSkipped = true;
+    okFix.nodes[okIdx].policies['item-p4c-split'].skip = true;
+    okFix.schedulerVerification.skippedCount = 1;
+    okFix.schedulerVerification.dispatchedItems = okFix.schedulerVerification.enqueuedCount - 1;
+    expect(evaluateRunValidity(matchingPerItemSkip).valid).toBe(true);
   });
 
   it('invalidates runs on detector API errors and exits non-zero in CLI', () => {

@@ -101,9 +101,10 @@ const pageTranslationStatus = computed(() => {
 
   const isError = data.status === TRANSLATION_STATUS.ERROR;
   const isActive = isTranslating || isAuto || isCompleted || isError;
+  const processedCount = (data.translatedCount || 0) + (data.failedCount || 0) + (data.skippedCount || 0);
   const percent =
     data.totalCount > 0
-      ? Math.round((data.translatedCount / data.totalCount) * 100)
+      ? Math.round((processedCount / data.totalCount) * 100)
       : 0;
 
   return { isActive, isTranslating, isAuto, isCompleted, isError, percent };

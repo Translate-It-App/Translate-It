@@ -532,6 +532,21 @@ export class PageTranslationBridge extends ResourceTracker {
             return;
           }
 
+          if (decision?.outcome === 'skipped'
+              && decision.session === currentSession
+              && decision.settlement?.state === 'skipped') {
+            // Same-language skipped items stay completely untouched in the DOM:
+            // no node write, no acceptedTranslation, no restorable-original tracking.
+            if (decision.ownsStorage
+                && decision.generation === targetGenerations.get(node)
+                && this.nodeStorage.get(node) === nodeData) {
+              this.nodeStorage.delete(node);
+            }
+            forgetApplyDecision(node, taskGeneration);
+            finishAdmission(node, nodeData, admissionRecord);
+            return;
+          }
+
           const canApply = decision
             && decision.session === currentSession
             && isFreshTarget(node, decision.sourceValue, decision.generation)
