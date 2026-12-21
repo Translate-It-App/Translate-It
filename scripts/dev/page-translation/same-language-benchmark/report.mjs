@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { DYNAMIC_FIXTURES, FIXTURES, POLICY_IDS, PR553_BATCH_CASES } from './fixtures.mjs';
+import { DYNAMIC_FIXTURES, FIXTURES, POLICY_IDS, PR553_BATCH_CASES, compareMultisets } from './fixtures.mjs';
 
 const SHORT_SEGMENT_KINDS = new Set(['short-fragment', 'attr-short']);
 
@@ -467,20 +467,17 @@ export function evaluateRunValidity(
         const canonicalExpectedTexts = expectedDyn.mutationType === 'characterData'
           ? [expectedDyn.mutatedText]
           : (expectedDyn.insertedNodes ?? []).map(n => n.text);
-        const canonicalExpectByText = new Map(
-          expectedDyn.mutationType === 'characterData'
-            ? [[expectedDyn.mutatedText, expectedDyn.mutatedExpect || 'translate']]
-            : (expectedDyn.insertedNodes ?? []).map(n => [n.text, n.expect]),
-        );
+        const canonicalExpectedPairs = expectedDyn.mutationType === 'characterData'
+          ? [`${expectedDyn.mutatedText}\0${expectedDyn.mutatedExpect || 'translate'}`]
+          : (expectedDyn.insertedNodes ?? []).map(n => `${n.text}\0${n.expect}`);
 
-        const matchesCanonicalTexts = Array.isArray(d.expectedMutatedTexts)
-          && d.expectedMutatedTexts.length === canonicalExpectedTexts.length
-          && canonicalExpectedTexts.every(t => d.expectedMutatedTexts.includes(t));
-        if (!matchesCanonicalTexts) {
+        if (!Array.isArray(d.expectedMutatedTexts)
+            || !compareMultisets(canonicalExpectedTexts, d.expectedMutatedTexts).matches) {
           addReason(`dynamic-expected-mutations-mismatch:${d.id}`);
-        } else if (!Array.isArray(d.rediscoveredTexts)
-            || !canonicalExpectedTexts.every(t => typeof t === 'string' && t.length > 0 && d.rediscoveredTexts.includes(t))) {
-          addReason(`dynamic-missing-rediscovered-texts:${d.id}`);
+        }
+        if (!Array.isArray(d.rediscoveredTexts)
+            || !compareMultisets(canonicalExpectedTexts, d.rediscoveredTexts).matches) {
+          addReason(`dynamic-rediscovery-multiset-mismatch:${d.id}`);
         }
 
         if (!Array.isArray(d.policyChecks)
@@ -488,30 +485,60 @@ export function evaluateRunValidity(
             || d.policyChecks.length === 0) {
           addReason(`dynamic-invalid-policy-checks:${d.id}`);
         } else {
-          const seenCheckTexts = new Set();
+          const observedPairs = [];
+          const expectedDispatchedTexts = [];
+          let recomputedSkippedCount = 0;
+
           for (let i = 0; i < d.policyChecks.length; i++) {
             const pc = d.policyChecks[i];
+            const validGuard = isValidPolicyDecision(pc?.guardDecision);
+            const validSimulated = isValidPolicyDecision(pc?.simulatedCandidate);
             const validSettlement = pc?.settlementState === 'accepted' || pc?.settlementState === 'skipped';
             const expectedState = pc?.guardDecision?.skip ? 'skipped' : 'accepted';
-            const canonicalExpect = canonicalExpectByText.get(pc?.text);
+
             if (!pc || typeof pc.text !== 'string' || !pc.text.length
-                || !canonicalExpect
-                || seenCheckTexts.has(pc.text)
-                || pc.expect !== canonicalExpect
+                || typeof pc.expect !== 'string' || !pc.expect.length
+                || !validGuard
+                || !validSimulated
                 || !validSettlement
                 || pc.expectedSettlementState !== expectedState
                 || pc.settlementState !== expectedState
                 || typeof pc.dispatchedToProvider !== 'boolean'
                 || pc.dispatchMembershipValid !== true
-                || (pc.guardDecision?.skip ? pc.dispatchedToProvider : !pc.dispatchedToProvider)
+                || (pc.guardDecision.skip ? pc.dispatchedToProvider : !pc.dispatchedToProvider)
                 || typeof pc.productionGuardSkipped !== 'boolean'
-                || pc.productionSkipMatchesGuard !== true
-                || !isValidPolicyDecision(pc.guardDecision)
-                || !isValidPolicyDecision(pc.simulatedCandidate)) {
+                || pc.productionGuardSkipped !== (pc.settlementState === 'skipped')
+                || pc.productionSkipMatchesGuard !== true) {
               addReason(`dynamic-invalid-policy-check:${d.id}#${i}`);
             } else {
-              seenCheckTexts.add(pc.text);
+              observedPairs.push(`${pc.text}\0${pc.expect}`);
+              if (pc.expect === 'translate' && pc.guardDecision.skip === true) {
+                addReason(`dynamic-guard-false-skip-recomputed:${d.id}#${i}`);
+              }
+              if (pc.settlementState === 'skipped') recomputedSkippedCount += 1;
+              else expectedDispatchedTexts.push(pc.text);
             }
+          }
+
+          if (observedPairs.length === canonicalExpectedPairs.length
+              && !compareMultisets(canonicalExpectedPairs, observedPairs).matches) {
+            addReason(`dynamic-policy-check-identity-mismatch:${d.id}`);
+          }
+
+          if (!Array.isArray(d.postMutationDispatchedTexts)) {
+            addReason(`dynamic-missing-dispatched-texts:${d.id}`);
+          } else {
+            if (!compareMultisets(expectedDispatchedTexts, d.postMutationDispatchedTexts).matches) {
+              addReason(`dynamic-dispatch-multiset-mismatch:${d.id}`);
+            }
+            if (!Number.isInteger(d.postMutationDispatchedCount)
+                || d.postMutationDispatchedCount !== d.postMutationDispatchedTexts.length) {
+              addReason(`dynamic-dispatched-count-mismatch:${d.id}`);
+            }
+          }
+          if (!Number.isInteger(d.postMutationSkippedCount)
+              || d.postMutationSkippedCount !== recomputedSkippedCount) {
+            addReason(`dynamic-skipped-count-mismatch:${d.id}`);
           }
         }
 
@@ -520,8 +547,9 @@ export function evaluateRunValidity(
           if (!cc || cc.text !== expectedDyn.companionShortText
               || !isValidPolicyDecision(cc.before)
               || !isValidPolicyDecision(cc.after)
-              || cc.staleCacheReused !== false
-              || cc.after.skip !== false) {
+              || cc.before.skip !== true
+              || cc.after.skip !== false
+              || cc.staleCacheReused !== false) {
             addReason(`dynamic-companion-short-invalid:${d.id}`);
           }
         }

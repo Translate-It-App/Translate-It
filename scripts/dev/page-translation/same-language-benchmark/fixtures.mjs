@@ -1188,6 +1188,36 @@ export const DYNAMIC_FIXTURES = Object.freeze([
 ]);
 
 /**
+ * Compare two string arrays as multisets, preserving exact multiplicity.
+ * Reports missing, unexpected, and duplicate-excess items.
+ */
+export function compareMultisets(expected, actual) {
+  const expectedCounts = new Map();
+  for (const item of expected) {
+    expectedCounts.set(item, (expectedCounts.get(item) || 0) + 1);
+  }
+  const actualCounts = new Map();
+  for (const item of actual) {
+    actualCounts.set(item, (actualCounts.get(item) || 0) + 1);
+  }
+  const missing = [];
+  const unexpected = [];
+  for (const [item, count] of expectedCounts.entries()) {
+    const got = actualCounts.get(item) || 0;
+    if (got < count) missing.push({ text: item, expected: count, actual: got });
+  }
+  for (const [item, count] of actualCounts.entries()) {
+    const exp = expectedCounts.get(item) || 0;
+    if (count > exp) unexpected.push({ text: item, expected: exp, actual: count });
+  }
+  return {
+    matches: missing.length === 0 && unexpected.length === 0,
+    missing,
+    unexpected,
+  };
+}
+
+/**
  * Mount a fixture into `fixtureRoot`, attaching an open Shadow Root when
  * `fixture.shadowHtml` is provided.
  */

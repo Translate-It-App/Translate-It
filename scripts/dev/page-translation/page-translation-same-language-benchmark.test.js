@@ -10,6 +10,7 @@ import {
   FIXTURES,
   PR553_BATCH_CASES,
   VERBATIM_REPORTED_FA_TWEET,
+  compareMultisets,
   countExpectedDomUnits,
   mountFixture,
   resolveExpectedAnnotation,
@@ -20,6 +21,7 @@ import {
   extractBlockContextSnapshot,
   findEnclosingBlock,
   languagesMatchTarget,
+  resolveContextRoot,
 } from './same-language-benchmark/policies.mjs';
 import {
   evaluateRunValidity,
@@ -119,6 +121,9 @@ function makeFullValidCapture(overrides = {}) {
       noGuardFalseSkip: true,
       expectedMutatedTexts: texts,
       rediscoveredTexts: [...texts],
+      postMutationDispatchedTexts: [...texts],
+      postMutationDispatchedCount: texts.length,
+      postMutationSkippedCount: 0,
       companionShortCheck: d.companionShortText
         ? {
             text: d.companionShortText,
@@ -289,7 +294,7 @@ describe('Page Translation same-language benchmark', () => {
     expect(dynReasons).toContain(`dynamic-settlement-failed:${d0.id}`);
     expect(dynReasons).toContain(`dynamic-cache-not-populated:${d0.id}`);
     expect(dynReasons).toContain(`dynamic-cache-not-invalidated:${d0.id}`);
-    expect(dynReasons).toContain(`dynamic-missing-rediscovered-texts:${d0.id}`);
+    expect(dynReasons).toContain(`dynamic-rediscovery-multiset-mismatch:${d0.id}`);
     expect(dynReasons).toContain(`dynamic-invalid-policy-check:${d0.id}#0`);
 
     // 6. Rejects wrong settlement outcome, missing dispatch, tampered labels/texts,
@@ -314,6 +319,83 @@ describe('Page Translation same-language benchmark', () => {
     sc.companionShortCheck.after.skip = true;
     expect(evaluateRunValidity(staleCompanion).invalidReasons).toContain(
       `dynamic-companion-short-invalid:${sc.id}`,
+    );
+  });
+
+  it('fixes PR #557 findings: attribute context root, dynamic multisets, companion before/after, and recomputed false skips', async () => {
+    // 1. Attribute node context root resolves through ownerElement (document & Shadow DOM)
+    //    and cold-cache block-corroborated evaluation gets a non-empty snapshot.
+    const docHost = document.createElement('div');
+    docHost.innerHTML = '<article><p title="Open menu">This entire paragraph is clearly written in English for testing attribute context extraction.</p></article>';
+    document.body.appendChild(docHost);
+    try {
+      const docAttr = docHost.querySelector('p').getAttributeNode('title');
+      expect(resolveContextRoot(docAttr, docHost)).toBe(document);
+      const docBlock = findEnclosingBlock(docAttr, docHost);
+      expect(extractBlockContextSnapshot(docBlock, resolveContextRoot(docAttr, docHost))).toContain('clearly written in English');
+    } finally {
+      docHost.remove();
+    }
+
+    const shadowHost = document.createElement('div');
+    const sr = shadowHost.attachShadow({ mode: 'open' });
+    sr.innerHTML = '<p title="Open menu">This shadow paragraph is clearly written in English for testing attribute context extraction.</p>';
+    const shadowAttr = sr.querySelector('p').getAttributeNode('title');
+    expect(resolveContextRoot(shadowAttr, shadowHost)).toBe(sr);
+    const shadowEvaluator = createPolicyEvaluator({
+      detectNative: async () => ({ isReliable: true, languages: [{ language: 'en', percentage: 99 }] }),
+    });
+    const coldCacheResult = await shadowEvaluator.evaluateNode({
+      text: shadowAttr.value,
+      targetLanguage: 'en',
+      blockElement: findEnclosingBlock(shadowAttr, sr),
+      root: resolveContextRoot(shadowAttr, shadowHost),
+      blockCache: new Map(),
+    });
+    expect(coldCacheResult['block-corroborated'].reason).not.toBe('block-reject:empty-block-snapshot');
+    expect(coldCacheResult['block-corroborated'].skip).toBe(true);
+
+    // 2. Dynamic multiset checks reject duplicate, unexpected, missing, and skipped dispatched items.
+    expect(compareMultisets(['a', 'a'], ['a']).matches).toBe(false);
+    expect(compareMultisets(['a'], ['a', 'a']).matches).toBe(false);
+    expect(compareMultisets(['a', 'b'], ['b', 'a']).matches).toBe(true);
+
+    const dupDispatch = makeFullValidCapture();
+    const dd = dupDispatch.deterministicResults.dynamicScenarios[1];
+    dd.postMutationDispatchedTexts.push(dd.postMutationDispatchedTexts[0]);
+    dd.postMutationDispatchedCount = dd.postMutationDispatchedTexts.length;
+    dd.rediscoveredTexts.push(dd.rediscoveredTexts[0]);
+    const ddReasons = evaluateRunValidity(dupDispatch).invalidReasons;
+    expect(ddReasons).toContain(`dynamic-dispatch-multiset-mismatch:${dd.id}`);
+    expect(ddReasons).toContain(`dynamic-rediscovery-multiset-mismatch:${dd.id}`);
+
+    // 3. companionShortCheck requires before.skip === true AND after.skip === false.
+    const badBefore = makeFullValidCapture();
+    const bb = badBefore.deterministicResults.dynamicScenarios.find(d => d.companionShortCheck);
+    bb.companionShortCheck.before.skip = false;
+    bb.companionShortCheck.after.skip = false;
+    bb.companionShortCheck.staleCacheReused = false;
+    expect(evaluateRunValidity(badBefore).invalidReasons).toContain(
+      `dynamic-companion-short-invalid:${bb.id}`,
+    );
+
+    // 4. Recomputed dynamic false skip & contradictory dispatch/skip flags invalidate even when passed === true.
+    const contradictory = makeFullValidCapture();
+    const ct = contradictory.deterministicResults.dynamicScenarios[0];
+    ct.passed = true;
+    ct.noGuardFalseSkip = true;
+    ct.allDispatchMembershipValid = true;
+    ct.allProductionSkipsMatchGuard = true;
+    ct.policyChecks[0].guardDecision.skip = true;
+    ct.policyChecks[0].expectedSettlementState = 'skipped';
+    ct.policyChecks[0].settlementState = 'skipped';
+    ct.policyChecks[0].productionGuardSkipped = true;
+    ct.policyChecks[0].dispatchedToProvider = false;
+    ct.postMutationDispatchedTexts = [];
+    ct.postMutationDispatchedCount = 0;
+    ct.postMutationSkippedCount = 1;
+    expect(evaluateRunValidity(contradictory).invalidReasons).toContain(
+      `dynamic-guard-false-skip-recomputed:${ct.id}#0`,
     );
   });
 

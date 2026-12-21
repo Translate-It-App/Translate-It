@@ -12,11 +12,18 @@ import {
   FIXTURES,
   PR553_BATCH_CASES,
   TRANSLATABLE_ATTRIBUTES,
+  compareMultisets,
   countExpectedDomUnits,
   mountFixture,
   resolveExpectedAnnotation,
 } from './fixtures.mjs';
-import { POLICY_IDS, createPolicyEvaluator, extractBlockContextSnapshot, findEnclosingBlock } from './policies.mjs';
+import {
+  POLICY_IDS,
+  createPolicyEvaluator,
+  extractBlockContextSnapshot,
+  findEnclosingBlock,
+  resolveContextRoot,
+} from './policies.mjs';
 import { shouldSkipSameLanguageItem } from '@/features/page-translation/utils/PageTranslationSameLanguageGuard.js';
 
 const statusEl = document.querySelector('#status');
@@ -454,8 +461,12 @@ async function runDynamicScenarios(evaluator, detector) {
     let rediscoveredResolved = false;
     const maybeResolveRediscovered = () => {
       if (rediscoveredResolved || expectedPostTexts.length === 0) return;
-      const seen = new Set(postMutationCaptured.map(r => r.text));
-      if (expectedPostTexts.every(t => seen.has(t))) {
+      const expectedCounts = new Map();
+      for (const t of expectedPostTexts) expectedCounts.set(t, (expectedCounts.get(t) || 0) + 1);
+      const seenCounts = new Map();
+      for (const r of postMutationCaptured) seenCounts.set(r.text, (seenCounts.get(r.text) || 0) + 1);
+      const allPresent = [...expectedCounts.entries()].every(([t, count]) => (seenCounts.get(t) || 0) >= count);
+      if (allPresent) {
         rediscoveredResolved = true;
         resolveAllRediscovered();
       }
@@ -637,17 +648,14 @@ async function runDynamicScenarios(evaluator, detector) {
         await waitWithTimeout(allRediscoveredPromise, DYNAMIC_TIMEOUT_MS);
         await scheduler.flush();
         const postSettlements = await Promise.all(postMutationEnqueuePromises);
-        allSettled = postSettlements.length > 0 && postSettlements.every(
-          s => s && s.__pageTranslationSettlement === true && (s.state === 'accepted' || s.state === 'skipped'),
-        );
+        allSettled = postSettlements.length === postMutationCaptured.length
+          && postSettlements.length > 0
+          && postSettlements.every(
+            s => s && s.__pageTranslationSettlement === true && (s.state === 'accepted' || s.state === 'skipped'),
+          );
         postMutationSkippedCount = postSettlements.filter(
           s => s && s.__pageTranslationSettlement === true && s.state === 'skipped',
         ).length;
-
-        const settlementByText = new Map();
-        for (let i = 0; i < postMutationCaptured.length; i++) {
-          settlementByText.set(postMutationCaptured[i].text, postSettlements[i]);
-        }
 
         const expectedLabelByText = new Map();
         if (scenario.mutationType === 'characterData') {
@@ -656,42 +664,72 @@ async function runDynamicScenarios(evaluator, detector) {
           for (const spec of scenario.insertedNodes) expectedLabelByText.set(spec.text, spec.expect);
         }
 
-        for (const text of expectedPostTexts) {
+        // Preserve exact per-occurrence identity (never collapse repeated texts in a Map-by-text).
+        const remainingExpectedDispatch = new Map();
+        for (let i = 0; i < postMutationCaptured.length; i++) {
+          const captured = postMutationCaptured[i];
+          const settlement = postSettlements[i];
+          const settlementState = settlement?.__pageTranslationSettlement === true ? settlement.state : null;
           const evalResult = await evaluator.evaluateNode({
-            text,
+            text: captured.text,
             targetLanguage: scenario.targetLanguage,
             blockElement: mutationBlockElement || initialBlockElement,
-            root: fixtureHost,
+            root: resolveContextRoot(captured.node, fixtureHost),
             blockCache,
           });
-          const settlement = settlementByText.get(text);
-          const settlementState = settlement?.__pageTranslationSettlement === true ? settlement.state : null;
           const guardDecision = evalResult['item-p4c-split'];
           const simulatedCandidate = evalResult['block-corroborated'];
           const expectedSettlementState = guardDecision.skip ? 'skipped' : 'accepted';
           const productionGuardSkipped = settlementState === 'skipped';
-          const dispatchedToProvider = postMutationDispatchedTexts.includes(text);
-          const dispatchMembershipValid = guardDecision.skip ? !dispatchedToProvider : dispatchedToProvider;
+          if (!guardDecision.skip) {
+            remainingExpectedDispatch.set(
+              captured.text,
+              (remainingExpectedDispatch.get(captured.text) || 0) + 1,
+            );
+          }
           const updatedBlockEntry = blockCache.get(mutationBlockElement || initialBlockElement)?.get(scenario.targetLanguage);
           if (updatedBlockEntry && !postMutationBlockDecision) {
             postMutationBlockDecision = { skip: updatedBlockEntry.skip, reason: updatedBlockEntry.reason };
           }
           policyChecks.push({
-            text,
-            expect: expectedLabelByText.get(text) || 'translate',
+            occurrenceIndex: i,
+            text: captured.text,
+            expect: expectedLabelByText.get(captured.text) || 'translate',
             settlementState,
             expectedSettlementState,
-            dispatchedToProvider,
-            dispatchMembershipValid,
             productionGuardSkipped,
-            productionSkipMatchesGuard:
-              productionGuardSkipped === guardDecision.skip
-              && settlementState === expectedSettlementState
-              && dispatchMembershipValid,
             guardDecision,
             simulatedCandidate,
           });
         }
+
+        const expectedDispatchTexts = [];
+        for (const [text, count] of remainingExpectedDispatch.entries()) {
+          for (let c = 0; c < count; c++) expectedDispatchTexts.push(text);
+        }
+        const dispatchCheck = compareMultisets(expectedDispatchTexts, postMutationDispatchedTexts);
+        const dispatchedCountByText = new Map();
+        for (const t of postMutationDispatchedTexts) {
+          dispatchedCountByText.set(t, (dispatchedCountByText.get(t) || 0) + 1);
+        }
+        const consumedDispatch = new Map();
+        for (const pc of policyChecks) {
+          const already = consumedDispatch.get(pc.text) || 0;
+          const available = dispatchedCountByText.get(pc.text) || 0;
+          const assignedDispatch = !pc.guardDecision.skip && already < available;
+          if (assignedDispatch) consumedDispatch.set(pc.text, already + 1);
+          pc.dispatchedToProvider = assignedDispatch;
+          pc.dispatchMembershipValid = pc.guardDecision.skip
+            ? dispatchCheck.matches
+            : (assignedDispatch && dispatchCheck.matches);
+          pc.productionSkipMatchesGuard =
+            pc.productionGuardSkipped === pc.guardDecision.skip
+            && pc.settlementState === pc.expectedSettlementState
+            && pc.dispatchMembershipValid;
+        }
+        allDispatchMembershipValid = dispatchCheck.matches
+          && policyChecks.length > 0
+          && policyChecks.every(c => c.dispatchMembershipValid);
 
         if (scenario.companionShortText && companionShortBefore) {
           const afterEval = await evaluator.evaluateNode({
@@ -723,16 +761,19 @@ async function runDynamicScenarios(evaluator, detector) {
     }
 
     const rediscoveredTexts = postMutationCaptured.map(r => r.text);
-    const allRediscovered = expectedPostTexts.length > 0
-      && expectedPostTexts.every(t => rediscoveredTexts.includes(t));
+    const rediscoveryCheck = compareMultisets(expectedPostTexts, rediscoveredTexts);
+    const allRediscovered = expectedPostTexts.length > 0 && rediscoveryCheck.matches;
     const allProductionSkipsMatchGuard = policyChecks.length > 0
       && policyChecks.every(c => c.productionSkipMatchesGuard);
-    allDispatchMembershipValid = policyChecks.length > 0
-      && policyChecks.every(c => c.dispatchMembershipValid);
     const noGuardFalseSkip = policyChecks.length > 0
       && policyChecks.every(c => c.expect !== 'translate' || !c.guardDecision.skip);
     const companionShortOk = !scenario.companionShortText
-      || Boolean(companionShortCheck && !companionShortCheck.staleCacheReused && !companionShortCheck.after.skip);
+      || Boolean(
+        companionShortCheck
+        && companionShortCheck.before?.skip === true
+        && companionShortCheck.after?.skip === false
+        && companionShortCheck.staleCacheReused === false,
+      );
 
     results.push({
       id: scenario.id,
@@ -748,6 +789,7 @@ async function runDynamicScenarios(evaluator, detector) {
       initialSkippedCount,
       postMutationCapturedCount: postMutationCaptured.length,
       postMutationDispatchedCount: postMutationDispatchedTexts.length,
+      postMutationDispatchedTexts,
       postMutationSkippedCount,
       expectedMutatedTexts: expectedPostTexts,
       rediscoveredTexts,
@@ -820,7 +862,7 @@ async function runBenchmark() {
           text: item.text,
           targetLanguage: fixture.targetLanguage,
           blockElement: item.blockElement,
-          root: item.node?.getRootNode?.() || fixtureHost,
+          root: resolveContextRoot(item.node, fixtureHost),
           blockCache,
         });
         const expectedGuardSkip = policies['item-p4c-split']?.skip === true;

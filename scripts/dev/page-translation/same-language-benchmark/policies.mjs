@@ -61,6 +61,16 @@ function evaluateNativePurity(nativeResult, targetLanguage) {
 }
 
 /**
+ * Resolve the owning DOM root (Document or ShadowRoot) for a Text or Attr node.
+ * For Attribute nodes, `attr.getRootNode()` returns the Attr itself, so resolve
+ * through `ownerElement` to preserve document and Shadow DOM containment checks.
+ */
+export function resolveContextRoot(node, fallbackRoot = null) {
+  const target = node?.nodeType === 2 /* Node.ATTRIBUTE_NODE */ ? node.ownerElement : node;
+  return target?.getRootNode?.() || fallbackRoot || null;
+}
+
+/**
  * Find the nearest enclosing block element for a DOM node.
  */
 export function findEnclosingBlock(node, root) {
