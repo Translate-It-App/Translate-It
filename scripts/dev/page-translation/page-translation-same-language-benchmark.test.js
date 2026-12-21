@@ -6,9 +6,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  DYNAMIC_FIXTURES,
   FIXTURES,
   PR553_BATCH_CASES,
+  VERBATIM_REPORTED_FA_TWEET,
   countExpectedDomUnits,
+  mountFixture,
   resolveExpectedAnnotation,
 } from './same-language-benchmark/fixtures.mjs';
 import {
@@ -27,7 +30,7 @@ import {
 function makeFullValidCapture(overrides = {}) {
   const fixtures = FIXTURES.map((fixture) => {
     const root = document.createElement('div');
-    root.innerHTML = fixture.html;
+    mountFixture(root, fixture);
     const bridgeUnits = countExpectedDomUnits(root).filter(u => u.segmentKind !== 'notranslate');
     const nodes = bridgeUnits.map((unit) => {
       const shouldTranslate = !unit.text.startsWith('@')
@@ -38,14 +41,15 @@ function makeFullValidCapture(overrides = {}) {
         text: unit.text,
         length: unit.text.length,
         score: 0,
+        nodeType: unit.nodeType ?? 3,
         shouldTranslate,
         expect: unit.expect,
         segmentKind: unit.segmentKind,
         reportedExact: unit.reportedExact,
         schedulerSkipped: false,
-        policies: Object.fromEntries(POLICY_IDS.map(id => [
+        policies: Object.fromEntries(POLICY_IDS.map((id, idx) => [
           id,
-          { skip: false, reason: eligible ? 'test' : 'ignored', calls: eligible ? 1 : 0 },
+          { skip: false, reason: eligible ? 'test' : 'ignored', calls: eligible ? 1 : 0, evalMs: eligible ? idx + 0.5 : 0 },
         ])),
       };
     });
@@ -53,6 +57,7 @@ function makeFullValidCapture(overrides = {}) {
     const evaluatedCount = nodes.filter(n => n.shouldTranslate && n.expect !== 'ignore').length;
     return {
       id: fixture.id,
+      dataset: fixture.dataset ?? 'phase2',
       split: fixture.split,
       category: fixture.category,
       targetLanguage: fixture.targetLanguage,
@@ -89,6 +94,55 @@ function makeFullValidCapture(overrides = {}) {
     };
   });
 
+  const dynamicScenarios = DYNAMIC_FIXTURES.map((d) => {
+    const texts = d.mutationType === 'characterData'
+      ? [d.mutatedText]
+      : d.insertedNodes.map(n => n.text);
+    const expectByText = d.mutationType === 'characterData'
+      ? new Map([[d.mutatedText, d.mutatedExpect || 'translate']])
+      : new Map(d.insertedNodes.map(n => [n.text, n.expect]));
+    return {
+      id: d.id,
+      dataset: d.dataset,
+      split: d.split,
+      category: d.category,
+      targetLanguage: d.targetLanguage,
+      initialDiscoveryDrained: true,
+      mutationApplied: true,
+      allRediscovered: true,
+      allSettled: true,
+      allDispatchMembershipValid: true,
+      simulatedBlockCacheScope: 'benchmark-only-phase2-has-no-block-cache',
+      cachePopulatedBeforeMutation: true,
+      cacheInvalidated: true,
+      allProductionSkipsMatchGuard: true,
+      noGuardFalseSkip: true,
+      expectedMutatedTexts: texts,
+      rediscoveredTexts: [...texts],
+      companionShortCheck: d.companionShortText
+        ? {
+            text: d.companionShortText,
+            before: { skip: true, reason: 'block-corroborated:p4c-split-match', calls: 3, evalMs: 0.5 },
+            after: { skip: false, reason: 'block-reject:mixed-language', calls: 2, evalMs: 0.4 },
+            staleCacheReused: false,
+          }
+        : null,
+      policyChecks: texts.map(text => ({
+        text,
+        expect: expectByText.get(text) || 'translate',
+        settlementState: 'accepted',
+        expectedSettlementState: 'accepted',
+        dispatchedToProvider: true,
+        dispatchMembershipValid: true,
+        productionGuardSkipped: false,
+        productionSkipMatchesGuard: true,
+        guardDecision: { skip: false, reason: 'below-length-gate', calls: 0, evalMs: 0.1 },
+        simulatedCandidate: { skip: false, reason: 'block-reject', calls: 1, evalMs: 0.4 },
+      })),
+      passed: true,
+    };
+  });
+
   const pr553Verification = PR553_BATCH_CASES.map(c => ({
     id: c.id,
     description: c.description,
@@ -105,6 +159,7 @@ function makeFullValidCapture(overrides = {}) {
     runValidity: { valid: true, invalidReasons: [] },
     deterministicResults: {
       fixtures,
+      dynamicScenarios,
       pr553Verification,
     },
     liveProviderDistortion: { included: false, status: 'not-run', note: 'separate' },
@@ -133,11 +188,133 @@ describe('Page Translation same-language benchmark', () => {
     const capture = makeFullValidCapture();
     const report = scoreCapture(capture);
     expect(report.runValidity.valid).toBe(true);
-    const valP4c = report.splitSummaries.validation.policies.find(s => s.policyId === 'item-p4c-split');
+    const valP4c = report.datasetSummaries.phase2.validation.policies.find(s => s.policyId === 'item-p4c-split');
     expect(valP4c.expectedTranslate).toBe(15);
     expect(valP4c.expectedAmbiguous).toBe(4);
     expect(valP4c.ambiguousSkipped).toBe(0);
-    expect(renderMarkdownReport(report)).toContain('## Ambiguous Units (Scored Separately)');
+    expect(report.datasetSummaries.phase3.fixtureCount).toBeGreaterThan(0);
+    expect(report.stratifiedSummaries.shortFragments.find(s => s.policyId === 'item-p4c-split').totalEligible).toBeGreaterThan(0);
+    const md = renderMarkdownReport(report);
+    expect(md).toContain('## Original Phase 2 Dataset');
+    expect(md).toContain('## Expanded Phase 3 Dataset');
+    expect(md).toContain('## Short-Fragment vs. Full-Item Breakdown');
+    expect(md).toContain('## Dynamic DOM Mutation Scenarios');
+    expect(md).toContain('## Ambiguous Units (Scored Separately)');
+  });
+
+  it('counts verbatim Persian tweet, translatable attributes, and open Shadow DOM units', () => {
+    for (const id of ['p3-fa-tweet-verbatim-standard', 'p3-fa-tweet-verbatim-x-wrapper', 'p3-shadow-open-short-target-fa']) {
+      const fixture = FIXTURES.find(f => f.id === id);
+      const root = document.createElement('div');
+      mountFixture(root, fixture);
+      const units = countExpectedDomUnits(root);
+      expect(units.some(u => u.text === VERBATIM_REPORTED_FA_TWEET.leadingFragment && u.reportedExact)).toBe(true);
+      expect(units.some(u => u.text === VERBATIM_REPORTED_FA_TWEET.mention && u.expect === 'ignore')).toBe(true);
+      expect(units.some(u => u.text === VERBATIM_REPORTED_FA_TWEET.continuation && u.expect === 'skip')).toBe(true);
+    }
+
+    const attrFixture = FIXTURES.find(f => f.id === 'p3-val-short-foreign-attrs-in-fa');
+    const attrRoot = document.createElement('div');
+    mountFixture(attrRoot, attrFixture);
+    const attrUnits = countExpectedDomUnits(attrRoot);
+    expect(attrUnits.find(u => u.attrName === 'title')?.expect).toBe('translate');
+    expect(attrUnits.find(u => u.attrName === 'alt')?.expect).toBe('translate');
+    expect(attrUnits.find(u => u.attrName === 'placeholder')?.expect).toBe('translate');
+
+    const shadowFixture = FIXTURES.find(f => f.id === 'p3-shadow-open-short-foreign-in-fa');
+    const shadowRoot = document.createElement('div');
+    mountFixture(shadowRoot, shadowFixture);
+    const shadowUnits = countExpectedDomUnits(shadowRoot);
+    expect(shadowUnits.find(u => u.text === 'اقرأ المزيد')?.expect).toBe('translate');
+
+    const failedDyn = makeFullValidCapture();
+    failedDyn.deterministicResults.dynamicScenarios[0].passed = false;
+    const dynReport = evaluateRunValidity(failedDyn);
+    expect(dynReport.valid).toBe(false);
+    expect(dynReport.invalidReasons).toContain(`dynamic-scenario-failed:${DYNAMIC_FIXTURES[0].id}`);
+  });
+
+  it('tracks evalMs independently per policy and fails closed on missing dynamic or metadata evidence', () => {
+    // 1. Independent per-policy evalMs
+    const cap = makeFullValidCapture();
+    const report = scoreCapture(cap);
+    const noneStats = report.policySummary.find(p => p.policyId === 'none');
+    const blockStats = report.policySummary.find(p => p.policyId === 'block-corroborated');
+    expect(noneStats.evalMs).toBeLessThan(blockStats.evalMs);
+
+    // 2. Missing/negative policy evalMs invalidates capture
+    const badEvalMs = makeFullValidCapture();
+    const ef = badEvalMs.deterministicResults.fixtures.find(f => f.evaluatedCount > 0);
+    const ei = ef.nodes.findIndex(n => n.shouldTranslate && n.expect !== 'ignore');
+    delete ef.nodes[ei].policies['item-p4c-split'].evalMs;
+    expect(evaluateRunValidity(badEvalMs).invalidReasons).toContain(
+      `invalid-policy-decision:${ef.id}#${ei}:item-p4c-split`,
+    );
+
+    // 3. Mismatched dataset or split metadata invalidates capture
+    const badDataset = makeFullValidCapture();
+    badDataset.deterministicResults.fixtures[0].dataset = 'phase3';
+    expect(evaluateRunValidity(badDataset).invalidReasons).toContain(
+      `fixture-dataset-mismatch:${badDataset.deterministicResults.fixtures[0].id}`,
+    );
+
+    const badSplit = makeFullValidCapture();
+    badSplit.deterministicResults.fixtures[0].split = 'validation';
+    expect(evaluateRunValidity(badSplit).invalidReasons).toContain(
+      `fixture-split-mismatch:${badSplit.deterministicResults.fixtures[0].id}`,
+    );
+
+    // 4. Missing or empty dynamicScenarios invalidates capture
+    const missingDyn = makeFullValidCapture();
+    delete missingDyn.deterministicResults.dynamicScenarios;
+    expect(evaluateRunValidity(missingDyn).invalidReasons).toContain('missing-or-empty-dynamic-scenarios');
+
+    const emptyDyn = makeFullValidCapture();
+    emptyDyn.deterministicResults.dynamicScenarios = [];
+    expect(evaluateRunValidity(emptyDyn).invalidReasons).toContain('missing-or-empty-dynamic-scenarios');
+
+    // 5. Missing mutation / cache / settlement / rediscovery / policyCheck evidence invalidates capture
+    const badDyn = makeFullValidCapture();
+    const d0 = badDyn.deterministicResults.dynamicScenarios[0];
+    d0.mutationApplied = false;
+    d0.initialDiscoveryDrained = false;
+    d0.allSettled = false;
+    d0.cachePopulatedBeforeMutation = false;
+    d0.cacheInvalidated = false;
+    d0.rediscoveredTexts = [];
+    d0.policyChecks[0].productionSkipMatchesGuard = false;
+    const dynReasons = evaluateRunValidity(badDyn).invalidReasons;
+    expect(dynReasons).toContain(`dynamic-mutation-not-applied:${d0.id}`);
+    expect(dynReasons).toContain(`dynamic-initial-discovery-failed:${d0.id}`);
+    expect(dynReasons).toContain(`dynamic-settlement-failed:${d0.id}`);
+    expect(dynReasons).toContain(`dynamic-cache-not-populated:${d0.id}`);
+    expect(dynReasons).toContain(`dynamic-cache-not-invalidated:${d0.id}`);
+    expect(dynReasons).toContain(`dynamic-missing-rediscovered-texts:${d0.id}`);
+    expect(dynReasons).toContain(`dynamic-invalid-policy-check:${d0.id}#0`);
+
+    // 6. Rejects wrong settlement outcome, missing dispatch, tampered labels/texts,
+    //    missing simulated-cache scope, and stale companion short-fragment reuse.
+    const badDispatch = makeFullValidCapture();
+    const bd = badDispatch.deterministicResults.dynamicScenarios[0];
+    bd.allDispatchMembershipValid = false;
+    bd.simulatedBlockCacheScope = 'production';
+    bd.expectedMutatedTexts = ['tampered text'];
+    bd.policyChecks[0].settlementState = 'cancelled';
+    bd.policyChecks[0].dispatchedToProvider = false;
+    bd.policyChecks[0].expect = 'skip';
+    const bReasons = evaluateRunValidity(badDispatch).invalidReasons;
+    expect(bReasons).toContain(`dynamic-dispatch-membership-failed:${bd.id}`);
+    expect(bReasons).toContain(`dynamic-missing-cache-scope:${bd.id}`);
+    expect(bReasons).toContain(`dynamic-expected-mutations-mismatch:${bd.id}`);
+    expect(bReasons).toContain(`dynamic-invalid-policy-check:${bd.id}#0`);
+
+    const staleCompanion = makeFullValidCapture();
+    const sc = staleCompanion.deterministicResults.dynamicScenarios.find(d => d.companionShortCheck);
+    sc.companionShortCheck.staleCacheReused = true;
+    sc.companionShortCheck.after.skip = true;
+    expect(evaluateRunValidity(staleCompanion).invalidReasons).toContain(
+      `dynamic-companion-short-invalid:${sc.id}`,
+    );
   });
 
   it('uses the real PageTranslationBridge callback signature and real _executeBatchRequest boundary', () => {

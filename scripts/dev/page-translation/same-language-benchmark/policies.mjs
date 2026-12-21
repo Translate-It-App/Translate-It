@@ -130,10 +130,19 @@ export function createPolicyEvaluator({ detectNative }) {
     const results = {};
 
     // 1. Baseline: never skip by language.
-    results['none'] = { skip: false, reason: 'baseline', calls: 0 };
+    {
+      const t0 = performance.now();
+      results['none'] = {
+        skip: false,
+        reason: 'baseline',
+        calls: 0,
+        evalMs: Number((performance.now() - t0).toFixed(3)),
+      };
+    }
 
     // 2. Item-only trusted (comparison only).
     {
+      const t0 = performance.now();
       const stats = { calls: 0 };
       const scriptCheck = isScriptCompatibleWithTarget(text, targetLanguage);
       let decision;
@@ -149,30 +158,58 @@ export function createPolicyEvaluator({ detectNative }) {
           decision = { skip: false, reason: native?.isReliable ? `mismatch:${primary?.language || 'none'}` : 'unreliable' };
         }
       }
-      results['item-trusted-only'] = { ...decision, calls: stats.calls };
+      results['item-trusted-only'] = {
+        ...decision,
+        calls: stats.calls,
+        evalMs: Number((performance.now() - t0).toFixed(3)),
+      };
     }
 
     // 3. Item-only P4c (comparison only).
     {
+      const t0 = performance.now();
       const stats = { calls: 0 };
       const decision = await evalP4c(text, targetLanguage, stats);
-      results['item-p4c'] = { skip: decision.skip, reason: decision.reason, calls: stats.calls };
+      results['item-p4c'] = {
+        skip: decision.skip,
+        reason: decision.reason,
+        calls: stats.calls,
+        evalMs: Number((performance.now() - t0).toFixed(3)),
+      };
     }
 
     // 4. Production `item-p4c-split` guard (direct call, zero duplication).
-    results['item-p4c-split'] = await shouldSkipSameLanguageItem(text, targetLanguage, { detectNative });
+    {
+      const t0 = performance.now();
+      const decision = await shouldSkipSameLanguageItem(text, targetLanguage, { detectNative });
+      results['item-p4c-split'] = {
+        ...decision,
+        evalMs: Number((performance.now() - t0).toFixed(3)),
+      };
+    }
 
     // 5. Block-context corroboration (benchmark comparison only — rejected for Phase 2).
     {
+      const t0 = performance.now();
       const stats = { calls: 0 };
       const lengthInfo = measureTextLength(text);
       if (lengthInfo.meetsLengthGate) {
         const decision = await shouldSkipSameLanguageItem(text, targetLanguage, { detectNative });
-        results['block-corroborated'] = { skip: decision.skip, reason: `item:${decision.reason}`, calls: decision.calls };
+        results['block-corroborated'] = {
+          skip: decision.skip,
+          reason: `item:${decision.reason}`,
+          calls: decision.calls,
+          evalMs: Number((performance.now() - t0).toFixed(3)),
+        };
       } else {
         const scriptCheck = isScriptCompatibleWithTarget(text, targetLanguage);
         if (!scriptCheck.compatible) {
-          results['block-corroborated'] = { skip: false, reason: `short-item:${scriptCheck.reason}`, calls: stats.calls };
+          results['block-corroborated'] = {
+            skip: false,
+            reason: `short-item:${scriptCheck.reason}`,
+            calls: stats.calls,
+            evalMs: Number((performance.now() - t0).toFixed(3)),
+          };
         } else {
           stats.calls += 1;
           const itemNative = await detectNative(text);
@@ -186,9 +223,15 @@ export function createPolicyEvaluator({ detectNative }) {
               skip: false,
               reason: `short-item-conflict:${itemPrimary.language}`,
               calls: stats.calls,
+              evalMs: Number((performance.now() - t0).toFixed(3)),
             };
           } else if (!blockElement) {
-            results['block-corroborated'] = { skip: false, reason: 'no-block-element', calls: stats.calls };
+            results['block-corroborated'] = {
+              skip: false,
+              reason: 'no-block-element',
+              calls: stats.calls,
+              evalMs: Number((performance.now() - t0).toFixed(3)),
+            };
           } else {
             const cacheKey = `${targetLanguage}`;
             let perLang = blockCache.get(blockElement);
@@ -206,8 +249,18 @@ export function createPolicyEvaluator({ detectNative }) {
             }
             const cached = perLang.get(cacheKey);
             results['block-corroborated'] = cached.skip
-              ? { skip: true, reason: `block-corroborated:${cached.reason}`, calls: stats.calls }
-              : { skip: false, reason: `block-reject:${cached.reason}`, calls: stats.calls };
+              ? {
+                  skip: true,
+                  reason: `block-corroborated:${cached.reason}`,
+                  calls: stats.calls,
+                  evalMs: Number((performance.now() - t0).toFixed(3)),
+                }
+              : {
+                  skip: false,
+                  reason: `block-reject:${cached.reason}`,
+                  calls: stats.calls,
+                  evalMs: Number((performance.now() - t0).toFixed(3)),
+                };
           }
         }
       }
