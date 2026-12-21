@@ -1,3 +1,4 @@
+import { writeClipboardText } from '@/utils/browser/clipboard.js'
 import { computed, nextTick, onMounted, onUnmounted, ref, unref, watch } from 'vue'
 import { useResourceTracker } from '@/composables/core/useResourceTracker.js'
 import { pageEventBus } from '@/core/PageEventBus.js'
@@ -92,27 +93,6 @@ function resolveLanguageDisplayName(code) {
   }
 
   return languageName.charAt(0).toUpperCase() + languageName.slice(1)
-}
-
-async function copyTextToClipboard(text) {
-  if (!text) return false
-
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text)
-    return true
-  }
-
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  textarea.style.pointerEvents = 'none'
-  document.body.appendChild(textarea)
-  textarea.select()
-
-  const success = document.execCommand?.('copy')
-  document.body.removeChild(textarea)
-  return !!success
 }
 
 export function usePdfWindowsHost(options = {}) {
@@ -838,7 +818,9 @@ export function usePdfWindowsHost(options = {}) {
       const textToCopy = isDictionaryResult.value
         ? SimpleMarkdown.getCleanTranslation(translatedText.value, ExtractionStrategy.CLEAN_DICT)
         : SimpleMarkdown.getCleanTranslation(translatedText.value, ExtractionStrategy.FULL_TEXT)
-      return await copyTextToClipboard(textToCopy)
+      if (!textToCopy) return false
+      await writeClipboardText(textToCopy)
+      return true
     } catch (error) {
       logger.error('Failed to copy translated PDF text:', error)
       return false

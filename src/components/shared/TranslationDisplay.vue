@@ -187,6 +187,7 @@
 </template>
 
 <script setup>
+import { writeClipboardText } from '@/utils/browser/clipboard.js';
 import "./TranslationDisplay.scss";
 import { ref, computed, watch, onMounted } from "vue";
 import { useSettingsStore } from "@/features/settings/stores/settings.js";
@@ -581,7 +582,7 @@ const handleMobileCopy = async () => {
   );
 
   try {
-    await navigator.clipboard.writeText(textToCopy);
+    await writeClipboardText(textToCopy);
     emit("text-copied", textToCopy);
   } catch (error) {
     emit("action-failed", error);

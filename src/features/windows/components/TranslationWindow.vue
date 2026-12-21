@@ -198,6 +198,7 @@
 </template>
 
 <script setup>
+import { writeClipboardText } from '@/utils/browser/clipboard.js';
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch, nextTick } from 'vue';
 import { injectStylesToShadowRoot } from '@/utils/ui/styleInjector.js';
 import { pageEventBus, WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
@@ -812,7 +813,7 @@ const handleCopy = async () => {
   try {
     const strategy = isDictionary.value ? ExtractionStrategy.CLEAN_DICT : ExtractionStrategy.FULL_TEXT;
     const textToCopy = SimpleMarkdown.getCleanTranslation(translatedText.value, strategy);
-    await navigator.clipboard.writeText(textToCopy);
+    await writeClipboardText(textToCopy);
     logger.debug(`Text copied successfully (cleaned)`);
   } catch (error) {
     logger.error(`Failed to copy:`, error);
