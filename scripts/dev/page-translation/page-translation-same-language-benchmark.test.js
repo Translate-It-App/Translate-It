@@ -321,9 +321,15 @@ describe('Page Translation same-language benchmark', () => {
     expect(extractBlockContextSnapshot(block, root)).toBe('Read more');
 
     const evaluator = createPolicyEvaluator({
-      detectNative: async (text) => text.includes('aber')
-        ? { isReliable: true, languages: [{ language: 'de', percentage: 98 }] }
-        : { isReliable: true, languages: [{ language: 'en', percentage: 98 }] },
+      detectNative: async (text) => {
+        if (text.includes('The weather') && text.includes('aber')) {
+          return { isReliable: true, languages: [{ language: 'en', percentage: 98 }] };
+        }
+        if (text.includes('aber')) {
+          return { isReliable: true, languages: [{ language: 'de', percentage: 98 }] };
+        }
+        return { isReliable: true, languages: [{ language: 'en', percentage: 98 }] };
+      },
     });
     const mixedRoot = document.createElement('div');
     mixedRoot.innerHTML = FIXTURES.find(f => f.id === 'mixed-same-script-en-de-issue-485').html;
@@ -335,7 +341,9 @@ describe('Page Translation same-language benchmark', () => {
       root: mixedRoot,
       blockCache: new Map(),
     });
+    expect(mixedResult['item-p4c'].skip).toBe(true);
     expect(mixedResult['item-p4c-split'].skip).toBe(false);
+    expect(mixedResult['item-p4c-split'].reason).toBe('split-disagree:de');
     expect(resolveExpectedAnnotation(mixedP, mixedRoot).expect).toBe('translate');
   });
 });
