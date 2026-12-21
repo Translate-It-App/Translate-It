@@ -1,3 +1,13 @@
+import { isModalDialog } from '@/utils/ui/uiHost.js';
+
+// A modal makes the rest of the page inert, including fields appended to body.
+function copyContainer(active) {
+  for (let node = active; node; node = node.assignedSlot || node.parentElement || node.getRootNode().host) {
+    if (isModalDialog(node)) return node;
+  }
+  return document.body;
+}
+
 // HTTP content scripts may not have the async Clipboard API. Keep the
 // fallback synchronous so the browser can use the original user gesture.
 export function copyTextFallback(text) {
@@ -16,9 +26,12 @@ export function copyTextFallback(text) {
   textarea.value = text;
   textarea.readOnly = true;
   textarea.style.cssText = 'position: fixed; opacity: 0; pointer-events: none';
-  document.body.appendChild(textarea);
+  copyContainer(active).appendChild(textarea);
   try {
     textarea.focus({ preventScroll: true });
+    if (textarea.getRootNode().activeElement !== textarea) {
+      throw new Error('Clipboard copy failed');
+    }
     textarea.select();
     if (!document.execCommand?.('copy')) {
       throw new Error('Clipboard copy failed');

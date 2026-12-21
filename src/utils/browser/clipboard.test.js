@@ -30,6 +30,36 @@ describe('writeClipboardText', () => {
     expect(document.querySelector('textarea')).toBeNull();
   });
 
+  it('copies inside a modal even when the source field is in a shadow root', async () => {
+    const dialog = document.body.appendChild(document.createElement('dialog'));
+    dialog.open = true;
+    vi.spyOn(dialog, 'matches').mockImplementation(selector => selector === ':modal');
+    const host = dialog.appendChild(document.createElement('div'));
+    const field = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('input'));
+    field.focus();
+    document.execCommand = vi.fn(() => {
+      expect(document.activeElement.parentElement).toBe(dialog);
+      expect(document.activeElement.value).toBe('translated');
+      return true;
+    });
+
+    await writeClipboardText('translated');
+    expect(host.shadowRoot.activeElement).toBe(field);
+    expect(dialog.querySelector('textarea')).toBeNull();
+  });
+
+  it('does not copy the previous selection when the temporary field cannot take focus', async () => {
+    const focus = vi.spyOn(HTMLTextAreaElement.prototype, 'focus').mockImplementation(() => {});
+    document.execCommand = vi.fn().mockReturnValue(true);
+    try {
+      await expect(writeClipboardText('hello')).rejects.toThrow('Clipboard copy failed');
+      expect(document.execCommand).not.toHaveBeenCalled();
+      expect(document.querySelector('textarea')).toBeNull();
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
   it('restores focus and selection inside nested shadow roots', async () => {
     const host = document.body.appendChild(document.createElement('div'));
     const inner = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
