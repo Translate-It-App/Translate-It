@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Page Translation Same-Language Benchmark</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; }
+    #fixture-host { max-width: 720px; border: 1px solid #ddd; padding: 12px; margin: 12px 0; }
+    pre { background: #f6f8fa; padding: 12px; overflow: auto; max-height: 360px; }
+  </style>
+</head>
+<body>
+  <h1>Page Translation Same-Language Benchmark</h1>
+  <p>Status: <strong id="status">Idle</strong></p>
+  <button id="run" type="button">Run Benchmark</button>
+  <div id="fixture-host"></div>
+  <pre id="output"></pre>
+  <script type="module" src="./harness.js"></script>
+</body>
+</html>
