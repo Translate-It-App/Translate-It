@@ -17,6 +17,9 @@
  *   - "skip":      already strictly in targetLanguage; must NOT be translated.
  *   - "translate": contains non-target or mixed-language content; must be sent
  *                  to the translation provider (avoiding false skips is P0).
+ *   - "ambiguous": genuinely shared word/cognate valid in both target and
+ *                  foreign languages; scored separately from confirmed
+ *                  foreign ("translate") and target ("skip") units.
  *   - "ignore":    non-translatable structural token (standalone mention,
  *                  hashtag, URL, numeric, `translate="no"`, `.notranslate`).
  *
@@ -488,8 +491,8 @@ export const FIXTURES = Object.freeze([
     html: `
       <p>
         <span data-expect="translate" data-segment-kind="full-sentence">Cette section présente les paramètres principaux de l'application pour vérifier chaque élément avant publication.</span>
-        <span data-expect="translate" data-segment-kind="short-fragment">Menu</span>
-        <span data-expect="translate" data-segment-kind="short-fragment">Version</span>
+        <span data-expect="ambiguous" data-segment-kind="ambiguous-cognate">Menu</span>
+        <span data-expect="ambiguous" data-segment-kind="ambiguous-cognate">Version</span>
       </p>
     `,
   },
@@ -503,8 +506,8 @@ export const FIXTURES = Object.freeze([
     html: `
       <p>
         <span data-expect="skip" data-segment-kind="full-sentence">این بخش تازه برای مرور خبرهای روز و مطالعه مقاله های کوتاه درباره طراحی رابط کاربری و فناوری آماده شده است.</span>
-        <span data-expect="translate" data-segment-kind="short-fragment">خبر</span>
-        <span data-expect="translate" data-segment-kind="short-fragment">تاریخ</span>
+        <span data-expect="ambiguous" data-segment-kind="ambiguous-shared-word">خبر</span>
+        <span data-expect="ambiguous" data-segment-kind="ambiguous-shared-word">تاریخ</span>
       </p>
     `,
   },

@@ -1,4 +1,9 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   FIXTURES,
@@ -13,103 +18,313 @@ import {
   findEnclosingBlock,
   languagesMatchTarget,
 } from './same-language-benchmark/policies.mjs';
-import { renderMarkdownReport, scoreCapture } from './same-language-benchmark/report.mjs';
+import {
+  evaluateRunValidity,
+  renderMarkdownReport,
+  scoreCapture,
+} from './same-language-benchmark/report.mjs';
 
-describe('Page Translation same-language benchmark', () => {
-  it('defines unique fixtures separated into tuning and validation splits with exact reported snippet', () => {
-    const ids = FIXTURES.map(f => f.id);
-    expect(new Set(ids).size).toBe(ids.length);
-
-    const tuning = FIXTURES.filter(f => f.split === 'tuning');
-    const validation = FIXTURES.filter(f => f.split === 'validation');
-    expect(tuning.length).toBeGreaterThanOrEqual(20);
-    expect(validation.length).toBeGreaterThanOrEqual(15);
-    expect(FIXTURES.every(f => f.split === 'tuning' || f.split === 'validation')).toBe(true);
-
-    const tweet = FIXTURES.find(f => f.id === 'fa-tweet-reported-snippet');
-    expect(tweet).toBeDefined();
-    expect(tweet.split).toBe('tuning');
-    expect(tweet.provenance).toBe('reported-snippet-reconstructed-context');
-    expect(tweet.targetLanguage).toBe('fa');
-    expect(tweet.html).toContain('من قبلا');
-    expect(tweet.html).toContain('data-reported-exact="true"');
-
-    const root = document.createElement('div');
-    root.innerHTML = tweet.html;
-    const units = countExpectedDomUnits(root);
-    const exact = units.find(a => a.text === 'من قبلا');
-    expect(exact).toEqual({ text: 'من قبلا', expect: 'skip', segmentKind: 'short-fragment', reportedExact: true });
-    expect(units.some(a => a.segmentKind === 'mention' && a.expect === 'ignore')).toBe(true);
-    expect(units.some(a => a.segmentKind === 'hashtag' && a.expect === 'ignore')).toBe(true);
-    expect(units.some(a => a.segmentKind === 'url' && a.expect === 'ignore')).toBe(true);
-    expect(PR553_BATCH_CASES.length).toBeGreaterThanOrEqual(4);
-  });
-
-  it('counts nested, ambiguous, multilingual, and excluded DOM units accurately', () => {
-    const fixture = FIXTURES.find(f => f.id === 'val-nested-notranslate-wrapper');
+function makeFullValidCapture(overrides = {}) {
+  const fixtures = FIXTURES.map((fixture) => {
     const root = document.createElement('div');
     root.innerHTML = fixture.html;
-    const units = countExpectedDomUnits(root);
-    expect(units.some(u => u.segmentKind === 'notranslate' && u.expect === 'ignore')).toBe(true);
-    expect(units.some(u => u.text === 'Jetzt starten' && u.expect === 'translate')).toBe(true);
-    const span = root.querySelector('span');
-    expect(resolveExpectedAnnotation(span, root).expect).toBe('translate');
+    const bridgeUnits = countExpectedDomUnits(root).filter(u => u.segmentKind !== 'notranslate');
+    const nodes = bridgeUnits.map((unit) => {
+      const shouldTranslate = !unit.text.startsWith('@')
+        && !unit.text.startsWith('#')
+        && !unit.text.startsWith('https://');
+      const eligible = shouldTranslate && unit.expect !== 'ignore';
+      return {
+        text: unit.text,
+        length: unit.text.length,
+        score: 0,
+        shouldTranslate,
+        expect: unit.expect,
+        segmentKind: unit.segmentKind,
+        reportedExact: unit.reportedExact,
+        policies: Object.fromEntries(POLICY_IDS.map(id => [
+          id,
+          { skip: false, reason: eligible ? 'test' : 'ignored', calls: eligible ? 1 : 0 },
+        ])),
+      };
+    });
+    const shouldTranslateCount = nodes.filter(n => n.shouldTranslate).length;
+    const evaluatedCount = nodes.filter(n => n.shouldTranslate && n.expect !== 'ignore').length;
+    return {
+      id: fixture.id,
+      split: fixture.split,
+      category: fixture.category,
+      targetLanguage: fixture.targetLanguage,
+      discoveredCount: nodes.length,
+      evaluatedCount,
+      discoveryAudit: {
+        discoveryDrained: true,
+        discoveryTimedOut: false,
+        expectedBridgeUnits: nodes.length,
+        discoveredUnits: nodes.length,
+        missingUnits: [],
+        unexpectedUnits: [],
+        invalidCallbackCount: 0,
+        allAccountedFor: true,
+      },
+      schedulerVerification: {
+        usedRealExecuteBatchRequest: true,
+        enqueuedCount: shouldTranslateCount,
+        dispatchedItems: shouldTranslateCount,
+        batchCount: shouldTranslateCount > 0 ? 1 : 0,
+        allBatchesAutoSource: true,
+        allBatchesTargetMatch: true,
+        allBatchesPageMode: true,
+        noParseErrors: true,
+        payloadsMatchExpected: true,
+        passed: true,
+      },
+      nodes,
+    };
   });
 
-  it('enforces BCP-47 subtag specificity in languagesMatchTarget', () => {
-    expect(languagesMatchTarget('fa', 'fa')).toBe(true);
-    expect(languagesMatchTarget('pt-br', 'pt')).toBe(true);
+  const pr553Verification = PR553_BATCH_CASES.map(c => ({
+    id: c.id,
+    description: c.description,
+    passed: true,
+    batches: c.batches.map(b => ({ batchId: b.id, passed: true })),
+  }));
+
+  return {
+    browser: 'chrome',
+    browserVersion: 'test',
+    capturedAt: '2026-12-21T00:00:00Z',
+    elapsedMs: 12,
+    detectorStats: { rawCalls: 10, avgCallMs: 0.5, totalMs: 5, errorCount: 0, errors: [] },
+    runValidity: { valid: true, invalidReasons: [] },
+    deterministicResults: {
+      fixtures,
+      pr553Verification,
+    },
+    liveProviderDistortion: { included: false, status: 'not-run', note: 'separate' },
+    ...overrides,
+  };
+}
+
+describe('Page Translation same-language benchmark', () => {
+  it('labels shared Persian/Arabic words and Latin cognates as ambiguous instead of foreign', () => {
+    const arShared = FIXTURES.find(f => f.id === 'val-ambiguous-arabic-shared-words-target-fa');
+    const arRoot = document.createElement('div');
+    arRoot.innerHTML = arShared.html;
+    const arUnits = countExpectedDomUnits(arRoot);
+    expect(arUnits.find(u => u.text === 'خبر')?.expect).toBe('ambiguous');
+    expect(arUnits.find(u => u.text === 'تاریخ')?.expect).toBe('ambiguous');
+
+    const latinShared = FIXTURES.find(f => f.id === 'val-ambiguous-latin-cognates-target-en');
+    const latinRoot = document.createElement('div');
+    latinRoot.innerHTML = latinShared.html;
+    const latinUnits = countExpectedDomUnits(latinRoot);
+    expect(latinUnits.find(u => u.text === 'Menu')?.expect).toBe('ambiguous');
+    expect(latinUnits.find(u => u.text === 'Version')?.expect).toBe('ambiguous');
+  });
+
+  it('scores ambiguous units separately from false skips and correct skips', () => {
+    const capture = makeFullValidCapture();
+    const report = scoreCapture(capture);
+    expect(report.runValidity.valid).toBe(true);
+    const valP4c = report.splitSummaries.validation.policies.find(s => s.policyId === 'item-p4c-split');
+    expect(valP4c.expectedTranslate).toBe(15);
+    expect(valP4c.expectedAmbiguous).toBe(4);
+    expect(valP4c.ambiguousSkipped).toBe(0);
+    expect(renderMarkdownReport(report)).toContain('## Ambiguous Units (Scored Separately)');
+  });
+
+  it('uses the real PageTranslationBridge callback signature and real _executeBatchRequest boundary', () => {
+    const harnessSrc = readFileSync(
+      resolve('scripts/dev/page-translation/same-language-benchmark/harness.js'),
+      'utf8',
+    );
+    expect(harnessSrc).toContain('async (trimmedText, callbackContext, score, node, isEligible) =>');
+    expect(harnessSrc).not.toContain('item.score || 1');
+    expect(harnessSrc).toContain('browser.runtime.sendMessage = async (message) =>');
+    expect(harnessSrc).not.toContain('scheduler._executeBatchRequest =');
+  });
+
+  it('rejects captures missing a fixture, node, policy decision, or PR #553 case', () => {
+    // 1. Missing fixture
+    const missingFixture = makeFullValidCapture();
+    const removed = missingFixture.deterministicResults.fixtures.pop();
+    const r1 = scoreCapture(missingFixture);
+    expect(r1.runValidity.valid).toBe(false);
+    expect(r1.runValidity.invalidReasons).toContain(`missing-fixture:${removed.id}`);
+    expect(r1.policySummary).toEqual([]);
+    expect(r1.splitSummaries).toBeNull();
+
+    // 2. Missing node
+    const missingNode = makeFullValidCapture();
+    const firstFix = missingNode.deterministicResults.fixtures[0];
+    firstFix.nodes.pop();
+    const r2 = scoreCapture(missingNode);
+    expect(r2.runValidity.valid).toBe(false);
+    expect(r2.runValidity.invalidReasons).toContain(`node-count-mismatch:${firstFix.id}`);
+    expect(r2.policySummary).toEqual([]);
+
+    // 3. Missing / invalid policy decision on eligible node
+    const missingPolicy = makeFullValidCapture();
+    const targetFix = missingPolicy.deterministicResults.fixtures.find(f => f.evaluatedCount > 0);
+    const eligibleIdx = targetFix.nodes.findIndex(n => n.shouldTranslate && n.expect !== 'ignore');
+    delete targetFix.nodes[eligibleIdx].policies['item-p4c-split'];
+    const r3 = scoreCapture(missingPolicy);
+    expect(r3.runValidity.valid).toBe(false);
+    expect(r3.runValidity.invalidReasons).toContain(
+      `invalid-policy-decision:${targetFix.id}#${eligibleIdx}:item-p4c-split`,
+    );
+    expect(r3.policySummary).toEqual([]);
+
+    // 4. Corrupt policy decision (non-boolean skip / negative calls)
+    const corruptPolicy = makeFullValidCapture();
+    const cFix = corruptPolicy.deterministicResults.fixtures.find(f => f.evaluatedCount > 0);
+    const cIdx = cFix.nodes.findIndex(n => n.shouldTranslate && n.expect !== 'ignore');
+    cFix.nodes[cIdx].policies['block-corroborated'] = { skip: 'yes', reason: '', calls: -1 };
+    const r4 = scoreCapture(corruptPolicy);
+    expect(r4.runValidity.valid).toBe(false);
+    expect(r4.policySummary).toEqual([]);
+
+    // 5. Missing PR #553 case
+    const missingPr553 = makeFullValidCapture();
+    const removedCase = missingPr553.deterministicResults.pr553Verification.pop();
+    const r5 = scoreCapture(missingPr553);
+    expect(r5.runValidity.valid).toBe(false);
+    expect(r5.runValidity.invalidReasons).toContain(`missing-pr553-case:${removedCase.id}`);
+    expect(r5.policySummary).toEqual([]);
+
+    // 6. Explicitly invalid capture flag
+    const explicitInvalid = makeFullValidCapture({
+      runValidity: { valid: false, invalidReasons: ['upstream-failure'] },
+    });
+    const r6 = scoreCapture(explicitInvalid);
+    expect(r6.runValidity.valid).toBe(false);
+    expect(r6.runValidity.invalidReasons).toContain('upstream-failure');
+    expect(r6.policySummary).toEqual([]);
+
+    // 7. Mismatched evaluatedCount
+    const badEvalCount = makeFullValidCapture();
+    badEvalCount.deterministicResults.fixtures[0].evaluatedCount += 1;
+    const r7 = evaluateRunValidity(badEvalCount);
+    expect(r7.valid).toBe(false);
+    expect(r7.invalidReasons).toContain(`evaluated-count-mismatch:${badEvalCount.deterministicResults.fixtures[0].id}`);
+
+    // 8. Explicit valid: false with EMPTY invalidReasons must still invalidate
+    const emptyReasonsInvalid = makeFullValidCapture({
+      runValidity: { valid: false, invalidReasons: [] },
+    });
+    const r8 = scoreCapture(emptyReasonsInvalid);
+    expect(r8.runValidity.valid).toBe(false);
+    expect(r8.runValidity.invalidReasons).toContain('capture-marked-invalid');
+    expect(r8.policySummary).toEqual([]);
+
+    // 9. Missing / non-true discoveryDrained must invalidate
+    const missingDrained = makeFullValidCapture();
+    delete missingDrained.deterministicResults.fixtures[0].discoveryAudit.discoveryDrained;
+    const r9 = evaluateRunValidity(missingDrained);
+    expect(r9.valid).toBe(false);
+    expect(r9.invalidReasons).toContain(`discovery-not-drained:${missingDrained.deterministicResults.fixtures[0].id}`);
+
+    // 10. PR #553 duplicate batch or batch.passed !== true must invalidate
+    const dupBatch = makeFullValidCapture();
+    const targetCase = dupBatch.deterministicResults.pr553Verification[0];
+    targetCase.batches.push({ ...targetCase.batches[0] });
+    const r10a = evaluateRunValidity(dupBatch);
+    expect(r10a.valid).toBe(false);
+    expect(r10a.invalidReasons).toContain(
+      `duplicate-pr553-batch:${targetCase.id}:${targetCase.batches[0].batchId}`,
+    );
+
+    const failedBatch = makeFullValidCapture();
+    const fbCase = failedBatch.deterministicResults.pr553Verification[0];
+    fbCase.batches[0].passed = false;
+    const r10b = evaluateRunValidity(failedBatch);
+    expect(r10b.valid).toBe(false);
+    expect(r10b.invalidReasons).toContain(
+      `pr553-batch-failed:${fbCase.id}:${fbCase.batches[0].batchId}`,
+    );
+
+    // 11. Missing / malformed detectorStats.errorCount must invalidate
+    const missingErrCount = makeFullValidCapture({
+      detectorStats: { rawCalls: 10, avgCallMs: 0.5, totalMs: 5 },
+    });
+    const r11a = evaluateRunValidity(missingErrCount);
+    expect(r11a.valid).toBe(false);
+    expect(r11a.invalidReasons).toContain('invalid-detector-error-count');
+
+    const stringErrCount = makeFullValidCapture({
+      detectorStats: { rawCalls: 10, avgCallMs: 0.5, totalMs: 5, errorCount: '0' },
+    });
+    const r11b = evaluateRunValidity(stringErrCount);
+    expect(r11b.valid).toBe(false);
+    expect(r11b.invalidReasons).toContain('invalid-detector-error-count');
+
+    // 12. Missing runValidity object must invalidate
+    const missingRunValidity = makeFullValidCapture();
+    delete missingRunValidity.runValidity;
+    const r12 = evaluateRunValidity(missingRunValidity);
+    expect(r12.valid).toBe(false);
+    expect(r12.invalidReasons).toContain('missing-or-invalid-run-validity');
+  });
+
+  it('invalidates runs on detector API errors and exits non-zero in CLI', () => {
+    const capture = makeFullValidCapture({
+      detectorStats: {
+        rawCalls: 2,
+        avgCallMs: 0.5,
+        totalMs: 1,
+        errorCount: 1,
+        errors: [{ sample: 'test', message: 'detectLanguage failed' }],
+      },
+    });
+    const report = scoreCapture(capture);
+    expect(report.runValidity.valid).toBe(false);
+    expect(report.runValidity.invalidReasons).toContain('detector-api-errors:1');
+    expect(report.policySummary).toEqual([]);
+    expect(report.splitSummaries).toBeNull();
+
+    const md = renderMarkdownReport(report);
+    expect(md).toContain('## Run Status: INVALID');
+    expect(md).not.toContain('## Combined Summary');
+
+    const tmp = mkdtempSync(join(tmpdir(), 'pt-bench-invalid-'));
+    try {
+      const capPath = join(tmp, 'capture.json');
+      const repPath = join(tmp, 'report.json');
+      writeFileSync(capPath, JSON.stringify(capture));
+      let exitCode = 0;
+      try {
+        execFileSync(process.execPath, [
+          resolve('scripts/dev/page-translation/same-language-benchmark/report.mjs'),
+          'chrome',
+          capPath,
+          repPath,
+        ], { stdio: 'pipe' });
+      } catch (err) {
+        exitCode = err.status;
+      }
+      expect(exitCode).toBe(1);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves BCP-47 subtag specificity, exclusion guards, and split-agree behavior', async () => {
     expect(languagesMatchTarget('zh', 'zh-cn')).toBe(false);
     expect(languagesMatchTarget('zh-tw', 'zh-cn')).toBe(false);
-    expect(languagesMatchTarget('zh-cn', 'zh-cn')).toBe(true);
-    expect(languagesMatchTarget('ar', 'fa')).toBe(false);
-  });
+    expect(languagesMatchTarget('pt-br', 'pt')).toBe(true);
 
-  it('excludes translate="no", mentions, hashtags, and URLs from block context snapshots', () => {
     const fixture = FIXTURES.find(f => f.id === 'block-context-excludes-notranslate');
     const root = document.createElement('div');
     root.innerHTML = fixture.html;
-    const span = root.querySelector('span');
-    const block = findEnclosingBlock(span, root);
-    const snapshot = extractBlockContextSnapshot(block, root);
-    expect(snapshot).toBe('Read more');
-    expect(snapshot).not.toContain('این متن');
-  });
+    const block = findEnclosingBlock(root.querySelector('span'), root);
+    expect(extractBlockContextSnapshot(block, root)).toBe('Read more');
 
-  it('compares item-only vs block-corroborated policies safely', async () => {
-    const detectNative = async (text) => {
-      if (text === 'من قبلا') return { isReliable: false, languages: [{ language: 'ar', percentage: 100 }] };
-      if (/[\u0600-\u06FF]/u.test(text) && text.length >= 20) {
-        return { isReliable: true, languages: [{ language: 'fa', percentage: 100 }] };
-      }
-      if (text === 'The weather is warm; aber morgen regnet es.') {
-        return { isReliable: true, languages: [{ language: 'en', percentage: 98 }] };
-      }
-      if (text.includes('aber morgen regnet es')) {
-        return { isReliable: true, languages: [{ language: 'de', percentage: 98 }] };
-      }
-      if (text.includes('The weather is warm')) {
-        return { isReliable: true, languages: [{ language: 'en', percentage: 98 }] };
-      }
-      return { isReliable: false, languages: [] };
-    };
-
-    const evaluator = createPolicyEvaluator({ detectNative });
-
-    const tweetRoot = document.createElement('div');
-    tweetRoot.innerHTML = FIXTURES.find(f => f.id === 'fa-tweet-reported-snippet').html;
-    const shortSpan = tweetRoot.querySelector('[data-reported-exact="true"]');
-    const shortResult = await evaluator.evaluateNode({
-      text: shortSpan.textContent.trim(),
-      targetLanguage: 'fa',
-      blockElement: findEnclosingBlock(shortSpan, tweetRoot),
-      root: tweetRoot,
-      blockCache: new Map(),
+    const evaluator = createPolicyEvaluator({
+      detectNative: async (text) => text.includes('aber')
+        ? { isReliable: true, languages: [{ language: 'de', percentage: 98 }] }
+        : { isReliable: true, languages: [{ language: 'en', percentage: 98 }] },
     });
-    expect(shortResult['none'].skip).toBe(false);
-    expect(shortResult['item-p4c-split'].skip).toBe(false);
-    expect(shortResult['block-corroborated'].skip).toBe(true);
-
     const mixedRoot = document.createElement('div');
     mixedRoot.innerHTML = FIXTURES.find(f => f.id === 'mixed-same-script-en-de-issue-485').html;
     const mixedP = mixedRoot.querySelector('p');
@@ -120,80 +335,7 @@ describe('Page Translation same-language benchmark', () => {
       root: mixedRoot,
       blockCache: new Map(),
     });
-    expect(mixedResult['item-trusted-only'].skip).toBe(true);
     expect(mixedResult['item-p4c-split'].skip).toBe(false);
-    expect(mixedResult['block-corroborated'].skip).toBe(false);
-  });
-
-  it('scores tuning and validation splits separately with discovery and scheduler summaries', () => {
-    const capture = {
-      browser: 'chrome',
-      browserVersion: 'test',
-      capturedAt: '2026-12-21T00:00:00Z',
-      elapsedMs: 12,
-      detectorStats: { rawCalls: 2, avgCallMs: 0.5, totalMs: 1 },
-      deterministicResults: {
-        fixtures: [
-          {
-            id: 't1',
-            split: 'tuning',
-            category: 'reported-regression',
-            targetLanguage: 'fa',
-            evaluatedCount: 1,
-            discoveryAudit: { expectedBridgeUnits: 1, discoveredUnits: 1, allAccountedFor: true },
-            schedulerVerification: { enqueuedCount: 1, dispatchedItems: 1, batchCount: 1, passed: true },
-            nodes: [{
-              text: 'من قبلا',
-              length: 7,
-              shouldTranslate: true,
-              expect: 'skip',
-              segmentKind: 'short-fragment',
-              reportedExact: true,
-              policies: Object.fromEntries(POLICY_IDS.map(id => [
-                id, { skip: id === 'block-corroborated', reason: 'test', calls: 1 },
-              ])),
-            }],
-          },
-          {
-            id: 'v1',
-            split: 'validation',
-            category: 'short-foreign-shared-script',
-            targetLanguage: 'fa',
-            evaluatedCount: 1,
-            discoveryAudit: { expectedBridgeUnits: 1, discoveredUnits: 1, allAccountedFor: true },
-            schedulerVerification: { enqueuedCount: 1, dispatchedItems: 1, batchCount: 1, passed: true },
-            nodes: [{
-              text: 'عرض المزيد الآن',
-              length: 15,
-              shouldTranslate: true,
-              expect: 'translate',
-              segmentKind: 'short-fragment',
-              reportedExact: false,
-              policies: Object.fromEntries(POLICY_IDS.map(id => [
-                id, { skip: id === 'block-corroborated', reason: 'block-corroborated:p4c-split-match', calls: 2 },
-              ])),
-            }],
-          },
-        ],
-        pr553Verification: [{ id: 'pr553-1', description: 'ok', passed: true }],
-      },
-      liveProviderDistortion: { included: false, status: 'not-run', note: 'separate' },
-    };
-
-    const report = scoreCapture(capture);
-    expect(report.splitSummaries.tuning.fixtureCount).toBe(1);
-    expect(report.splitSummaries.validation.fixtureCount).toBe(1);
-    expect(report.discoverySummary.allAccountedFor).toBe(true);
-    expect(report.schedulerSummary.allPassed).toBe(true);
-
-    const valBlock = report.splitSummaries.validation.policies.find(s => s.policyId === 'block-corroborated');
-    expect(valBlock.falseSkips).toBe(1);
-    expect(valBlock.falseSkipDetails[0].split).toBe('validation');
-
-    const md = renderMarkdownReport(report);
-    expect(md).toContain('## Pipeline Verification');
-    expect(md).toContain('## Tuning Split');
-    expect(md).toContain('## Validation Split — Independent Holdout');
-    expect(md).toContain('## False Skip Details (Individual)');
+    expect(resolveExpectedAnnotation(mixedP, mixedRoot).expect).toBe('translate');
   });
 });

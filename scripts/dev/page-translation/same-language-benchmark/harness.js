@@ -3,6 +3,7 @@ import { PageTranslationBridge } from '@/features/page-translation/PageTranslati
 import { PageTranslationHelper } from '@/features/page-translation/PageTranslationHelper.js';
 import { PageTranslationScheduler } from '@/features/page-translation/PageTranslationScheduler.js';
 import { resolveOperationSourceLanguage } from '@/features/translation/core/OperationSourceLanguageResolver.js';
+import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { AUTO_DETECT_VALUE } from '@/shared/constants/core.js';
 import { TranslationMode } from '@/shared/config/config.js';
 import {
@@ -19,27 +20,42 @@ const outputEl = document.querySelector('#output');
 const fixtureHost = document.querySelector('#fixture-host');
 const runBtn = document.querySelector('#run');
 
+const MAX_RECORDED_DETECTOR_ERRORS = 20;
+const DISCOVERY_TIMEOUT_MS = 2000;
+
 function createMeasuredNativeDetector() {
   let rawCalls = 0;
   let totalMs = 0;
+  let errorCount = 0;
+  const errors = [];
   const uniqueSamples = new Set();
 
   async function detectNative(text) {
     const sample = String(text || '').trim();
-    if (!sample) return { isReliable: false, languages: [] };
+    if (!sample) return { isReliable: false, languages: [], apiError: false };
     uniqueSamples.add(sample);
     rawCalls += 1;
     const t0 = performance.now();
     let result;
+    let apiError = false;
     try {
       result = await browser.i18n.detectLanguage(sample);
-    } catch {
+    } catch (error) {
+      apiError = true;
+      errorCount += 1;
+      if (errors.length < MAX_RECORDED_DETECTOR_ERRORS) {
+        errors.push({
+          sample: sample.slice(0, 80),
+          message: error?.message || String(error),
+        });
+      }
       result = { isReliable: false, languages: [] };
     }
     totalMs += performance.now() - t0;
     return {
       isReliable: result?.isReliable === true,
       languages: Array.isArray(result?.languages) ? result.languages : [],
+      apiError,
     };
   }
 
@@ -50,6 +66,8 @@ function createMeasuredNativeDetector() {
       uniqueSamples: uniqueSamples.size,
       totalMs: Number(totalMs.toFixed(2)),
       avgCallMs: rawCalls > 0 ? Number((totalMs / rawCalls).toFixed(3)) : 0,
+      errorCount,
+      errors,
     }),
   };
 }
@@ -57,7 +75,7 @@ function createMeasuredNativeDetector() {
 /**
  * Run real PageTranslationBridge discovery + NodesTranslator segmentation +
  * PageTranslationHelper.shouldTranslate() on one mounted HTML fixture,
- * and verify discovery accounting against all labeled DOM text units.
+ * and verify discovery completion and accounting against all labeled DOM text units.
  */
 async function discoverFixtureNodes(fixture) {
   fixtureHost.innerHTML = fixture.html;
@@ -66,6 +84,8 @@ async function discoverFixtureNodes(fixture) {
 
   const bridge = new PageTranslationBridge();
   const captured = [];
+  const sessionContext = { sessionId: `bench-${fixture.id}` };
+  let discoveryDrained = false;
   let resolveDrained;
   const drained = new Promise(resolve => { resolveDrained = resolve; });
 
@@ -78,13 +98,18 @@ async function discoverFixtureNodes(fixture) {
       showOriginalOnHover: false,
       attributesToTranslate: ['title', 'alt', 'placeholder'],
     },
-    async (trimmedText, score, context, node) => {
+    // Matches PageTranslationBridge contract:
+    // onTranslateCallback(trimmedText, sessionContext, score, node, isEligible)
+    async (trimmedText, callbackContext, score, node, isEligible) => {
+      const numericScore = typeof score === 'number' && Number.isFinite(score) ? score : null;
       const shouldTranslate = PageTranslationHelper.shouldTranslate(trimmedText);
       const annotation = resolveExpectedAnnotation(node, fixtureHost);
       const blockElement = findEnclosingBlock(node, fixtureHost);
       captured.push({
         text: trimmedText,
-        score,
+        callbackContextMatched: callbackContext === sessionContext,
+        score: numericScore,
+        hasIsEligible: typeof isEligible === 'function',
         nodeType: node?.nodeType ?? null,
         node,
         shouldTranslate,
@@ -96,12 +121,22 @@ async function discoverFixtureNodes(fixture) {
       // Return original text untouched — deterministic harness never calls a live provider.
       return trimmedText;
     },
-    { sessionId: `bench-${fixture.id}` },
-    { onInitialDiscoveryDrained: () => resolveDrained?.() },
+    sessionContext,
+    {
+      onInitialDiscoveryDrained: () => {
+        discoveryDrained = true;
+        resolveDrained?.();
+      },
+    },
   );
 
   bridge.translate(fixtureHost);
-  await Promise.race([drained, new Promise(resolve => setTimeout(resolve, 250))]);
+  let timeoutId;
+  const timeoutPromise = new Promise(resolve => {
+    timeoutId = setTimeout(resolve, DISCOVERY_TIMEOUT_MS);
+  });
+  await Promise.race([drained, timeoutPromise]);
+  clearTimeout(timeoutId);
   await new Promise(resolve => setTimeout(resolve, 20));
   bridge.cleanup();
 
@@ -125,85 +160,145 @@ async function discoverFixtureNodes(fixture) {
     if (count > exp) unexpectedUnits.push({ text, expected: exp, discovered: count });
   }
 
+  const invalidCallbackCount = captured.filter(
+    item => !item.callbackContextMatched || typeof item.score !== 'number',
+  ).length;
+
   return {
     captured,
     discoveryAudit: {
+      discoveryDrained,
+      discoveryTimedOut: !discoveryDrained,
       totalDomUnits: expectedDomUnits.length,
       excludedNotranslateUnits: expectedDomUnits.length - expectedBridgeUnits.length,
       expectedBridgeUnits: expectedBridgeUnits.length,
       discoveredUnits: captured.length,
       missingUnits,
       unexpectedUnits,
-      allAccountedFor: missingUnits.length === 0 && unexpectedUnits.length === 0,
+      invalidCallbackCount,
+      allAccountedFor:
+        discoveryDrained
+        && missingUnits.length === 0
+        && unexpectedUnits.length === 0
+        && invalidCallbackCount === 0,
     },
   };
 }
 
 /**
- * Verify actual PageTranslationScheduler enqueue + fluid-filter + batch dispatch
- * behavior (without live network requests).
+ * Exercise the REAL PageTranslationScheduler._executeBatchRequest path and
+ * capture outgoing PAGE_TRANSLATE_BATCH messages at the browser.runtime.sendMessage
+ * boundary, returning deterministic mock responses.
  */
 async function verifySchedulerDispatch(fixture, discoveredNodes) {
   const scheduler = new PageTranslationScheduler();
   const sessionId = `sched-${fixture.id}`;
   const sessionContext = { sessionId };
-  const dispatchedBatches = [];
+  const capturedMessages = [];
+  const originalSendMessage = browser.runtime.sendMessage;
 
-  scheduler.setSettings({
-    targetLanguage: fixture.targetLanguage,
-    translationApi: 'google-v2',
-    lazyLoading: false,
-    translateAfterScrollStop: false,
-    maxConcurrentFlushes: 1,
-    poolDelay: 0,
-  });
-  scheduler.setTranslationState(true, sessionId, sessionContext);
-
-  scheduler._getBatchConfig = async () => ({
-    providerRegistryId: 'google-v2',
-    targetLanguage: fixture.targetLanguage,
-    chunkSize: 250,
-    maxChars: 4000,
-    isAI: false,
-    lazyLoading: false,
-  });
-
-  scheduler._executeBatchRequest = async (batch, config) => {
-    dispatchedBatches.push({
-      itemCount: batch.length,
-      texts: batch.map(item => item.text),
-      sourceLanguage: AUTO_DETECT_VALUE,
-      targetLanguage: config.targetLanguage,
-      scriptFlags: batch.map(item => item.matchesTargetScript),
-      scriptPure: new Set(batch.map(item => item.matchesTargetScript)).size <= 1,
-    });
-    batch.forEach(item => scheduler._resolveItem(item, item.text, 'translated'));
+  browser.runtime.sendMessage = async (message) => {
+    if (message?.action === MessageActions.PAGE_TRANSLATE_BATCH) {
+      let parsedItems = [];
+      let payloadParseError = null;
+      try {
+        parsedItems = JSON.parse(message.data?.text ?? '[]');
+      } catch (error) {
+        payloadParseError = error?.message || String(error);
+      }
+      capturedMessages.push({
+        action: message.action,
+        sourceLanguage: message.data?.sourceLanguage ?? null,
+        targetLanguage: message.data?.targetLanguage ?? null,
+        mode: message.data?.mode ?? null,
+        itemCount: Array.isArray(parsedItems) ? parsedItems.length : 0,
+        texts: Array.isArray(parsedItems) ? parsedItems.map(item => item.text) : [],
+        payloadParseError,
+      });
+      return {
+        success: true,
+        translatedText: JSON.stringify(
+          (Array.isArray(parsedItems) ? parsedItems : []).map(({ id, text }) => ({ id, text })),
+        ),
+      };
+    }
+    return { success: true };
   };
 
-  const enqueuePromises = discoveredNodes.map(item =>
-    scheduler.enqueue(item.text, sessionContext, item.score || 1, item.node),
-  );
-  const expectedEnqueued = discoveredNodes.filter(item => item.shouldTranslate).length;
-  await scheduler.flush();
-  await Promise.all(enqueuePromises);
-  scheduler.stop('completed');
+  let thrownError = null;
+  try {
+    scheduler.setSettings({
+      targetLanguage: fixture.targetLanguage,
+      translationApi: 'google-v2',
+      lazyLoading: false,
+      translateAfterScrollStop: false,
+      maxConcurrentFlushes: 1,
+      poolDelay: 0,
+    });
+    scheduler.setTranslationState(true, sessionId, sessionContext);
 
-  const dispatchedItems = dispatchedBatches.reduce((sum, b) => sum + b.itemCount, 0);
-  const allBatchesScriptPure = dispatchedBatches.every(b => b.scriptPure);
-  const allBatchesAutoSource = dispatchedBatches.every(b => b.sourceLanguage === AUTO_DETECT_VALUE);
+    scheduler._getBatchConfig = async () => ({
+      providerRegistryId: 'google-v2',
+      targetLanguage: fixture.targetLanguage,
+      chunkSize: 250,
+      maxChars: 4000,
+      isAI: false,
+      lazyLoading: false,
+    });
+
+    const enqueuePromises = discoveredNodes.map(item =>
+      scheduler.enqueue(item.text, sessionContext, item.score, item.node),
+    );
+    await scheduler.flush();
+    const settlements = await Promise.all(enqueuePromises);
+    for (const settlement of settlements) {
+      if (settlement && settlement.__pageTranslationSettlement === true) {
+        settlement.settle('accepted');
+      }
+    }
+    scheduler.stop('completed');
+  } catch (error) {
+    thrownError = error?.message || String(error);
+  } finally {
+    browser.runtime.sendMessage = originalSendMessage;
+  }
+
+  const expectedTexts = discoveredNodes.filter(item => item.shouldTranslate).map(item => item.text);
+  const expectedEnqueued = expectedTexts.length;
+  const dispatchedTexts = capturedMessages.flatMap(m => m.texts);
+  const dispatchedItems = capturedMessages.reduce((sum, m) => sum + m.itemCount, 0);
+  const allBatchesAutoSource = capturedMessages.every(m => m.sourceLanguage === AUTO_DETECT_VALUE);
+  const allBatchesTargetMatch = capturedMessages.every(m => m.targetLanguage === fixture.targetLanguage);
+  const allBatchesPageMode = capturedMessages.every(m => m.mode === TranslationMode.Page);
+  const noParseErrors = capturedMessages.every(m => !m.payloadParseError);
+
+  const expectedSorted = [...expectedTexts].sort();
+  const dispatchedSorted = [...dispatchedTexts].sort();
+  const payloadsMatchExpected =
+    expectedSorted.length === dispatchedSorted.length
+    && expectedSorted.every((t, i) => t === dispatchedSorted[i]);
 
   return {
+    usedRealExecuteBatchRequest: true,
     expectedEnqueued,
     enqueuedCount: scheduler.totalTasks,
     dispatchedItems,
-    batchCount: dispatchedBatches.length,
-    allBatchesScriptPure,
+    batchCount: capturedMessages.length,
     allBatchesAutoSource,
+    allBatchesTargetMatch,
+    allBatchesPageMode,
+    noParseErrors,
+    payloadsMatchExpected,
+    thrownError,
     passed:
-      scheduler.totalTasks === expectedEnqueued
+      !thrownError
+      && scheduler.totalTasks === expectedEnqueued
       && dispatchedItems === expectedEnqueued
-      && allBatchesScriptPure
-      && allBatchesAutoSource,
+      && allBatchesAutoSource
+      && allBatchesTargetMatch
+      && allBatchesPageMode
+      && noParseErrors
+      && payloadsMatchExpected,
   };
 }
 
@@ -295,6 +390,7 @@ async function runBenchmark() {
       nodes.push({
         text: item.text,
         length: item.text.length,
+        score: item.score,
         nodeType: item.nodeType,
         shouldTranslate: item.shouldTranslate,
         expect: item.expect,
@@ -322,7 +418,31 @@ async function runBenchmark() {
 
   fixtureHost.innerHTML = '';
   const pr553 = await verifyPr553();
+  const detectorStats = detector.getStats();
   const elapsedMs = Number((performance.now() - startedAt).toFixed(2));
+
+  const invalidReasons = [];
+  if (detectorStats.errorCount > 0) {
+    invalidReasons.push(`detector-api-errors:${detectorStats.errorCount}`);
+  }
+  for (const f of fixtureRecords) {
+    if (f.discoveryAudit.discoveryTimedOut) {
+      invalidReasons.push(`discovery-timeout:${f.id}`);
+    } else if (!f.discoveryAudit.allAccountedFor) {
+      invalidReasons.push(`discovery-accounting-failed:${f.id}`);
+    }
+    if (!f.schedulerVerification.passed) {
+      invalidReasons.push(`scheduler-verification-failed:${f.id}`);
+    }
+  }
+  for (const c of pr553) {
+    if (!c.passed) invalidReasons.push(`pr553-failed:${c.id}`);
+  }
+
+  const runValidity = {
+    valid: invalidReasons.length === 0,
+    invalidReasons,
+  };
 
   const capture = {
     schemaVersion: BENCHMARK_SCHEMA_VERSION,
@@ -331,7 +451,8 @@ async function runBenchmark() {
     browserVersion: null,
     executionContext: location.href,
     elapsedMs,
-    detectorStats: detector.getStats(),
+    detectorStats,
+    runValidity,
     policies: POLICY_IDS,
     deterministicResults: {
       fixtures: fixtureRecords,
@@ -348,9 +469,11 @@ async function runBenchmark() {
   outputEl.textContent = JSON.stringify({
     elapsedMs,
     fixtures: fixtureRecords.length,
+    valid: runValidity.valid,
+    invalidReasons,
     discoveryAllAccountedFor: fixtureRecords.every(f => f.discoveryAudit.allAccountedFor),
     schedulerAllPassed: fixtureRecords.every(f => f.schedulerVerification.passed),
-    detectorStats: capture.detectorStats,
+    detectorStats,
     pr553Passed: pr553.every(c => c.passed),
   }, null, 2);
   statusEl.textContent = 'Complete';

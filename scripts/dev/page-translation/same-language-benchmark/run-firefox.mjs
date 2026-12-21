@@ -127,6 +127,9 @@ try {
   await writeFile(capturePath, `${JSON.stringify(capture, null, 2)}\n`);
   await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
   await writeFile(reportPath.replace(/\.json$/u, '.md'), renderMarkdownReport(report));
+  if (!report.runValidity?.valid) {
+    throw new Error(`Firefox benchmark run invalidated: ${(report.runValidity?.invalidReasons || []).join('; ')}`);
+  }
   console.log(`Firefox benchmark complete: ${reportPath}`);
 } finally {
   try { if (requests && browsingContext) await requests.request('browsingContext.close', { context: browsingContext }); } catch { /* cleanup */ }
