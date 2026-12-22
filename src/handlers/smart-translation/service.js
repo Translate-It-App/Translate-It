@@ -1,6 +1,7 @@
 /**
  * Service orchestrator for Smart Translation Integration
  */
+import { writeClipboardText } from '@/utils/browser/clipboard.js';
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { isCancellationError } from "@/shared/error-management/ErrorMatcher.js";
 import NotificationManager from '@/core/managers/core/NotificationManager.js';
@@ -731,7 +732,7 @@ async function copyToClipboard(text, toastId, notifier, ownership = null, target
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)
     )) return;
-    await navigator.clipboard.writeText(text);
+    await writeClipboardText(text);
     if (ownership && (
       !isCurrentFieldTranslationRequest(ownership.target, ownership)
       || !isValidOwnedTarget(target)

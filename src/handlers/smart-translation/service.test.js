@@ -1157,6 +1157,40 @@ describe('translateFieldViaSmartHandler translation ownership', () => {
     expect(mocks.pendingTranslationData.get(target)).toBeUndefined();
   });
 
+  it.each([true, false])('reports the actual copy result without the Clipboard API (copied: %s)', async (copied) => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const execCommand = vi.fn(() => {
+      expect(document.activeElement.value).toBe('translated text');
+      return copied;
+    });
+    const previous = Object.getOwnPropertyDescriptor(document, 'execCommand');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand });
+    try {
+      mocks.determineReplaceMode.mockResolvedValue(false);
+      target.focus();
+      target.setSelectionRange(1, 4);
+      const result = translateFieldViaSmartHandler({ text: 'hello', target });
+      if (copied) await expect(result).resolves.toBeUndefined();
+      else await expect(result).resolves.toMatchObject({ success: false, notificationHandled: true });
+      expect(execCommand).toHaveBeenCalledExactlyOnceWith('copy');
+      expect(document.activeElement).toBe(target);
+      expect(target.value).toBe('original text');
+      expect([target.selectionStart, target.selectionEnd]).toEqual([1, 4]);
+      expect(mocks.update).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+        expect.objectContaining({ type: copied ? 'success' : 'error' }));
+      if (!copied) {
+        expect(mocks.update).not.toHaveBeenCalledWith(expect.anything(), expect.anything(),
+          expect.objectContaining({ type: 'success' }));
+      }
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else delete navigator.clipboard;
+      if (previous) Object.defineProperty(document, 'execCommand', previous);
+      else delete document.execCommand;
+    }
+  });
+
   it('completes successful clipboard application', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {

@@ -1,6 +1,7 @@
 // src/composables/actions/useCopyAction.js
 // Unified copy action composable
 
+import { copyTextFallback, writeClipboardText } from '@/utils/browser/clipboard.js'
 import { ref } from 'vue'
 import { getScopedLogger } from '@/shared/logging/logger.js'
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js'
@@ -37,70 +38,16 @@ export function useCopyAction() {
     copyError.value = null
 
     try {
-      // Primary method: Clipboard API
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text)
-        logger.debug('[useCopyAction] Text copied via Clipboard API')
-      } else {
-        // Fallback method: document.execCommand
-        await copyTextFallback(text)
-        logger.debug('[useCopyAction] Text copied via fallback method')
-      }
-
+      await writeClipboardText(text)
       lastCopiedText.value = text
       return true
-
     } catch (error) {
       logger.error('[useCopyAction] Copy failed:', error)
       copyError.value = error
-      
-      // Try fallback if primary method failed
-      try {
-        await copyTextFallback(text)
-        logger.debug('[useCopyAction] Text copied via fallback after primary failure')
-        lastCopiedText.value = text
-        return true
-      } catch (fallbackError) {
-        logger.error('[useCopyAction] Fallback copy also failed:', fallbackError)
-        copyError.value = fallbackError
-        return false
-      }
+      return false
     } finally {
       isCopying.value = false
     }
-  }
-
-  /**
-   * Fallback copy method using document.execCommand
-   * @param {string} text - Text to copy
-   */
-  const copyTextFallback = (text) => {
-    return new Promise((resolve, reject) => {
-      try {
-        // Create temporary textarea
-        const textarea = document.createElement('textarea')
-        textarea.value = text
-        textarea.style.position = 'fixed'
-        textarea.style.opacity = '0'
-        textarea.style.pointerEvents = 'none'
-        
-        document.body.appendChild(textarea)
-        textarea.select()
-        textarea.setSelectionRange(0, 99999) // For mobile devices
-
-        // Execute copy command
-        const successful = document.execCommand('copy')
-        document.body.removeChild(textarea)
-
-        if (successful) {
-          resolve()
-        } else {
-          reject(new Error('execCommand copy failed'))
-        }
-      } catch (error) {
-        reject(error)
-      }
-    })
   }
 
   /**
@@ -155,7 +102,7 @@ export function useCopyAction() {
     // Methods
     copyText,
     copyWithFeedback,
-    copyTextFallback,
+    copyTextFallback: async (text) => copyTextFallback(text),
     getLastCopiedText,
     clearCopyState,
     isCopySupported

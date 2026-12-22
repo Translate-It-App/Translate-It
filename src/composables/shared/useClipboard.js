@@ -1,5 +1,6 @@
 // src/composables/useClipboard.js
 // Vue composable for clipboard functionality in sidepanel
+import { writeClipboardText } from '@/utils/browser/clipboard.js';
 import { ref, onMounted, onUnmounted } from "vue";
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
@@ -17,7 +18,8 @@ export function useClipboard() {
     if (!text) return false;
 
     try {
-      await navigator.clipboard.writeText(text);
+      await writeClipboardText(text);
+      clipboardError.value = "";
       if (feedbackCallback) {
         feedbackCallback("success");
       }
