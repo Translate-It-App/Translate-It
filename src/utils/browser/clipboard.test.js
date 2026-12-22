@@ -10,6 +10,7 @@ describe('writeClipboardText', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     if (originalCommand) Object.defineProperty(document, 'execCommand', originalCommand);
     else delete document.execCommand;
@@ -120,5 +121,130 @@ describe('writeClipboardText', () => {
     expect(document.execCommand).toHaveBeenCalledTimes(1);
     expect(window.getSelection().toString()).toBe('original');
     expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it.each([
+    ['backward', 8, 2],
+    ['forward', 2, 8],
+  ])('preserves %s contenteditable selection direction', async (_direction, anchorOffset, focusOffset) => {
+    const editor = document.body.appendChild(document.createElement('div'));
+    editor.contentEditable = 'true';
+    const text = editor.appendChild(document.createTextNode('original text'));
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(text, anchorOffset, text, focusOffset);
+    document.execCommand = vi.fn(() => true);
+
+    await writeClipboardText('hello');
+
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(anchorOffset);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(focusOffset);
+  });
+
+  it('restores a backward selection when copying fails', async () => {
+    const editor = document.body.appendChild(document.createElement('div'));
+    editor.contentEditable = 'true';
+    const text = editor.appendChild(document.createTextNode('original text'));
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(text, 8, text, 2);
+    const blocked = new Error('blocked');
+    document.execCommand = vi.fn(() => { throw blocked; });
+
+    await expect(writeClipboardText('hello')).rejects.toBe(blocked);
+
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(8);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(2);
+  });
+
+  it.each([
+    ['detached', text => text.remove()],
+    ['invalidated', text => { text.data = 'x'; }],
+  ])('keeps copying when a contenteditable selection endpoint becomes %s', async (_case, invalidate) => {
+    const editor = document.body.appendChild(document.createElement('div'));
+    editor.contentEditable = 'true';
+    const text = editor.appendChild(document.createTextNode('original text'));
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(text, 8, text, 2);
+    document.execCommand = vi.fn(() => {
+      invalidate(text);
+      return true;
+    });
+
+    await expect(writeClipboardText('hello')).resolves.toBeUndefined();
+    expect(document.querySelector('textarea')).toBeNull();
+  });
+
+  it.each([true, false])('recovers the saved range when extend throws (copied: %s)', async (copied) => {
+    const text = document.body.appendChild(document.createTextNode('original text'));
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(text, 8, text, 2);
+    const saved = selection.getRangeAt(0);
+    const extend = vi.fn(() => {
+      throw new Error('extend failed');
+    });
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      rangeCount: 1,
+      anchorNode: text,
+      anchorOffset: 8,
+      focusNode: text,
+      focusOffset: 2,
+      getRangeAt: () => saved,
+      removeAllRanges: selection.removeAllRanges.bind(selection),
+      addRange: selection.addRange.bind(selection),
+      collapse: selection.collapse.bind(selection),
+      extend,
+    });
+    const blocked = new Error('copy blocked');
+    document.execCommand = vi.fn(() => {
+      if (!copied) throw blocked;
+      return true;
+    });
+
+    const result = writeClipboardText('hello');
+    if (copied) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toBe(blocked);
+
+    expect(extend).toHaveBeenCalledWith(text, 2);
+    expect(selection.getRangeAt(0)).toBe(saved);
+    expect(selection.toString()).toBe('iginal');
+  });
+
+  it('restores every saved range without attempting single-range restoration', async () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    const firstText = root.appendChild(document.createTextNode('first selection'));
+    root.appendChild(document.createTextNode(' between '));
+    const secondText = root.appendChild(document.createTextNode('second selection'));
+    const first = document.createRange();
+    first.setStart(firstText, 0);
+    first.setEnd(firstText, firstText.length);
+    const second = document.createRange();
+    second.setStart(secondText, 0);
+    second.setEnd(secondText, secondText.length);
+    // Simulate multi-range support; the test DOM only stores one range.
+    const ranges = [first, second];
+    const selection = {
+      get rangeCount() { return ranges.length; },
+      anchorNode: secondText,
+      anchorOffset: 0,
+      focusNode: secondText,
+      focusOffset: secondText.length,
+      getRangeAt: index => ranges[index],
+      removeAllRanges: () => { ranges.length = 0; },
+      addRange: range => ranges.push(range),
+      setBaseAndExtent: vi.fn(),
+    };
+    vi.spyOn(window, 'getSelection').mockReturnValue(selection);
+    document.execCommand = vi.fn(() => {
+      selection.removeAllRanges();
+      return true;
+    });
+
+    await writeClipboardText('hello');
+
+    expect(ranges).toEqual([first, second]);
+    expect(selection.setBaseAndExtent).not.toHaveBeenCalled();
   });
 });
