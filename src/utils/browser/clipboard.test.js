@@ -142,6 +142,30 @@ describe('writeClipboardText', () => {
     expect(selection.focusOffset).toBe(focusOffset);
   });
 
+  it.each([
+    ['backward', 8, 2],
+    ['forward', 2, 8],
+  ])('preserves a %s selection when text is inserted before it during copy', async (_direction, anchorOffset, focusOffset) => {
+    const editor = document.body.appendChild(document.createElement('div'));
+    editor.contentEditable = 'true';
+    const text = editor.appendChild(document.createTextNode('original text'));
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(text, anchorOffset, text, focusOffset);
+    const prefix = 'new ';
+    document.execCommand = vi.fn(() => {
+      text.insertData(0, prefix);
+      return true;
+    });
+
+    await writeClipboardText('hello');
+
+    expect(selection.toString()).toBe('iginal');
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(anchorOffset + prefix.length);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(focusOffset + prefix.length);
+  });
+
   it('restores a backward selection when copying fails', async () => {
     const editor = document.body.appendChild(document.createElement('div'));
     editor.contentEditable = 'true';

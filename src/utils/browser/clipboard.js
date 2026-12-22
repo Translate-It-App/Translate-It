@@ -21,9 +21,9 @@ export function copyTextFallback(text) {
   for (let i = 0; i < selection?.rangeCount; i++) {
     ranges.push(selection.getRangeAt(i));
   }
-  const selectionDirection = selection?.anchorNode && selection?.focusNode
-    ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]
-    : null;
+  const [range] = ranges;
+  const backward = ranges.length === 1 && !range.collapsed
+    && selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
 
   const textarea = document.createElement('textarea');
   textarea.value = text;
@@ -48,25 +48,20 @@ export function copyTextFallback(text) {
       } else if (ranges.length && ranges.every(range => range.commonAncestorContainer.isConnected)) {
         selection.removeAllRanges();
         for (const range of ranges) selection.addRange(range);
-        if (ranges.length === 1 && selectionDirection) {
-          const [anchor, anchorOffset, focus, focusOffset] = selectionDirection;
-          const validOffset = (node, offset) => node.isConnected
-            && Number.isInteger(offset)
-            && offset >= 0
-            && offset <= (node.nodeType === Node.TEXT_NODE ? node.length : node.childNodes.length);
-          if (validOffset(anchor, anchorOffset) && validOffset(focus, focusOffset)) {
-            try {
-              if (selection.setBaseAndExtent) {
-                selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
-              } else {
-                selection.collapse(anchor, anchorOffset);
-                selection.extend(focus, focusOffset);
-              }
-            } catch {
-              // collapse() may have replaced the restored range before extend() failed.
-              selection.removeAllRanges();
-              selection.addRange(ranges[0]);
+        if (backward && !range.collapsed) {
+          // Live range boundaries track changes made by page handlers during copy.
+          const { endContainer, endOffset, startContainer, startOffset } = range;
+          try {
+            if (selection.setBaseAndExtent) {
+              selection.setBaseAndExtent(endContainer, endOffset, startContainer, startOffset);
+            } else {
+              selection.collapse(endContainer, endOffset);
+              selection.extend(startContainer, startOffset);
             }
+          } catch {
+            // collapse() may have replaced the restored range before extend() failed.
+            selection.removeAllRanges();
+            selection.addRange(range);
           }
         }
       }
