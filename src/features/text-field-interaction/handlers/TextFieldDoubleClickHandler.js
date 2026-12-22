@@ -106,9 +106,6 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       // Setup typing detection listeners for text replacement scenarios
       this.setupTypingDetectionListeners();
 
-      // Setup postMessage listener for iframe requests
-      this.setupPostMessageListener();
-
       // Setup mouse tracking for iframe position conversion
       this.positionCalculator.setupMouseTracking();
 
@@ -149,12 +146,6 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
       // Clean up typing listeners
       this._cleanupAllTypingListeners();
 
-      // Manually cleanup postMessage listener
-      if (this.postMessageHandler) {
-        window.removeEventListener('message', this.postMessageHandler);
-        this.postMessageHandler = null;
-      }
-
       // Cleanup position calculator
       this.positionCalculator.cleanup();
 
@@ -168,10 +159,6 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     } catch (error) {
       logger.error('Error deactivating TextFieldDoubleClickHandler:', error);
       try {
-        if (this.postMessageHandler) {
-          window.removeEventListener('message', this.postMessageHandler);
-          this.postMessageHandler = null;
-        }
         this.positionCalculator.cleanup();
         this.cleanup();
         this.isActive = false;
@@ -241,47 +228,6 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
     this.typingDetection.originalSelection = null;
 
     logger.debug('Text field typing detection cleaned up');
-  }
-
-  setupPostMessageListener() {
-    try {
-      // Listen for postMessage from iframes
-      this.postMessageHandler = (event) => {
-        const messageType = event.data?.type;
-
-        // Only handle messages from same origin or trusted origins
-        if (messageType === IFRAME_CONFIG.MESSAGE_TYPES.SHOW_TRANSLATION_ICON) {
-          logger.info('TextFieldDoubleClickHandler: Received showTranslationIcon message from iframe', {
-            frameId: event.data.frameId,
-            text: event.data.text?.substring(0, 30) + '...',
-            origin: event.origin
-          });
-
-          // Process the iframe request using our own showTranslationUI
-          this.showTranslationUI(event.data.text, event.data.position);
-        }
-
-        // Handle iframe position calculation requests (only in main document)
-        if (messageType === IFRAME_CONFIG.MESSAGE_TYPES.CALCULATE_IFRAME_POSITION && window === window.top) {
-          this.positionCalculator.handleIframePositionRequest(event);
-        }
-
-        // Handle position calculation responses (only in iframes)
-        if (messageType === IFRAME_CONFIG.MESSAGE_TYPES.IFRAME_POSITION_CALCULATED && window !== window.top) {
-          this.positionCalculator.handlePositionCalculationResponse(event);
-        }
-      };
-
-      window.addEventListener('message', this.postMessageHandler);
-      this.trackResource('postMessageHandler', () => {
-        window.removeEventListener('message', this.postMessageHandler);
-      });
-
-      logger.debug('TextFieldDoubleClickHandler: PostMessage listener setup complete');
-
-    } catch (error) {
-      logger.error('Failed to setup postMessage listener:', error);
-    }
   }
 
   
@@ -896,13 +842,7 @@ export class TextFieldDoubleClickHandler extends ResourceTracker {
         frameId: ConfigUtils.generateFrameId(),
         selectedText: selectedText,
         position: position,
-        timestamp: Date.now(),
-        // Include text field info for typing detection
-        textFieldInfo: actualTextField ? {
-          tagName: actualTextField.tagName,
-          id: actualTextField.id,
-          className: actualTextField.className
-        } : null
+        timestamp: Date.now()
       };
 
       if (window.parent !== window &&

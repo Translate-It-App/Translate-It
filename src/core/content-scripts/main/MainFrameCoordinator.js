@@ -2,15 +2,22 @@
  * MainFrameCoordinator.js
  * Handles cross-frame communication and synchronization between the main frame and iframes.
  */
-import { pageEventBus } from '@/core/PageEventBus.js';
+import { pageEventBus, WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
 import browser from 'webextension-polyfill';
 import { reconstructTranslationError, isStructuredTranslationError } from '@/shared/messaging/core/MessagingCore.js';
+import { isDescendantFrame } from '@/utils/messaging/frameSource.js';
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.IFRAME, 'MainFrameCoordinator');
 const MOUSE_HOVER_TRANSLATION_ERROR = 'MOUSE_HOVER_TRANSLATION_ERROR';
 const HOVER_EVENT_TYPES = new Set(['MOUSE_HOVER_TRANSLATION_READY', MOUSE_HOVER_TRANSLATION_ERROR, 'MOUSE_HOVER_HIDE_TOOLTIP']);
+// The only iframe messages that may reach the page event bus.
+const IFRAME_BUS_EVENTS = new Set([
+  'TRANSLATE_IT_IFRAME_CLICK_DETECTED',
+  'TRANSLATE_IT_TEXT_SELECTION_DETECTED',
+  WINDOWS_MANAGER_EVENTS.ELEMENT_TRANSLATIONS_AVAILABLE,
+]);
 const HOVER_FEEDBACK_EVENTS = new Map([
   ['MOUSE_HOVER_TOOLTIP_POINTER_ENTER', 'enter'],
   ['MOUSE_HOVER_TOOLTIP_POINTER_LEAVE', 'leave'],
@@ -108,35 +115,16 @@ export class MainFrameCoordinator {
         return;
       }
 
-      // Process unrelated messages from our own lite-iframes.
-      if (event.data?.source === 'translate-it-iframe') {
-        const { data } = event.data;
+      // The remaining reports only name an event, so nothing else is passed on.
+      if (event.data?.source !== 'translate-it-iframe' || !IFRAME_BUS_EVENTS.has(type)) return;
+      if (!isDescendantFrame(event.source)) return;
 
-        // Forward other events to the local PageEventBus
-        if (type && pageEventBus) {
-          if (type?.startsWith('MOUSE_HOVER_')) return;
-          const eventData = normalizeHoverErrorData(type, data);
+      pageEventBus.emit(type);
 
-          // Special handling for positions from iframes:
-          // Transform iframe-relative coordinates to top-frame coordinates
-          if (eventData && eventData.position && !eventData.position._isTransformed) {
-            const iframeElement = this._getIframeElement(event.source);
-            if (iframeElement) {
-              const rect = iframeElement.getBoundingClientRect();
-              eventData.position.x += rect.left;
-              eventData.position.y += rect.top;
-              eventData.position._isTransformed = true; // Avoid double transformation
-              
-              logger.debug(`Transformed iframe position for ${type}:`, eventData.position);
-            }
-          }
-          
-          pageEventBus.emit(type, eventData);
-        }
+      // A click inside an iframe dismisses the UI in the main frame
+      if (type === 'TRANSLATE_IT_IFRAME_CLICK_DETECTED') {
+        window.windowsManagerInstance?.dismiss();
       }
-
-      // 2. Handle specific UI/Interaction signals from iframes
-      this.handleInteractionSignals(event.data);
     });
     for (const [eventType, state] of HOVER_FEEDBACK_EVENTS) {
       pageEventBus.on(eventType, detail => this._handleHoverFeedback(eventType, state, detail));
@@ -427,32 +415,4 @@ export class MainFrameCoordinator {
     }
     return null;
   }
-
-  /**
-   * Handles interaction-specific messages like selection and clicks.
-   * @param {Object} messageData - Data from the message event.
-   */
-  handleInteractionSignals(messageData) {
-    if (!messageData) return;
-
-    // Text selection detection (to show UI in main frame)
-    if (messageData.type === 'TRANSLATE_IT_TEXT_SELECTION_DETECTED') {
-      const { text } = messageData.data || {};
-      if (text && this.contentScriptCore) {
-        this.contentScriptCore.loadFeature('windowsManager').then(() => {
-          if (process.env.NODE_ENV === 'development') {
-            console.log('[MainFrameCoordinator] Showing UI for selection detected in iframe');
-          }
-        });
-      }
-    }
-
-    // Global click detection for UI dismissal
-    if (messageData.type === 'TRANSLATE_IT_IFRAME_CLICK_DETECTED') {
-      if (window.windowsManagerInstance) {
-        window.windowsManagerInstance.dismiss();
-      }
-    }
-  }
-
 }

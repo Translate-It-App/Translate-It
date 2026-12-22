@@ -8,11 +8,24 @@ import {
 import { SELECTION_EVENTS } from "@/features/text-selection/events/SelectionEvents.js";
 import { WindowsConfig } from "../core/WindowsConfig.js";
 import { state as globalState } from "@/shared/config/config.js";
-import settingsManager from "@/shared/managers/SettingsManager.js";
 import { adjustForDirectChild } from "../crossframe/coordinateUtils.js";
 import { getTextSelectionWindowRelay } from "../crossframe/TextSelectionWindowRelay.js";
 import { getSelectionWindowErrorPresentation } from "../display/SelectionWindowErrorPresenter.js";
 import ExtensionContextManager from "@/core/extensionContext.js";
+
+// What an iframe sends with a selection request. Nothing else is passed on.
+const SELECTION_OPTIONS = [
+  "ctrlPressed",
+  "shiftPressed",
+  "selectionInteractionId",
+  "pendingDisplayRestore",
+  "selectionContinuationToken",
+  "displayInteraction",
+];
+const SELECTION_POINT = ["x", "y", "_isViewportRelative"];
+
+const pickFields = (source, fields) =>
+  Object.fromEntries(fields.map((field) => [field, source?.[field]]));
 
 const isSelectionSubmissionAllowed = async (callback) => {
   if (typeof callback !== "function") return true;
@@ -45,8 +58,6 @@ export class EventCoordinator {
   setup() {
     this.crossFrameManager.setEventHandlers({
       onOutsideClick: this._handleCrossFrameOutsideClick.bind(this),
-      onWindowCreationRequest: this._handleWindowCreationRequest.bind(this),
-      onWindowCreatedResponse: this._handleWindowCreatedResponse.bind(this),
     });
 
     if (window === window.top) {
@@ -836,128 +847,24 @@ export class EventCoordinator {
   }
 
   /**
-   * Handle window creation request from iframe
-   */
-  async _handleWindowCreationRequest(data) {
-    if (!this.crossFrameManager.isTopFrame) return;
-
-    try {
-      let adjustedPosition = { ...data.position };
-      // Note: positionCalculator logic was removed from WM but kept in sub-modules if needed
-      // Here it seems we need it for iframe support
-
-      const windowId = `translation-window-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-      this.state.clearTranslationHistory();
-      this.state.setWindowLanguagePair?.({
-        sourceLanguage: "auto",
-        targetLanguage: settingsManager.get("TARGET_LANGUAGE", "fa"),
-      });
-      this.state.setActiveWindowId(windowId);
-      this.state.setInitialLoadingWindow?.(windowId);
-
-      WindowsManagerEvents.showWindow({
-        id: windowId,
-        selectedText: data.selectedText,
-        position: adjustedPosition,
-        mode: "window",
-        initialSize: "small",
-        isLoading: true,
-      });
-
-      this.state.setOriginalText(data.selectedText);
-      this.state.setTranslationCancelled(false);
-      this.state.setIconMode(false);
-      this.state.setVisible(true);
-
-      this.facade
-        ._startTranslationProcess(data.selectedText, windowId)
-        .then((result) => {
-          if (result && (!this.facade._isCurrentTranslation || this.facade._isCurrentTranslation(result._requestId))) {
-            WindowsManagerEvents.updateWindow(windowId, {
-              initialSize: "normal",
-              isLoading: false,
-              initialTranslatedText: result.translatedText,
-              sourceLanguage: result.sourceLanguage || "auto",
-              requestedSourceLanguage: result.requestedSourceLanguage || "auto",
-              detectedSourceLanguage: result.providerDetectedSourceLanguage || result.sourceLanguage,
-              providerDetectedSourceLanguage: result.providerDetectedSourceLanguage || null,
-              targetLanguage: result.targetLanguage,
-              requestedTargetLanguage: result.requestedTargetLanguage || result.targetLanguage,
-              provider: result.provider,
-              ...this.facade._historyUpdate?.(this.state.translationHistory?.[this.state.historyIndex]),
-            });
-            this.state.clearInitialLoadingWindow?.(windowId);
-          }
-        })
-        .catch(async (error) => {
-          if (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId)) return;
-          if (ExtensionContextManager.isContextError(error)) {
-            ExtensionContextManager.handleContextError(error, "windows-translation", { notifyUser: true });
-          }
-          const presentation = await getSelectionWindowErrorPresentation(
-            error,
-            "windows-translation",
-            this.errorHandler,
-          );
-          if (!presentation || (this.facade._isCurrentTranslation && !this.facade._isCurrentTranslation(error._requestId))) return;
-
-          const { errorInfo } = presentation;
-          WindowsManagerEvents.updateWindow(windowId, {
-            initialSize: "normal",
-            isLoading: false,
-            isStreaming: false,
-            isError: true,
-            errorType: errorInfo.type,
-            initialTranslatedText: errorInfo.message,
-          });
-          this.state.clearInitialLoadingWindow?.(windowId);
-        });
-
-      this.crossFrameManager.notifyWindowCreated(data.frameId, true, windowId);
-    } catch (error) {
-      this.crossFrameManager.notifyWindowCreated(
-        data.frameId,
-        false,
-        null,
-        error.message,
-      );
-    }
-  }
-
-  /**
-   * Handle window creation response for iframe
-   */
-  _handleWindowCreatedResponse(data) {
-    if (this.crossFrameManager.isTopFrame) return;
-    if (data.success) {
-      this.state.setVisible(true);
-      this.state.mainDocumentWindowId = data.windowId;
-      this.clickManager.addOutsideClickListener();
-    }
-  }
-
-  /**
    * Handle text selection window request from an iframe (single-owner sink).
-   * Position is adjusted for the direct child iframe offset. When the sender is
-   * not a direct child, the raw position is passed through unchanged (legacy
-   * behavior preserved).
+   * Position is adjusted for the direct child iframe offset. When no iframe
+   * element matches the sender, the point is passed through without an offset
+   * (legacy behavior preserved).
    */
   async _handleTextSelectionWindowRequest(data, sourceWindow, canSubmitSelection) {
     if (!this.crossFrameManager.isTopFrame) return false;
 
     try {
-      const adjustedPosition = data.position === null
-        ? null
-        : adjustForDirectChild(sourceWindow, data.position) ?? { ...data.position };
-      const adjustedToolbarPosition = data.toolbarPosition
-        ? adjustForDirectChild(sourceWindow, data.toolbarPosition) ?? data.toolbarPosition
-        : null;
-      const selectionOptions = { ...data.options };
-      delete selectionOptions.canSubmitSelection;
+      const adjustPoint = (position) => {
+        const point = pickFields(position, SELECTION_POINT);
+        return adjustForDirectChild(sourceWindow, point) ?? point;
+      };
+      const adjustedPosition = data.position === null ? null : adjustPoint(data.position);
+      const adjustedToolbarPosition = data.toolbarPosition ? adjustPoint(data.toolbarPosition) : null;
 
       await this.facade.show(data.selectedText, adjustedPosition, {
-        ...selectionOptions,
+        ...pickFields(data.options, SELECTION_OPTIONS),
         ...(canSubmitSelection ? { canSubmitSelection } : {}),
       }, adjustedToolbarPosition);
       if (!canSubmitSelection) return true;

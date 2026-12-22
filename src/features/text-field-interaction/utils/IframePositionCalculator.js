@@ -24,7 +24,6 @@ export class IframePositionCalculator {
     this.lastMouseEvent = null;
     this.trackedMousePosition = null;
     this.mouseTrackingEnabled = false;
-    this.pendingPositionRequests = new Map();
 
     // Configuration (can be overridden)
     this.config = {
@@ -476,165 +475,10 @@ export class IframePositionCalculator {
   }
 
   /**
-   * Find iframe element by frame ID (consolidated from multiple methods)
-   */
-  findIframeByFrameId(frameId) {
-    try {
-      // Method 1: Check IFrameManager registry
-      if (window.translateItFrameRegistry) {
-        const frameData = window.translateItFrameRegistry.get(frameId);
-        if (frameData?.element) {
-          return frameData.element;
-        }
-      }
-
-      // Method 2: Search all iframes
-      const iframes = document.querySelectorAll('iframe');
-      for (const iframe of iframes) {
-        // Try contentWindow access
-        try {
-          if (iframe.contentWindow?.frameId === frameId) {
-            return iframe;
-          }
-        } catch {
-          // Cross-origin iframe - skip
-        }
-
-        // Try dataset attribute
-        if (iframe.dataset.frameId === frameId) {
-          return iframe;
-        }
-      }
-
-      this.logger.debug('Could not find iframe with ID', { frameId });
-      return null;
-
-    } catch (error) {
-      this.logger.warn('Error finding iframe by ID:', error);
-      return null;
-    }
-  }
-
-  /**
-   * Handle position calculation request from iframe
-   */
-  handleIframePositionRequest(event) {
-    try {
-      const { frameId, clientPosition, elementInfo } = event.data;
-
-      this.logger.debug('Received position calculation request from iframe', {
-        frameId,
-        clientPosition,
-        elementInfo,
-      });
-
-      const iframeElement = this.findIframeByFrameId(frameId);
-      if (!iframeElement) {
-        this.logger.debug('Could not find iframe element', { frameId });
-        return;
-      }
-
-      const rect = iframeElement.getBoundingClientRect();
-      const calculatedPosition = {
-        x: clientPosition.x + rect.left,
-        y: clientPosition.y + rect.top + this.config.ICON_OFFSET_IFRAME,
-      };
-
-      // Send response back to iframe
-      const response = {
-        type: IFRAME_CONFIG.MESSAGE_TYPES.IFRAME_POSITION_CALCULATED,
-        frameId,
-        calculatedPosition,
-        timestamp: Date.now(),
-      };
-
-      event.source.postMessage(response, '*');
-
-      this.logger.debug('Sent calculated position back to iframe', {
-        frameId,
-        calculatedPosition,
-      });
-
-    } catch (error) {
-      this.logger.warn('Error handling iframe position request:', error);
-    }
-  }
-
-  /**
-   * Handle position calculation response from parent
-   */
-  handlePositionCalculationResponse(event) {
-    try {
-      const { frameId, calculatedPosition } = event.data;
-
-      this.logger.debug('Received position calculation response', {
-        frameId,
-        calculatedPosition,
-      });
-
-      const requestId = `${frameId}_${calculatedPosition.timestamp}`;
-      const pendingRequest = this.pendingPositionRequests.get(requestId);
-
-      if (pendingRequest) {
-        pendingRequest(calculatedPosition);
-        this.pendingPositionRequests.delete(requestId);
-        this.logger.debug('Processed pending position request', { requestId });
-      }
-
-    } catch (error) {
-      this.logger.warn('Error handling position calculation response:', error);
-    }
-  }
-
-  /**
-   * Request position calculation from parent document
-   */
-  requestPositionFromParent(position, callback) {
-    try {
-      const timestamp = Date.now();
-      const frameId = window.frameId || ConfigUtils.generateFrameId();
-
-      const message = {
-        type: IFRAME_CONFIG.MESSAGE_TYPES.CALCULATE_IFRAME_POSITION,
-        frameId,
-        clientPosition: {
-          x: position.x,
-          y: position.y,
-        },
-        elementInfo: this.lastMouseEvent ? {
-          x: this.lastMouseEvent.x,
-          y: this.lastMouseEvent.y,
-          timestamp: this.lastMouseEvent.timestamp,
-        } : null,
-        timestamp,
-      };
-
-      // Store callback for response
-      const requestId = `${frameId}_${timestamp}`;
-      this.pendingPositionRequests.set(requestId, callback);
-
-      // Set timeout to remove pending request
-      setTimeout(() => {
-        if (this.pendingPositionRequests.has(requestId)) {
-          this.pendingPositionRequests.delete(requestId);
-          this.logger.debug('Position request timed out', { requestId });
-        }
-      }, this.config.POSITION_REQUEST_TIMEOUT);
-
-      window.parent.postMessage(message, '*');
-      this.logger.debug('Sent position calculation request to parent', message);
-
-    } catch (error) {
-      this.logger.debug('Could not send position request to parent', { error: error.message });
-    }
-  }
-
-  /**
    * Clean up resources
    */
   cleanup() {
     this.disableMouseTracking();
-    this.pendingPositionRequests.clear();
     this.lastMouseEvent = null;
     this.trackedMousePosition = null;
   }
@@ -646,7 +490,6 @@ export class IframePositionCalculator {
     return {
       mouseTrackingEnabled: this.mouseTrackingEnabled,
       hasTrackedPosition: !!this.trackedMousePosition,
-      pendingRequestCount: this.pendingPositionRequests.size,
       lastMouseEvent: this.lastMouseEvent,
       trackedPosition: this.trackedMousePosition,
     };

@@ -5,6 +5,7 @@ import { BaseContentScriptCore } from './BaseContentScriptCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
 import { installDocumentIdentityProbe } from './DocumentIdentity.js';
 import { pageEventBus } from '@/core/PageEventBus.js';
+import { isParentFrame } from '@/utils/messaging/frameSource.js';
 
 /**
  * State source for Select Element in a frame that cannot load the full
@@ -184,7 +185,7 @@ export function IFrameContentScriptCore({ tinyFrame = false } = {}) {
       if (!this._iframeMessageListenersSetup) {
         this._iframeMessageListenersSetup = true;
         window.addEventListener('message', (event) => {
-          if (event.data?.type === 'translateit-activate-click-listeners') {
+          if (event.data?.type === 'translateit-activate-click-listeners' && isParentFrame(event.source)) {
             const handleInternalClick = () => {
               try {
                 window.top.postMessage({ type: 'TRANSLATE_IT_IFRAME_CLICK_DETECTED', source: 'translate-it-iframe' }, '*');

@@ -231,19 +231,7 @@ if (textSelectionHandler?.isActive) {
 
 ### IFrame Support
 
-```javascript
-// Cross-frame communication
-if (window !== window.top) {
-  // Send selection request to parent
-  const message = {
-    type: 'SELECTION_REQUEST',
-    text: selectedText,
-    position: position
-  };
-  window.parent.postMessage(message, '*');
-}
-
-```
+An iframe sends its selection to the parent frame with `getTextSelectionWindowRelay().postSelectionRequest()`. Each parent accepts the request only from a direct child frame, adds that frame's offset and passes it on until it reaches the top frame. See [Window Messages Between Frames](MessagingSystem.md#window-messages-between-frames).
 
 ## Error Handling
 

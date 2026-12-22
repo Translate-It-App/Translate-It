@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import browser from 'webextension-polyfill';
-import { pageEventBus } from '@/core/PageEventBus.js';
+import { pageEventBus, WINDOWS_MANAGER_EVENTS } from '@/core/PageEventBus.js';
 import { MainFrameCoordinator } from './MainFrameCoordinator.js';
 
 vi.mock('webextension-polyfill', () => ({ default: { runtime: { sendMessage: vi.fn() } } }));
@@ -76,11 +76,13 @@ describe('MainFrameCoordinator trusted hover relay', () => {
     coordinator = new MainFrameCoordinator(aggregator, MessageActions, null);
   });
 
-  const dispatchIframeEvent = (type, data) => {
-    window.dispatchEvent(new MessageEvent('message', {
-      data,
-      source: null
-    }));
+  const dispatchIframeEvent = (type, data, { parent = window, origin } = {}) => {
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    const source = iframe.contentWindow;
+    Object.defineProperty(source, 'parent', { value: parent });
+    window.dispatchEvent(new MessageEvent('message', { data, origin, source }));
+    iframe.remove();
     return emitSpy.mock.calls.at(-1);
   };
 
@@ -91,19 +93,67 @@ describe('MainFrameCoordinator trusted hover relay', () => {
     expect(emitSpy).not.toHaveBeenCalled();
   });
 
-  it('does not normalize unrelated iframe events', () => {
-    const data = {
-      error: 'legacy failure',
-      errorDetails: { message: 'structured detail', type: 'MODEL_NOT_FOUND' }
-    };
+  it.each([
+    'TRANSLATE_IT_IFRAME_CLICK_DETECTED',
+    'TRANSLATE_IT_TEXT_SELECTION_DETECTED',
+    WINDOWS_MANAGER_EVENTS.ELEMENT_TRANSLATIONS_AVAILABLE,
+  ])('puts the listed frame event %s on the page event bus without a payload', (type) => {
+    dispatchIframeEvent(type, { source: 'translate-it-iframe', type, data: { unlisted: 1 } });
+    expect(emitSpy.mock.calls.at(-1)).toEqual([type]);
+  });
 
-    dispatchIframeEvent('OTHER_IFRAME_EVENT', {
-      source: 'translate-it-iframe',
-      type: 'OTHER_IFRAME_EVENT',
-      data
+  it.each([
+    WINDOWS_MANAGER_EVENTS.SHOW_WINDOW,
+    'OTHER_IFRAME_EVENT',
+    undefined,
+    { nested: true },
+  ])('does not put the unlisted frame event %s on the page event bus', (type) => {
+    dispatchIframeEvent(type, { source: 'translate-it-iframe', type, data: {} });
+    expect(emitSpy).not.toHaveBeenCalled();
+  });
+
+  describe('interaction reports', () => {
+    const type = 'TRANSLATE_IT_IFRAME_CLICK_DETECTED';
+    const click = { source: 'translate-it-iframe', type };
+
+    beforeEach(() => {
+      window.windowsManagerInstance = { dismiss: vi.fn() };
     });
 
-    expect(emitSpy.mock.calls.at(-1)).toEqual(['OTHER_IFRAME_EVENT', data]);
+    afterEach(() => {
+      delete window.windowsManagerInstance;
+    });
+
+    it.each(['https://example.com', 'https://embedded.example', 'null'])('accepts an embedded frame with origin %s', (origin) => {
+      dispatchIframeEvent(type, click, { origin });
+      expect(window.windowsManagerInstance.dismiss).toHaveBeenCalled();
+      expect(emitSpy).toHaveBeenCalledWith(type);
+    });
+
+    it('accepts a nested frame', () => {
+      dispatchIframeEvent(type, click, { parent: { parent: window } });
+      expect(window.windowsManagerInstance.dismiss).toHaveBeenCalled();
+    });
+
+    it.each([
+      'TRANSLATE_IT_TEXT_SELECTION_DETECTED',
+      WINDOWS_MANAGER_EVENTS.ELEMENT_TRANSLATIONS_AVAILABLE,
+    ])('does not dismiss the window for %s', (otherType) => {
+      dispatchIframeEvent(otherType, { source: 'translate-it-iframe', type: otherType });
+      expect(window.windowsManagerInstance.dismiss).not.toHaveBeenCalled();
+    });
+
+    it('ignores a report without the iframe tag', () => {
+      dispatchIframeEvent(type, { type });
+      expect(window.windowsManagerInstance.dismiss).not.toHaveBeenCalled();
+    });
+
+    it('ignores the same origin outside the page and a missing sender', () => {
+      dispatchIframeEvent(type, click, { parent: null, origin: 'https://example.com' });
+      window.dispatchEvent(new MessageEvent('message', { data: click, source: null }));
+      expect(window.windowsManagerInstance.dismiss).not.toHaveBeenCalled();
+      expect(emitSpy).not.toHaveBeenCalled();
+    });
   });
 
   it('uses trusted READY plus its public position hint and rejects stale sibling events', () => {

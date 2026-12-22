@@ -56,8 +56,6 @@ export class CrossFrameManager {
   _setupHandlers() {
     this.messageRouter.setHandlers({
       onOutsideClick: this._handleOutsideClick.bind(this),
-      onWindowCreationRequest: this._handleWindowCreationRequest.bind(this),
-      onWindowCreatedResponse: this._handleWindowCreatedResponse.bind(this),
       onBroadcastStateChange: this._handleBroadcastStateChange.bind(this)
     });
   }
@@ -68,24 +66,6 @@ export class CrossFrameManager {
   _handleOutsideClick(event) {
     if (this.onOutsideClick) {
       this.onOutsideClick(event);
-    }
-  }
-
-  /**
-   * Handle window creation request
-   */
-  _handleWindowCreationRequest(data, sourceWindow) {
-    if (this.onWindowCreationRequest) {
-      this.onWindowCreationRequest(data, sourceWindow);
-    }
-  }
-
-  /**
-   * Handle window creation response
-   */
-  _handleWindowCreatedResponse(data) {
-    if (this.onWindowCreatedResponse) {
-      this.onWindowCreatedResponse(data);
     }
   }
 
@@ -337,32 +317,6 @@ export class CrossFrameManager {
   }
 
   /**
-   * Request window creation in main document (for iframes)
-   */
-  requestWindowCreation(selectedText, position) {
-    if (this.frameRegistry.isTopFrame) {
-      this.logger.warn('requestWindowCreation called from main document');
-      return;
-    }
-    
-    this.logger.info(`[CrossFrame] Window creation requested from iframe: ${this.frameRegistry.frameId}`);
-    this._logXF('Window creation request details', {
-      originalPosition: position,
-      frameId: this.frameRegistry.frameId,
-      textLength: selectedText?.length || 0
-    });
-    
-    this.messageRouter.requestWindowCreation(selectedText, position);
-  }
-
-  /**
-   * Notify iframe that window was created
-   */
-  notifyWindowCreated(frameId, success, windowId = null, error = null) {
-    this.messageRouter.notifyWindowCreated(frameId, success, windowId, error);
-  }
-
-  /**
    * Get iframe element by frame ID
    */
   getIframeByFrameId(frameId) {
@@ -374,8 +328,6 @@ export class CrossFrameManager {
    */
   setEventHandlers(handlers) {
     this.onOutsideClick = handlers.onOutsideClick;
-    this.onWindowCreationRequest = handlers.onWindowCreationRequest;
-    this.onWindowCreatedResponse = handlers.onWindowCreatedResponse;
   }
 
   /**
@@ -418,8 +370,6 @@ export class CrossFrameManager {
 
     // Clear handlers
     this.onOutsideClick = null;
-    this.onWindowCreationRequest = null;
-    this.onWindowCreatedResponse = null;
 
     this.logger.info('[CrossFrame] Cleanup completed');
   }

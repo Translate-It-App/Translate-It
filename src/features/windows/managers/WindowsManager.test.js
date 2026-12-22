@@ -84,7 +84,6 @@ vi.mock('@/features/windows/managers/crossframe/CrossFrameManager.js', () => ({
     this.setEventHandlers = vi.fn();
     this.messageRouter = { _broadcastToAllIframes: vi.fn() };
     this.isTopFrame = true;
-    this.notifyWindowCreated = vi.fn();
     this.getIframeByFrameId = vi.fn().mockReturnValue(null);
     return this;
   })
@@ -520,13 +519,6 @@ describe('WindowsManager', () => {
       await mockPageEventBus.emit('translation-window-speak', { text: 'hi', language: 'en', isSpeaking: true });
       const { TTSFactory } = await import('@/features/tts/TTSFactory.js');
       expect(TTSFactory._getInstance().speak).toHaveBeenCalledWith('hi', 'en');
-    });
-  });
-
-  describe('Cross-Frame', () => {
-    it('should handle window request', async () => {
-      await windowsManager._handleWindowCreationRequest({ selectedText: 'if', position: {x:0,y:0}, frameId: 'f1' });
-      expect(mockWindowsManagerEvents.showWindow).toHaveBeenCalled();
     });
   });
 });

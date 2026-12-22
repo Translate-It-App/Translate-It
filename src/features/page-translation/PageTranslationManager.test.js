@@ -165,7 +165,8 @@ vi.mock('@/core/PageEventBus.js', () => ({
     emit: vi.fn(),
     on: vi.fn(),
     off: vi.fn()
-  }
+  },
+  WINDOWS_MANAGER_EVENTS: { ELEMENT_TRANSLATIONS_AVAILABLE: 'element-translations-available' }
 }));
 
 vi.mock('@/utils/i18n/i18n.js', () => ({

@@ -50,7 +50,6 @@ export class WindowsState {
     // Context states
     this.iconClickContext = null;
     this.requestingFrameId = null;
-    this.mainDocumentWindowId = null;
     this.activeWindowId = null;
     this.initialLoadingWindowId = null;
     this.isProcessing = false;

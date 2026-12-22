@@ -5,6 +5,7 @@ import { ClickManager } from '@/features/windows/managers/interaction/ClickManag
 import { WindowsState } from '@/features/windows/managers/core/WindowsState.js';
 import { CrossFrameManager } from '@/features/windows/managers/crossframe/CrossFrameManager.js';
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
+import { isParentFrame } from '@/utils/messaging/frameSource.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.WINDOWS, 'WindowsManagerHandler');
 
@@ -62,16 +63,14 @@ export class WindowsManagerHandler extends ResourceTracker {
             // earlier generic relay that would lose its one-use token.
             if (event?.__translateItSelectionContinuationToken) return;
             // When click is detected in iframe, send message to parent
-            this.crossFrameManager.messageRouter.broadcastOutsideClick({
-              target: { tagName: 'DIV', className: '' }
-            });
+            this.crossFrameManager.messageRouter.broadcastOutsideClick();
           },
           onIconClick: null
         });
 
         // Listen for activation message from parent
         window.addEventListener('message', (event) => {
-          if (event.data?.type === 'translateit-activate-click-listeners') {
+          if (event.data?.type === 'translateit-activate-click-listeners' && isParentFrame(event.source)) {
             logger.debug('Received click activation message from parent');
             // Activate click listener in iframe
             this.clickManager.addOutsideClickListener();
