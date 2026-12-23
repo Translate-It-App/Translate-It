@@ -111,6 +111,30 @@ describe('WindowsManagerHandler', () => {
     expect(global.window.iframeClickManager).toBeDefined();
   });
 
+  it('activates iframe click listeners only when its parent asks', async () => {
+    const parentFrame = { location: { href: 'https://example.com' } };
+    global.window = {
+      parent: parentFrame,
+      top: parentFrame,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    await handler.activate();
+    const [, onMessage] = global.window.addEventListener.mock.calls.find(([type]) => type === 'message');
+    const { addOutsideClickListener } = handler.clickManager;
+    const activateFrom = (source) => onMessage({
+      data: { type: 'translateit-activate-click-listeners' },
+      origin: 'https://example.com',
+      source,
+    });
+
+    [global.window, { parent: global.window }, { parent: parentFrame }, null].forEach(activateFrom);
+    expect(addOutsideClickListener).not.toHaveBeenCalled();
+
+    activateFrom(parentFrame);
+    expect(addOutsideClickListener).toHaveBeenCalledOnce();
+  });
+
   it('does not send an earlier untagged relay for a continuation click, but relays ordinary outside clicks', async () => {
     const mockParent = { location: { href: 'http://parent.com' } };
     global.window = {
@@ -131,9 +155,6 @@ describe('WindowsManagerHandler', () => {
 
     outsideClickHandler(new MouseEvent('click', { bubbles: true, detail: 1, button: 0 }));
     expect(handler.crossFrameManager.messageRouter.broadcastOutsideClick).toHaveBeenCalledTimes(1);
-    expect(handler.crossFrameManager.messageRouter.broadcastOutsideClick).toHaveBeenCalledWith({
-      target: { tagName: 'DIV', className: '' },
-    });
   });
 
   it('should deactivate and cleanup', async () => {

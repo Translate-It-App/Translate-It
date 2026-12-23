@@ -18,8 +18,6 @@ describe('MessageRouter', () => {
 
     mockOptions = {
       onOutsideClick: vi.fn(),
-      onWindowCreationRequest: vi.fn(),
-      onWindowCreatedResponse: vi.fn(),
       onBroadcastStateChange: vi.fn()
     };
 
@@ -35,6 +33,7 @@ describe('MessageRouter', () => {
 
   afterEach(() => {
     messageRouter.cleanup();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     delete window.translateItBroadcastCount;
   });
@@ -52,11 +51,43 @@ describe('MessageRouter', () => {
     it('should clear handlers on cleanup', () => {
       messageRouter.cleanup();
       expect(messageRouter.onOutsideClick).toBeNull();
-      expect(messageRouter.onWindowCreationRequest).toBeNull();
     });
   });
 
   describe('Message Routing', () => {
+    const childFrame = { parent: window };
+    const parentFrame = {};
+
+    it.each([
+      ['REGISTER_FRAME', '_handleFrameRegistration', ['child', 'nested']],
+      ['SET_BROADCAST_REQUEST', '_handleBroadcastRequest', ['child', 'nested']],
+      ['SET_BROADCAST_APPLY', '_handleBroadcastApply', ['parent']],
+      ['OUTSIDE_CLICK', '_handleOutsideClick', ['parent', 'child', 'nested']],
+    ])('should accept %s only from its expected senders', (name, method, expected) => {
+      vi.stubGlobal('parent', parentFrame);
+      const handle = vi.spyOn(messageRouter, method).mockImplementation(() => {});
+      const senders = {
+        parent: parentFrame,
+        child: childFrame,
+        nested: { parent: childFrame },
+        self: window,
+        otherPage: { parent: null },
+        missing: null
+      };
+
+      const accepted = Object.keys(senders).filter((sender) => {
+        handle.mockClear();
+        messageRouter._handleCrossFrameMessage({
+          data: { type: WindowsConfig.CROSS_FRAME[name] },
+          origin: 'https://example.com',
+          source: senders[sender]
+        });
+        return handle.mock.calls.length > 0;
+      });
+
+      expect(accepted).toEqual(expected);
+    });
+
     it('should ignore messages without data or type', () => {
       const event = { data: null };
       messageRouter._handleCrossFrameMessage(event);
@@ -65,7 +96,8 @@ describe('MessageRouter', () => {
 
     it('should handle REGISTER_FRAME message', () => {
       const event = {
-        data: { type: WindowsConfig.CROSS_FRAME.REGISTER_FRAME }
+        data: { type: WindowsConfig.CROSS_FRAME.REGISTER_FRAME },
+        source: childFrame
       };
       messageRouter._handleCrossFrameMessage(event);
       expect(mockFrameRegistry.handleFrameRegistration).toHaveBeenCalledWith(event);
@@ -77,7 +109,8 @@ describe('MessageRouter', () => {
       
       // First request to enable
       messageRouter._handleCrossFrameMessage({
-        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_REQUEST, enabled: true }
+        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_REQUEST, enabled: true },
+        source: childFrame
       });
 
       expect(window.translateItBroadcastCount).toBe(1);
@@ -89,7 +122,8 @@ describe('MessageRouter', () => {
 
       // Second request to disable
       messageRouter._handleCrossFrameMessage({
-        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_REQUEST, enabled: false }
+        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_REQUEST, enabled: false },
+        source: childFrame
       });
       expect(window.translateItBroadcastCount).toBe(0);
       expect(mockOptions.onBroadcastStateChange).toHaveBeenCalledWith(false);
@@ -98,16 +132,19 @@ describe('MessageRouter', () => {
     it('should ignore SET_BROADCAST_REQUEST in iframe', () => {
       mockFrameRegistry.isInIframe = true;
       messageRouter._handleCrossFrameMessage({
-        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_REQUEST, enabled: true }
+        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_REQUEST, enabled: true },
+        source: childFrame
       });
       expect(window.translateItBroadcastCount).toBeUndefined();
     });
 
     it('should handle SET_BROADCAST_APPLY', () => {
+      vi.stubGlobal('parent', parentFrame);
       const broadcastSpy = vi.spyOn(messageRouter, '_broadcastToAllIframes').mockImplementation(() => {});
       
       messageRouter._handleCrossFrameMessage({
-        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_APPLY, enabled: true }
+        data: { type: WindowsConfig.CROSS_FRAME.SET_BROADCAST_APPLY, enabled: true },
+        source: parentFrame
       });
 
       expect(mockOptions.onBroadcastStateChange).toHaveBeenCalledWith(true);
@@ -119,7 +156,8 @@ describe('MessageRouter', () => {
         data: { 
           type: WindowsConfig.CROSS_FRAME.OUTSIDE_CLICK,
           frameId: 'test-frame-1' // Same as current frame
-        }
+        },
+        source: childFrame
       };
       messageRouter._handleCrossFrameMessage(event);
       expect(mockOptions.onOutsideClick).not.toHaveBeenCalled();
@@ -131,7 +169,8 @@ describe('MessageRouter', () => {
           type: WindowsConfig.CROSS_FRAME.OUTSIDE_CLICK,
           frameId: 'some-other-frame',
           forwardedFrom: 'test-frame-1' // Same as current frame
-        }
+        },
+        source: childFrame
       };
       messageRouter._handleCrossFrameMessage(event);
       expect(mockOptions.onOutsideClick).not.toHaveBeenCalled();
@@ -146,37 +185,13 @@ describe('MessageRouter', () => {
           type: WindowsConfig.CROSS_FRAME.OUTSIDE_CLICK,
           frameId: 'iframe-1',
           isInIframe: true
-        }
+        },
+        source: childFrame
       };
       
       messageRouter._handleCrossFrameMessage(event);
       expect(mockOptions.onOutsideClick).toHaveBeenCalledWith(event);
       expect(forwardSpy).toHaveBeenCalledWith(event.data);
-    });
-
-    it('should handle CREATE_WINDOW_REQUEST in main frame', () => {
-      mockFrameRegistry.isInIframe = false;
-      const event = {
-        data: { type: WindowsConfig.CROSS_FRAME.CREATE_WINDOW_REQUEST },
-        source: 'mock-source'
-      };
-      messageRouter._handleCrossFrameMessage(event);
-      expect(mockOptions.onWindowCreationRequest).toHaveBeenCalledWith(event.data, event.source);
-    });
-
-    it('should handle WINDOW_CREATED in target iframe', () => {
-      mockFrameRegistry.isInIframe = true;
-      mockFrameRegistry.frameId = 'iframe-1';
-      
-      const event = {
-        data: { 
-          type: WindowsConfig.CROSS_FRAME.WINDOW_CREATED,
-          targetFrameId: 'iframe-1'
-        }
-      };
-      
-      messageRouter._handleCrossFrameMessage(event);
-      expect(mockOptions.onWindowCreatedResponse).toHaveBeenCalledWith(event.data);
     });
 
     it('should ignore TEXT_SELECTION_WINDOW_REQUEST (relay owns this route)', () => {
@@ -187,7 +202,7 @@ describe('MessageRouter', () => {
           selectedText: 'hello',
           position: { x: 0, y: 0 }
         },
-        source: 'mock-source'
+        source: childFrame
       };
       
       expect(() => messageRouter._handleCrossFrameMessage(event)).not.toThrow();
@@ -242,7 +257,7 @@ describe('MessageRouter', () => {
       expect(message.selectionContinuationToken).toEqual(token);
       expect(message).not.toHaveProperty('text');
       expect(message).not.toHaveProperty('selectedText');
-      expect(message).not.toHaveProperty('target.node');
+      expect(message).not.toHaveProperty('target');
     });
 
     it('broadcastOutsideClick defaults identity fields to non-suppressing values', () => {
@@ -257,18 +272,6 @@ describe('MessageRouter', () => {
       const [message] = parentPostMessage.mock.calls[0];
       expect(message.pointerId).toBe(null);
       expect(message.fromCrossDocumentGesture).toBe(false);
-    });
-
-    it('requestWindowCreation should send to parent', () => {
-      const parentPostMessage = vi.fn();
-      vi.stubGlobal('parent', { postMessage: parentPostMessage });
-      
-      messageRouter.requestWindowCreation('text', { x: 1, y: 1 });
-
-      expect(parentPostMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: WindowsConfig.CROSS_FRAME.CREATE_WINDOW_REQUEST,
-        selectedText: 'text'
-      }), '*');
     });
 
     it('requestBroadcastChange should handle main document directly', () => {

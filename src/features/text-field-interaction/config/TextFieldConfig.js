@@ -50,9 +50,6 @@ export const POSITION_CONFIG = {
 export const IFRAME_CONFIG = {
   // Message types for postMessage communication
   MESSAGE_TYPES: {
-    SHOW_TRANSLATION_ICON: 'showTranslationIcon',
-    CALCULATE_IFRAME_POSITION: 'calculateIframePosition',
-    IFRAME_POSITION_CALCULATED: 'iframePositionCalculated',
     TEXT_SELECTION_WINDOW_REQUEST: 'TEXT_SELECTION_WINDOW_REQUEST',
   },
 

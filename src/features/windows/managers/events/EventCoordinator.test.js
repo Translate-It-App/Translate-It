@@ -5,7 +5,6 @@ const {
   mockShowWindow,
   mockUpdateWindow,
   mockPageEventBus,
-  mockSettingsGet,
   mockHandleContextError,
   mockIsContextError,
 } = vi.hoisted(() => {
@@ -31,7 +30,6 @@ const {
     mockGetPresentation: vi.fn(),
     mockShowWindow: vi.fn(),
     mockUpdateWindow: vi.fn(),
-    mockSettingsGet: vi.fn((_key, fallback) => fallback),
     mockHandleContextError: vi.fn(),
     mockIsContextError: vi.fn((error) => error?.type === "CONTEXT_INVALID"),
     mockPageEventBus: pageEventBus,
@@ -60,10 +58,6 @@ vi.mock("@/core/extensionContext.js", () => ({
     handleContextError: mockHandleContextError,
     isContextError: mockIsContextError,
   },
-}));
-
-vi.mock("@/shared/managers/SettingsManager.js", () => ({
-  default: { get: (...args) => mockSettingsGet(...args) },
 }));
 
 vi.mock("@/core/PageEventBus.js", () => ({
@@ -112,7 +106,6 @@ describe("EventCoordinator cross-frame coordinate adjustment", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSettingsGet.mockReset().mockImplementation((_key, fallback) => fallback);
     mockPageEventBus.reset();
     facade = { show: vi.fn() };
     coordinator = new EventCoordinator(facade, {
@@ -258,6 +251,39 @@ describe("EventCoordinator cross-frame coordinate adjustment", () => {
     expect(facade.show).toHaveBeenCalledWith("full selected text", null,
       { displayInteraction: "multi-click" },
       { x: 175, y: 335, _isViewportRelative: true, _isAbsolute: false });
+  });
+
+  it("passes on the options an iframe sends and nothing else", async () => {
+    const options = {
+      ctrlPressed: true,
+      shiftPressed: false,
+      selectionInteractionId: 3,
+      pendingDisplayRestore: { canRestore: true, requestVersion: 2, selectionInteractionId: 3 },
+      selectionContinuationToken: { originFrameId: "leaf", sequence: 1 },
+      displayInteraction: "regular-drag",
+    };
+    await coordinator._handleTextSelectionWindowRequest({
+      position: { x: 1, y: 2 },
+      selectedText: "hello",
+      options: { ...options, mode: "other", unlisted: 1 },
+    }, sourceWindow);
+
+    expect(facade.show.mock.calls[0][2]).toEqual(options);
+    expect(facade.show.mock.calls[0][3]).toBeNull();
+  });
+
+  it.each([
+    ["matched", { left: 10, top: 20 }, { x: 11, y: 22, _isViewportRelative: true, _isAbsolute: false }],
+    ["unmatched", null, { x: 1, y: 2, _isViewportRelative: true }],
+  ])("passes on only the point when the iframe is %s", async (_name, rect, expected) => {
+    stubIframes(rect ? [{ contentWindow: sourceWindow, getBoundingClientRect: () => rect }] : []);
+    const position = { x: 1, y: 2, _isViewportRelative: true, unlisted: 1 };
+
+    await coordinator._handleTextSelectionWindowRequest({
+      position, toolbarPosition: position, selectedText: "hello",
+    }, sourceWindow);
+
+    expect(facade.show).toHaveBeenCalledWith("hello", expected, {}, expected);
   });
 
   it("threads the relay-owned source guard, not an options-supplied guard", async () => {
@@ -1295,181 +1321,6 @@ describe("EventCoordinator duplicate selection display suppression", () => {
     expect(facade.getCommitted()).toEqual({
       text: "different text", position: { x: 70, y: 80 }, options: {}, toolbarPosition: undefined,
     });
-  });
-});
-
-describe("EventCoordinator iframe window creation error boundary", () => {
-  let facade;
-  let coordinator;
-  let errorHandler;
-  let crossFrameManager;
-  let state;
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockSettingsGet.mockReset().mockImplementation((_key, fallback) => fallback);
-    errorHandler = { getErrorForUI: vi.fn() };
-    state = {
-      setOriginalText: vi.fn(),
-      setTranslationCancelled: vi.fn(),
-      setIconMode: vi.fn(),
-      setVisible: vi.fn(),
-      clearTranslationHistory: vi.fn(),
-      setWindowLanguagePair: vi.fn(),
-      setActiveWindowId: vi.fn(),
-    };
-    crossFrameManager = {
-      isTopFrame: true,
-      notifyWindowCreated: vi.fn(),
-    };
-    facade = {
-      _startTranslationProcess: vi.fn(),
-    };
-    mockGetPresentation.mockResolvedValue({
-      displayError: new Error("safe iframe message"),
-      errorInfo: {
-        message: "safe iframe message",
-        type: "HTTP_ERROR",
-      },
-      canonicalType: "HTTP_ERROR",
-    });
-    coordinator = new EventCoordinator(facade, {
-      state,
-      crossFrameManager,
-      translationHandler: {},
-      errorHandler,
-      clickManager: { setHandlers: vi.fn() },
-      themeManager: {},
-      positionCalculator: {},
-    });
-  });
-
-  it("uses the configured target as the fresh iframe selection default", async () => {
-    mockSettingsGet.mockImplementation((key, fallback) => key === "TARGET_LANGUAGE" ? "it" : fallback);
-    facade._startTranslationProcess.mockResolvedValue(null);
-
-    await coordinator._handleWindowCreationRequest({
-      selectedText: "iframe selection",
-      position: { x: 10, y: 20 },
-      frameId: "frame-1",
-    });
-
-    expect(state.setWindowLanguagePair).toHaveBeenCalledWith({
-      sourceLanguage: "auto",
-      targetLanguage: "it",
-    });
-  });
-
-  it("uses safe presentation while preserving iframe error payload shape", async () => {
-    const canonicalError = Object.assign(
-      new Error("raw iframe provider detail"),
-      {
-        type: "HTTP_ERROR",
-        statusCode: 502,
-        providerName: "Private Provider",
-        providerId: "private-provider",
-      },
-    );
-    facade._startTranslationProcess.mockRejectedValue(canonicalError);
-
-    await coordinator._handleWindowCreationRequest({
-      selectedText: "selected text",
-      position: { x: 10, y: 20 },
-      frameId: "frame-1",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    expect(facade._startTranslationProcess).toHaveBeenCalled();
-    expect(state.clearTranslationHistory).toHaveBeenCalledTimes(1);
-    expect(state.setActiveWindowId).toHaveBeenCalledWith(expect.any(String));
-    expect(mockShowWindow).toHaveBeenCalled();
-    expect(mockGetPresentation).toHaveBeenCalledWith(
-      canonicalError,
-      "windows-translation",
-      errorHandler,
-    );
-    expect(mockUpdateWindow).toHaveBeenCalledTimes(1);
-    const [, payload] = mockUpdateWindow.mock.calls[0];
-    expect(payload).toMatchObject({
-      initialSize: "normal",
-      isLoading: false,
-      isStreaming: false,
-      isError: true,
-      errorType: "HTTP_ERROR",
-      initialTranslatedText: expect.not.stringContaining("raw"),
-    });
-    expect(payload.initialTranslatedText).not.toContain("raw");
-    expect(payload).not.toHaveProperty("canRetry");
-    expect(payload).not.toHaveProperty("needsSettings");
-    expect(payload).not.toHaveProperty("provider");
-  });
-
-  it("does not update iframe window when presenter excludes failure", async () => {
-    facade._startTranslationProcess.mockRejectedValue(new Error("cancelled"));
-    mockGetPresentation.mockResolvedValue(null);
-
-    await coordinator._handleWindowCreationRequest({
-      selectedText: "selected text",
-      position: { x: 10, y: 20 },
-      frameId: "frame-1",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-
-    expect(mockGetPresentation).toHaveBeenCalled();
-    expect(mockUpdateWindow).not.toHaveBeenCalled();
-  });
-
-  it("does not display a stale cross-frame translation result", async () => {
-    facade._startTranslationProcess.mockResolvedValue({
-      _requestId: 1, translatedText: "stale", provider: "provider",
-      providerDetectedSourceLanguage: "fr",
-    });
-    facade._isCurrentTranslation = vi.fn(() => false);
-
-    await coordinator._handleWindowCreationRequest({
-      selectedText: "selected text",
-      position: { x: 10, y: 20 },
-      frameId: "frame-1",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(mockUpdateWindow).not.toHaveBeenCalled();
-  });
-
-  it("notifies for current iframe selection context failures but ignores stale ones", async () => {
-    const contextError = Object.assign(new Error("context invalid"), {
-      type: "CONTEXT_INVALID",
-      _requestId: 42,
-    });
-    facade._startTranslationProcess.mockRejectedValue(contextError);
-    facade._isCurrentTranslation = vi.fn(() => true);
-
-    await coordinator._handleWindowCreationRequest({
-      selectedText: "selected text",
-      position: { x: 10, y: 20 },
-      frameId: "frame-1",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(mockHandleContextError).toHaveBeenCalledWith(
-      contextError, "windows-translation", { notifyUser: true },
-    );
-
-    mockHandleContextError.mockClear();
-    mockUpdateWindow.mockClear();
-    facade._isCurrentTranslation.mockReturnValue(false);
-    facade._startTranslationProcess.mockRejectedValue(contextError);
-
-    await coordinator._handleWindowCreationRequest({
-      selectedText: "selected text",
-      position: { x: 10, y: 20 },
-      frameId: "frame-1",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(mockHandleContextError).not.toHaveBeenCalled();
-    expect(mockGetPresentation).toHaveBeenCalledTimes(1);
-    expect(mockUpdateWindow).not.toHaveBeenCalled();
   });
 });
 

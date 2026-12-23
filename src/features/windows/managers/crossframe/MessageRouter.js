@@ -3,6 +3,17 @@
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { WindowsConfig } from "../core/WindowsConfig.js";
+import { isDescendantFrame, isParentFrame } from '@/utils/messaging/frameSource.js';
+
+const { CROSS_FRAME } = WindowsConfig;
+
+// Requests travel up from embedded frames, state comes down from the parent.
+const EXPECTED_SENDER = new Map([
+  [CROSS_FRAME.REGISTER_FRAME, isDescendantFrame],
+  [CROSS_FRAME.SET_BROADCAST_REQUEST, isDescendantFrame],
+  [CROSS_FRAME.SET_BROADCAST_APPLY, isParentFrame],
+  [CROSS_FRAME.OUTSIDE_CLICK, (source) => isParentFrame(source) || isDescendantFrame(source)],
+]);
 
 /**
  * Routes and handles cross-frame messages for WindowsManager
@@ -12,8 +23,6 @@ export class MessageRouter {
   this.logger = getScopedLogger(LOG_COMPONENTS.WINDOWS, 'MessageRouter');
     this.frameRegistry = frameRegistry;
     this.onOutsideClick = options.onOutsideClick;
-    this.onWindowCreationRequest = options.onWindowCreationRequest;
-    this.onWindowCreatedResponse = options.onWindowCreatedResponse;
     
     this._boundHandleMessage = this._handleCrossFrameMessage.bind(this);
     window.addEventListener('message', this._boundHandleMessage);
@@ -26,6 +35,7 @@ export class MessageRouter {
     if (!event.data || !event.data.type) return;
 
     const { data } = event;
+    if (!EXPECTED_SENDER.get(data.type)?.(event.source)) return;
 
     switch (data.type) {
       case WindowsConfig.CROSS_FRAME.REGISTER_FRAME:
@@ -42,18 +52,6 @@ export class MessageRouter {
         
       case WindowsConfig.CROSS_FRAME.OUTSIDE_CLICK:
         this._handleOutsideClick(event);
-        break;
-        
-      case WindowsConfig.CROSS_FRAME.CREATE_WINDOW_REQUEST:
-        this._handleWindowCreationRequest(event);
-        break;
-        
-      case WindowsConfig.CROSS_FRAME.WINDOW_CREATED:
-        this._handleWindowCreatedResponse(event);
-        break;
-        
-      default:
-        // Unknown message type, ignore silently
         break;
     }
   }
@@ -165,29 +163,6 @@ export class MessageRouter {
   }
 
   /**
-   * Handle window creation request (main document only)
-   */
-  _handleWindowCreationRequest(event) {
-    if (this.frameRegistry.isInIframe) return;
-
-    if (this.onWindowCreationRequest) {
-      this.onWindowCreationRequest(event.data, event.source);
-    }
-  }
-
-  /**
-   * Handle window creation response (iframe only)
-   */
-  _handleWindowCreatedResponse(event) {
-    if (!this.frameRegistry.isInIframe) return;
-    if (event.data.targetFrameId !== this.frameRegistry.frameId) return;
-
-    if (this.onWindowCreatedResponse) {
-      this.onWindowCreatedResponse(event.data);
-    }
-  }
-
-  /**
    * Broadcast outside click to other frames
    *
    * `gestureIdentity` (optional, from CrossFrameManager's local pointer
@@ -206,12 +181,6 @@ export class MessageRouter {
         timestamp: Date.now(),
         isInIframe: this.frameRegistry.isInIframe,
         relayed: !!originalEvent?.__translateItRelay,
-        target: {
-          tagName: originalEvent.target.tagName,
-          className: (typeof originalEvent.target.className === 'string' 
-            ? originalEvent.target.className 
-            : originalEvent.target.getAttribute?.('class') || '').substring(0, 50)
-        },
         // Bounded gesture identity (unmatched value defaults to false: an
         // unknown flag must never suppress a dismissal).
         pointerId: gestureIdentity?.pointerId ?? originalEvent?.pointerId ?? null,
@@ -235,37 +204,6 @@ export class MessageRouter {
       });
       // Silently ignore errors in cross-frame communication
     }
-  }
-
-  /**
-   * Request window creation in main document
-   */
-  requestWindowCreation(selectedText, position) {
-    const message = {
-      type: WindowsConfig.CROSS_FRAME.CREATE_WINDOW_REQUEST,
-      frameId: this.frameRegistry.frameId,
-      selectedText: selectedText,
-      position: position,
-      timestamp: Date.now()
-    };
-
-    this._sendToParent(message);
-  }
-
-  /**
-   * Notify about window creation
-   */
-  notifyWindowCreated(frameId, success, windowId = null, error = null) {
-    const message = {
-      type: WindowsConfig.CROSS_FRAME.WINDOW_CREATED,
-      targetFrameId: frameId,
-      success: success,
-      windowId: windowId,
-      error: error,
-      timestamp: Date.now()
-    };
-
-    this._broadcastToAllIframes(message);
   }
 
   /**
@@ -335,8 +273,6 @@ export class MessageRouter {
    */
   setHandlers(handlers) {
     this.onOutsideClick = handlers.onOutsideClick;
-    this.onWindowCreationRequest = handlers.onWindowCreationRequest;
-    this.onWindowCreatedResponse = handlers.onWindowCreatedResponse;
     this.onBroadcastStateChange = handlers.onBroadcastStateChange;
   }
 
@@ -347,8 +283,6 @@ export class MessageRouter {
     this.logger.info('[MessageRouter] Cleaning up message router');
     window.removeEventListener('message', this._boundHandleMessage);
     this.onOutsideClick = null;
-    this.onWindowCreationRequest = null;
-    this.onWindowCreatedResponse = null;
     this.onBroadcastStateChange = null;
     this.logger.info('[MessageRouter] Cleanup completed');
   }

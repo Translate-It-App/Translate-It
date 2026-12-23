@@ -18,6 +18,7 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { WindowsConfig } from '../core/WindowsConfig.js';
 import { adjustForDirectChild } from './coordinateUtils.js';
+import { isChildFrame } from '@/utils/messaging/frameSource.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.WINDOWS, 'TextSelectionWindowRelay');
 
@@ -214,6 +215,7 @@ export class TextSelectionWindowRelay {
     if (data.type !== WindowsConfig.CROSS_FRAME.TEXT_SELECTION_WINDOW_REQUEST) {
       return;
     }
+    if (!isChildFrame(event.source)) return;
     const port = data.requiresSourceGuard ? event.ports?.[0] : null;
     if (data.requiresSourceGuard && !port) return;
 

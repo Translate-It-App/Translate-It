@@ -231,6 +231,32 @@ describe('IFrameContentScriptCore lifecycle', () => {
     expect(messageCalls.length).toBe(1);
   });
 
+  it('reports clicks to the top frame only after its parent asks for them', async () => {
+    const parentFrame = {};
+    const top = { postMessage: vi.fn() };
+    vi.stubGlobal('parent', parentFrame);
+    vi.stubGlobal('top', top);
+    try {
+      const { IFrameContentScriptCore } = await import('./IFrameContentScriptCore.js');
+      const core = new IFrameContentScriptCore();
+      await core.initializeBase();
+      await core.initializeCritical();
+      const onMessage = addEventListenerSpy.mock.calls.find(([type]) => type === 'message')[1];
+      const activateFrom = (source) => {
+        onMessage({ data: { type: 'translateit-activate-click-listeners' }, origin: 'https://example.com', source });
+        window.dispatchEvent(new MouseEvent('click'));
+      };
+
+      [window, { parent: window }, { parent: parentFrame }, null].forEach(activateFrom);
+      expect(top.postMessage).not.toHaveBeenCalled();
+
+      activateFrom(parentFrame);
+      expect(top.postMessage).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['about:blank', 'about:srcdoc'])(
     'starts the allowed runtime for non-excluded %s subframes',
     async (url) => {

@@ -260,6 +260,37 @@ MessagingContexts.CONTENT    // content script
 MessagingContexts.OFFSCREEN  // offscreen document
 ```
 
+## Window Messages Between Frames
+
+Content scripts in the frames of one page also send each other a few messages with `window.postMessage`. The page and its iframes share these windows, so use runtime messaging for anything that needs authority. Hover and Whole Page results already go through the background, which gets the sending frame from the browser.
+
+### Expected senders
+
+Each receiver below checks which frame sent the message. The checks are in [`frameSource.js`](../../src/utils/messaging/frameSource.js). The origin is not the rule: a supported iframe can have any origin, and a sandboxed one reports `null`.
+
+| Message | Receiver | Accepted from |
+| --- | --- | --- |
+| `TEXT_SELECTION_WINDOW_REQUEST` | `TextSelectionWindowRelay` | direct child frame, forwarded one frame at a time |
+| `TRANSLATE_IT_IFRAME_CLICK_DETECTED`, `TRANSLATE_IT_TEXT_SELECTION_DETECTED`, `element-translations-available` | `MainFrameCoordinator` | embedded frame at any depth |
+| `MOUSE_HOVER_POSITION_HINT` | `MainFrameCoordinator` | direct child `<iframe>` |
+| `translateit-activate-click-listeners` | `IFrameContentScriptCore`, `WindowsManagerHandler` | parent frame |
+| `translateit-set-broadcast-apply` | `MessageRouter` | parent frame |
+| `translateit-outside-click` | `MessageRouter` | parent frame or embedded frame at any depth (only the parent sends it at present) |
+| `translateit-register-frame`, `translateit-set-broadcast-request` (not sent at present) | `MessageRouter` | embedded frame at any depth |
+
+These receivers ignore a message from any other window, such as a popup, an opener or a frame that is already removed. `MainFrameCoordinator` puts only the three events listed for it on the page event bus, without a payload. The top frame uses only the options and coordinates that an iframe sends with a selection request. A new message needs a row here and a sender check in its receiver.
+
+The check identifies the frame, not the code in it. Treat the content as untrusted.
+
+### Wildcard targets
+
+Window messages between frames keep `'*'` as the target origin:
+
+- **To the parent or top frame:** any site can embed the frame, and the frame cannot always read the origin of its parent.
+- **To a child frame:** the frame can navigate to any origin, and no target origin matches a sandboxed frame.
+
+Send only what the receiver needs.
+
 ## Best Practices
 
 ### Good Practices

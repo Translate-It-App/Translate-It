@@ -287,7 +287,6 @@ export class WindowsManager extends ResourceTracker {
   _showMobileSheet(text, opt) { return this.displayManager._showMobileSheet(text, opt); }
   _createTranslationWindow(text, pos) { return this.displayManager._createTranslationWindow(text, pos); }
   _handleTranslationError(err, text, pos) { return this.displayManager._handleTranslationError(err, text, pos); }
-  _handleWindowCreationRequest(data) { return this.eventCoordinator._handleWindowCreationRequest(data); }
   _handleSelectionTrigger(payload) { return this.eventCoordinator._handleSelectionTrigger(payload); }
 
   // --- Lifecycle & Singleton ---

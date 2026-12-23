@@ -27,7 +27,7 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-const requestMessage = (overrides = {}, source = {}) => ({
+const requestMessage = (overrides = {}, source = { parent: window }) => ({
   data: {
     type: REQUEST,
     selectedText: 'hello',
@@ -66,7 +66,7 @@ describe('TextSelectionWindowRelay', () => {
       relay.setSink(sink);
 
       const data = requestMessage().data;
-      const source = { iframe: true };
+      const source = { parent: window };
       relay._handleMessage({ data, source });
 
       expect(sink).toHaveBeenCalledTimes(1);
@@ -106,6 +106,27 @@ describe('TextSelectionWindowRelay', () => {
       relay.destroy();
     });
 
+    it('takes a request only from a direct child frame, whatever its origin', () => {
+      const relay = new TextSelectionWindowRelay();
+      const sink = vi.fn();
+      relay.setSink(sink);
+      const origin = 'https://example.com';
+      const nested = { parent: { parent: window } };
+      const popup = {};
+      popup.parent = popup;
+
+      for (const source of [window, popup, nested, { parent: null }, null]) {
+        relay._handleMessage({ ...requestMessage({}, source), origin });
+      }
+      expect(sink).not.toHaveBeenCalled();
+
+      for (const childOrigin of [origin, 'https://embedded.example', 'null']) {
+        relay._handleMessage({ ...requestMessage(), origin: childOrigin });
+      }
+      expect(sink).toHaveBeenCalledTimes(3);
+      relay.destroy();
+    });
+
     it('buffers a request that arrives before any sink is registered', async () => {
       const relay = new TextSelectionWindowRelay();
       const ensureActive = vi.fn();
@@ -129,7 +150,7 @@ describe('TextSelectionWindowRelay', () => {
       relay.setEnsureActive(ensureActive);
 
       const data = requestMessage().data;
-      const source = { iframe: true };
+      const source = { parent: window };
       relay._handleMessage({ data, source });
 
       expect(sink).not.toHaveBeenCalled();
@@ -150,8 +171,8 @@ describe('TextSelectionWindowRelay', () => {
       const relay = new TextSelectionWindowRelay();
       relay.setEnsureActive(vi.fn());
 
-      relay._handleMessage(requestMessage({ selectedText: 'first' }, { f: 1 }));
-      relay._handleMessage(requestMessage({ selectedText: 'second' }, { f: 2 }));
+      relay._handleMessage(requestMessage({ selectedText: 'first' }));
+      relay._handleMessage(requestMessage({ selectedText: 'second' }));
 
       relay.setSink(sink);
 
@@ -164,7 +185,7 @@ describe('TextSelectionWindowRelay', () => {
       const relay = new TextSelectionWindowRelay();
       relay._isTopFrame = false;
 
-      const sourceWindow = { iframe: true };
+      const sourceWindow = { parent: window };
       const continuationToken = { originFrameId: 'leaf-click-frame', sequence: 3 };
       stubIframes([{
         contentWindow: sourceWindow,
@@ -201,7 +222,7 @@ describe('TextSelectionWindowRelay', () => {
     it('keeps null selection geometry while translating only fragment coordinates', () => {
       const relay = new TextSelectionWindowRelay();
       relay._isTopFrame = false;
-      const sourceWindow = { iframe: true };
+      const sourceWindow = { parent: window };
       stubIframes([{
         contentWindow: sourceWindow,
         getBoundingClientRect: () => ({ left: 50, top: 80 })
@@ -229,7 +250,7 @@ describe('TextSelectionWindowRelay', () => {
       relay._handleMessage(requestMessage({
         position: null,
         toolbarPosition: { x: 15, y: 25 }
-      }, { notAChild: true }));
+      }, { parent: window }));
 
       expect(parentPostMessage).not.toHaveBeenCalled();
       relay.destroy();
@@ -255,7 +276,7 @@ describe('TextSelectionWindowRelay', () => {
       stubIframes([]);
 
       relay._handleMessage({ data: { type: 'OTHER' } });
-      relay._handleMessage({ data: { type: REQUEST, selectedText: '', position: { x: 1, y: 1 } } });
+      relay._handleMessage(requestMessage({ selectedText: '' }));
       relay._handleMessage({ data: null });
       relay._handleMessage({ data: { type: 'translateit-invalidate-pending-display', timestamp: Date.now() } });
 
@@ -277,7 +298,7 @@ describe('TextSelectionWindowRelay', () => {
       const intermediate = new TextSelectionWindowRelay();
       intermediate._isTopFrame = false;
 
-      const childB = { iframe: true };
+      const childB = { parent: window };
       stubIframes([{
         contentWindow: childB,
         getBoundingClientRect: () => ({ left: 50, top: 80 })
@@ -301,7 +322,7 @@ describe('TextSelectionWindowRelay', () => {
         });
       });
 
-      const childA = { frameA: true };
+      const childA = { parent: window };
       document.querySelectorAll.mockImplementation((s) => (
         s === 'iframe' ? [{ contentWindow: childA, getBoundingClientRect: () => ({ left: 200, top: 300 }) }] : []
       ));
@@ -330,7 +351,7 @@ describe('TextSelectionWindowRelay', () => {
       const top = new TextSelectionWindowRelay();
       const field = document.createElement('textarea');
       intermediate._isTopFrame = false;
-      const child = {};
+      const child = { parent: window };
       stubIframes([{ contentWindow: child, getBoundingClientRect: () => ({ left: 0, top: 0 }) }]);
       const sink = vi.fn();
       top.setSink(sink);
@@ -361,7 +382,7 @@ describe('TextSelectionWindowRelay', () => {
       const top = new TextSelectionWindowRelay();
       const guards = [];
       top.setSink((_data, _source, guard) => guards.push(guard));
-      const source = {};
+      const source = { parent: window };
       let allowed = true;
 
       leaf.postSelectionRequest(requestMessage({ selectedText: 'A' }).data, () => allowed);
@@ -394,7 +415,7 @@ describe('TextSelectionWindowRelay', () => {
       const top = new TextSelectionWindowRelay();
       const activation = deferred();
       top.setEnsureActive(() => activation.promise);
-      const source = {};
+      const source = { parent: window };
 
       leaf.postSelectionRequest(requestMessage({ selectedText: 'buffered A' }).data, () => true);
       const [messageA, , [portA]] = parentPostMessage.mock.calls[0];
@@ -417,7 +438,7 @@ describe('TextSelectionWindowRelay', () => {
     it('accumulates nested fragment offsets without inventing selection geometry', () => {
       const intermediate = new TextSelectionWindowRelay();
       intermediate._isTopFrame = false;
-      const child = { child: true };
+      const child = { parent: window };
       stubIframes([{
         contentWindow: child,
         getBoundingClientRect: () => ({ left: 50, top: 80 })
@@ -430,7 +451,7 @@ describe('TextSelectionWindowRelay', () => {
 
       const top = new TextSelectionWindowRelay();
       top.setSink(vi.fn());
-      const parentChild = { parentChild: true };
+      const parentChild = { parent: window };
       document.querySelectorAll.mockImplementation((selector) => selector === 'iframe' ? [{
         contentWindow: parentChild,
         getBoundingClientRect: () => ({ left: 200, top: 300 })
@@ -471,7 +492,7 @@ describe('TextSelectionWindowRelay', () => {
       relay.clearSink(sinkA);
 
       const data = requestMessage().data;
-      const source = { iframe: true };
+      const source = { parent: window };
       relay._handleMessage({ data, source });
       expect(sinkB).toHaveBeenCalledTimes(1);
       expect(sinkA).not.toHaveBeenCalled();

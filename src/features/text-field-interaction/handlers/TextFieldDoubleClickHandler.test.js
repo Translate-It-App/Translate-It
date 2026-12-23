@@ -18,8 +18,6 @@ vi.mock('../utils/IframePositionCalculator.js', () => ({
     constructor() {}
     setupMouseTracking = vi.fn();
     cleanup = vi.fn();
-    handleIframePositionRequest = vi.fn();
-    handlePositionCalculationResponse = vi.fn();
   }
 }));
 

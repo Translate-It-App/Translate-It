@@ -29,8 +29,6 @@ vi.mock('./MessageRouter.js', () => ({
     this.setHandlers = vi.fn();
     this.broadcastOutsideClick = vi.fn();
     this.requestBroadcastChange = vi.fn();
-    this.requestWindowCreation = vi.fn();
-    this.notifyWindowCreated = vi.fn();
     this.cleanup = vi.fn();
     return this;
   })
@@ -406,20 +404,6 @@ describe('CrossFrameManager', () => {
     
     cfManager.requestGlobalClickRelay(false);
     expect(cfManager.messageRouter.requestBroadcastChange).toHaveBeenCalledWith(false);
-  });
-
-  it('should prevent window creation request from main document', () => {
-    // Current mock says it's top frame
-    cfManager.requestWindowCreation('text', { x: 0, y: 0 });
-    expect(cfManager.messageRouter.requestWindowCreation).not.toHaveBeenCalled();
-  });
-
-  it('should allow window creation request from iframe', () => {
-    // Force iframe mode
-    cfManager.frameRegistry.isTopFrame = false;
-    
-    cfManager.requestWindowCreation('text', { x: 0, y: 0 });
-    expect(cfManager.messageRouter.requestWindowCreation).toHaveBeenCalledWith('text', { x: 0, y: 0 });
   });
 
   it('should no longer own text selection window routing (relay owns it)', () => {

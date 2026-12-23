@@ -82,7 +82,7 @@ Fixed the issue where the `ESC` key only reverted the main frame. It now broadca
 
 ## Security Considerations
 
-- **Cross-Origin Safety**: Uses `postMessage` with strict source validation (`translate-it-main`/`iframe`).
+- **Cross-Origin Safety**: The receivers listed in [Window Messages Between Frames](../../../docs/technical/MessagingSystem.md#window-messages-between-frames) check which frame sent a message.
 - **Placeholder Bootstrapping**: Uses pre-initialization objects to prevent messaging race conditions during asynchronous loading.
 - **Sandboxing**: Respects browser security boundaries while maintaining functional integration.
 
