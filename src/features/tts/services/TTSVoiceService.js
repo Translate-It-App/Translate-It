@@ -1,6 +1,6 @@
 /**
  * TTS Voice Service - Manages dynamic voice lists from Microsoft Edge
- * Caches results for 24 hours in storage.local.
+ * Keeps the last usable list in storage.local and refreshes it after 24 hours.
  */
 import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
@@ -9,10 +9,28 @@ import { TTS_ENGINES } from '@/shared/constants/tts.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.TTS, 'TTSVoiceService');
 
+const isOptionalText = (value) => value == null || typeof value === 'string';
+
+// Checks the fields the extension reads, so that a malformed list is never cached or used
+const isVoiceList = (list) => Array.isArray(list) && list.length > 0 && list.every(voice =>
+  typeof voice?.Locale === 'string' && typeof voice.ShortName === 'string' &&
+  isOptionalText(voice.FriendlyName) && isOptionalText(voice.LocalName)
+);
+
+// The age is negative if the clock was set back after the timestamp
+const isWithin = (timestamp, period) => {
+  const age = Date.now() - timestamp;
+  return age >= 0 && age < period;
+};
+
 class TTSVoiceService {
   constructor() {
     this.storageKey = 'TTS_VOICES_CACHE';
     this.cacheTTL = 24 * 60 * 60 * 1000; // 24 hours
+    this.requestTimeout = 15 * 1000; // 15 seconds
+    this.retryDelay = 5 * 60 * 1000; // 5 minutes
+    this._refreshPromise = null;
+    this._failedAt = 0;
   }
 
   /**
@@ -67,68 +85,100 @@ class TTSVoiceService {
   }
 
   /**
-   * Fetch or get cached voices
+   * Get cached voices and refresh them in the background once they expire.
+   * Waits for the network only when nothing usable is cached.
+   * After a failed refresh it does not ask again until the retry delay is over.
    */
   async getVoices() {
-    const cached = await this._getCachedVoices();
-    if (cached) return cached;
+    const { voices, isFresh } = await this.getCachedVoices();
+    if (isFresh || isWithin(this._failedAt, this.retryDelay)) return voices;
 
-    return await this.refreshVoices();
+    const refresh = this.refreshVoices();
+    return voices.length > 0 ? voices : await refresh;
   }
 
   /**
-   * Force refresh voices from Microsoft
+   * Refresh voices from Microsoft, whatever the age of the cache.
+   * Calls made while a refresh is running share its result.
+   * @returns {Promise<Array>} - Latest voices, or an empty array if the refresh failed
    */
-  async refreshVoices() {
+  refreshVoices() {
+    if (!this._refreshPromise) {
+      this._refreshPromise = this._fetchVoices().finally(() => {
+        this._refreshPromise = null;
+      });
+    }
+    return this._refreshPromise;
+  }
+
+  /**
+   * Fetch the live voice list and cache it if it is usable
+   * @private
+   */
+  async _fetchVoices() {
     const config = PROVIDER_CONFIGS[TTS_ENGINES.EDGE];
     const url = `${config.voicesUrl}?trustedclienttoken=${config.trustedClientToken}`;
+    const requestedAt = Date.now();
 
     try {
       logger.debug('Fetching live voice list from Microsoft...');
       const response = await fetch(url, {
-        headers: { 'User-Agent': config.userAgent }
+        headers: { 'User-Agent': config.userAgent },
+        cache: 'no-store', // In Chromium a request that hung would otherwise hold up the next one
+        signal: AbortSignal.timeout(this.requestTimeout)
       });
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
       const voices = await response.json();
-      await this._cacheVoices(voices);
+      if (!isVoiceList(voices)) throw new Error('Unusable voice list');
+
+      // Another extension context may have cached the answer to a later request
+      const cached = await this.getCachedVoices();
+      if (cached.isFresh && cached.timestamp > requestedAt) return cached.voices;
+
+      await this._cacheVoices(voices, requestedAt);
       
       logger.info(`Successfully updated voice list: ${voices.length} voices found.`);
       return voices;
     } catch (error) {
-      logger.warn('Failed to fetch dynamic voices, using static fallbacks.', error);
+      this._failedAt = Date.now();
+      logger.warn('Failed to refresh voices, keeping cached or static voices.', error);
       return [];
     }
   }
 
   /**
-   * Get voices from storage if valid
-   * @private
+   * Get voices from storage without a request, even if they have expired
+   * @returns {Promise<{voices: Array, isFresh: boolean, timestamp?: number}>}
    */
-  async _getCachedVoices() {
+  async getCachedVoices() {
     try {
       const browserAPI = typeof browser !== 'undefined' ? browser : chrome;
       const result = await browserAPI.storage.local.get(this.storageKey);
       const cache = result[this.storageKey];
 
-      if (cache && cache.timestamp && (Date.now() - cache.timestamp < this.cacheTTL)) {
-        return cache.data;
+      if (isVoiceList(cache?.data)) {
+        return {
+          voices: cache.data,
+          isFresh: isWithin(cache.timestamp, this.cacheTTL),
+          timestamp: cache.timestamp
+        };
       }
     } catch { /* ignore */ }
-    return null;
+    return { voices: [], isFresh: false };
   }
 
   /**
-   * Save voices to storage with timestamp
+   * Save voices to storage with the time they were requested
    * @private
    */
-  async _cacheVoices(voices) {
+  async _cacheVoices(voices, timestamp) {
     try {
       const browserAPI = typeof browser !== 'undefined' ? browser : chrome;
       await browserAPI.storage.local.set({
         [this.storageKey]: {
-          timestamp: Date.now(),
+          timestamp,
           data: voices
         }
       });

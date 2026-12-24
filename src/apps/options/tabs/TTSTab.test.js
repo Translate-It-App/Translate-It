@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { mount, flushPromises } from '@vue/test-utils';
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { reactive } from 'vue';
 import TTSTab from './TTSTab.vue';
 import { getPersistedDefaultSettings } from '@/shared/config/settingsDefaults.js';
@@ -66,10 +66,12 @@ vi.mock('@/features/tts/composables/useTTSSmart.js', async () => {
   };
 });
 
+const mockVoiceService = vi.hoisted(() => ({
+  getCachedVoices: vi.fn(),
+  refreshVoices: vi.fn()
+}));
 vi.mock('@/features/tts/services/TTSVoiceService.js', () => ({
-  ttsVoiceService: {
-    getVoices: vi.fn().mockResolvedValue([])
-  }
+  ttsVoiceService: mockVoiceService
 }));
 
 vi.mock('@/features/tts/services/TTSLanguageService.js', () => ({
@@ -88,6 +90,8 @@ vi.mock('@/shared/logging/logger.js', () => ({
   })
 }));
 
+enableAutoUnmount(afterEach);
+
 describe('TTSTab.vue - Voices drawer staged save', () => {
   // Sync Transition stub so drawer v-if teardown applies without waiting for
   // real leave animations (transition behavior itself is not under test).
@@ -105,6 +109,8 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
     mockSettingsStore.settings.TTS_SPEECH_RATE = 1;
     mockSettingsStore.settings.TTS_PREFERRED_VOICES = {};
     mockLanguages.languages = [{ code: 'en', name: 'English' }];
+    mockVoiceService.getCachedVoices.mockResolvedValue({ voices: [], isFresh: false });
+    mockVoiceService.refreshVoices.mockResolvedValue([]);
   });
 
   const openDrawer = async (wrapper) => {
@@ -355,6 +361,170 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
     expect(Object.keys(getPersistedDefaultSettings())).toContain('TTS_PREFERRED_VOICES');
     expect(mockSettingsStore.settings.TTS_PREFERRED_VOICES).toEqual({
       en: { edge: 'default', google: 'en-us' }
+    });
+  });
+
+  describe('Edge voice list refresh', () => {
+    // Aria is also the static fallback for English
+    const aria = { ShortName: 'en-US-AriaNeural', Locale: 'en-US', Gender: 'Female' };
+    const nova = { ShortName: 'en-US-NovaNeural', Locale: 'en-US', Gender: 'Female' };
+
+    const listedVoices = (wrapper) => wrapper.findAll('.voice-select-dropdown option')
+      .map(option => option.attributes('value'));
+    const refreshButton = (wrapper) => wrapper.find('.drawer-voice-refresh button');
+    const refreshStatus = (wrapper) => wrapper.find('.drawer-voice-refresh [role="status"]').text();
+
+    // Without voices there is no timestamp, as in the service
+    const storeVoices = (voices, isFresh, timestamp = 1) => mockVoiceService.getCachedVoices
+      .mockResolvedValue(voices.length > 0 ? { voices, isFresh, timestamp } : { voices, isFresh: false });
+
+    const holdRefresh = () => {
+      let finish;
+      mockVoiceService.refreshVoices.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+      return async (voices) => {
+        finish(voices);
+        await flushPromises();
+      };
+    };
+
+    beforeEach(() => {
+      mockSettingsStore.settings.TTS_ENGINE = 'edge';
+      storeVoices([nova], true);
+    });
+
+    it('shows the stored list as soon as the drawer opens', async () => {
+      const wrapper = mountTab();
+      await flushPromises();
+      mockVoiceService.getCachedVoices.mockReturnValue(new Promise(() => {}));
+      await openDrawer(wrapper);
+
+      expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+    });
+
+    it('requests nothing before the drawer opens or while the stored list is fresh', async () => {
+      storeVoices([nova], false);
+      const wrapper = mountTab();
+      await flushPromises();
+      expect(mockVoiceService.refreshVoices).not.toHaveBeenCalled();
+
+      storeVoices([aria, nova], true);
+      await openDrawer(wrapper);
+      expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
+      expect(refreshStatus(wrapper)).toBe('');
+      expect(mockVoiceService.refreshVoices).not.toHaveBeenCalled();
+    });
+
+    it('shows an expired list while a new one is loading', async () => {
+      storeVoices([nova], false);
+      const finishRefresh = holdRefresh();
+      const wrapper = mountTab();
+      await openDrawer(wrapper);
+
+      expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+      expect(refreshStatus(wrapper)).toBe('tts_voices_refreshing');
+      expect(refreshButton(wrapper).attributes('disabled')).toBeDefined();
+
+      await finishRefresh([aria, nova]);
+      expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
+      expect(refreshStatus(wrapper)).toBe('tts_voices_refreshed');
+      expect(refreshButton(wrapper).attributes('disabled')).toBeUndefined();
+    });
+
+    it('refreshes a fresh list on demand without touching the settings', async () => {
+      mockSettingsStore.settings.TTS_PREFERRED_VOICES = { en: { edge: nova.ShortName, google: 'default' } };
+      mockVoiceService.refreshVoices.mockResolvedValue([aria, nova]);
+      const wrapper = mountTab();
+      await openDrawer(wrapper);
+      await refreshButton(wrapper).trigger('click');
+      await flushPromises();
+
+      expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
+      expect(refreshStatus(wrapper)).toBe('tts_voices_refreshed');
+      expect(mockUpdateSettingLocally).not.toHaveBeenCalled();
+      expect(mockUpdateSettingAndPersist).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the stored list', [nova], ['default', nova.ShortName]],
+      ['the static voice', [], ['default', PROVIDER_CONFIGS.edge.voices.en]]
+    ])('keeps %s when a refresh fails', async (_label, voices, expected) => {
+      storeVoices(voices, false);
+      const wrapper = mountTab();
+      await openDrawer(wrapper);
+
+      expect(listedVoices(wrapper)).toEqual(expected);
+      expect(refreshStatus(wrapper)).toBe('tts_voices_refresh_failed');
+      expect(wrapper.find('.voice-refresh-status').classes()).toContain('error');
+    });
+
+    it('keeps one running refresh across a reopened drawer and then clears its result', async () => {
+      const finishRefresh = holdRefresh();
+      const wrapper = mountTab();
+      await openDrawer(wrapper);
+      await refreshButton(wrapper).trigger('click');
+      await wrapper.find('.drawer-close-btn').trigger('click');
+      storeVoices([aria], false);
+      await openDrawer(wrapper);
+
+      expect(refreshStatus(wrapper)).toBe('tts_voices_refreshing');
+      expect(mockVoiceService.refreshVoices).toHaveBeenCalledTimes(1);
+
+      await finishRefresh([aria, nova]);
+      expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
+
+      storeVoices([aria, nova], true);
+      await wrapper.find('.drawer-close-btn').trigger('click');
+      await openDrawer(wrapper);
+      expect(refreshStatus(wrapper)).toBe('');
+    });
+
+    it.each([
+      ['nothing', [], undefined],
+      ['an older expired list', [aria], false],
+      ['an older fresh list', [aria], true]
+    ])('keeps the refreshed voices on screen when storage has %s', async (_label, voices, isFresh) => {
+      mockVoiceService.refreshVoices.mockResolvedValueOnce([nova]);
+      const wrapper = mountTab();
+      storeVoices(voices, isFresh);
+      await openDrawer(wrapper);
+      await refreshButton(wrapper).trigger('click');
+      await flushPromises();
+      await wrapper.find('.drawer-close-btn').trigger('click');
+      await openDrawer(wrapper);
+
+      expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+    });
+
+    it.each([
+      ['the refreshed list', [nova], [aria]],
+      ['the static fallback', [], []]
+    ])('keeps a saved voice selected when %s does not have it', async (_label, voices, refreshed) => {
+      const preferredVoices = { en: { edge: nova.ShortName, google: 'default' } };
+      mockSettingsStore.settings.TTS_PREFERRED_VOICES = preferredVoices;
+      storeVoices(voices, false);
+      mockVoiceService.refreshVoices.mockResolvedValue(refreshed);
+      const wrapper = mountTab();
+      await openDrawer(wrapper);
+
+      expect(wrapper.find('.voice-select-dropdown').element.value).toBe(nova.ShortName);
+      expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName, aria.ShortName]);
+
+      await clickDone(wrapper);
+      expect(mockSettingsStore.settings.TTS_PREFERRED_VOICES).toEqual(preferredVoices);
+    });
+
+    it('refreshes an expired list only once Edge is the engine and the drawer is open', async () => {
+      mockSettingsStore.settings.TTS_ENGINE = 'google';
+      storeVoices([aria], false);
+      const wrapper = mountTab();
+      await flushPromises();
+      await openDrawer(wrapper);
+      expect(wrapper.find('.drawer-voice-refresh').exists()).toBe(false);
+      expect(mockVoiceService.refreshVoices).not.toHaveBeenCalled();
+
+      mockSettingsStore.settings.TTS_ENGINE = 'edge';
+      await flushPromises();
+      expect(mockVoiceService.refreshVoices).toHaveBeenCalledTimes(1);
     });
   });
 });
