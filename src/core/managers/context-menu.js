@@ -19,6 +19,7 @@ import { findProviderById, PROVIDER_MANIFEST } from '@/features/translation/prov
 import { isProviderConfigured } from '@/features/translation/utils/providerValidator.js';
 import { getProviderModeValidationError } from '@/features/translation/utils/providerSelection.js';
 import { handleActivateSelectElementModeLazy } from '@/core/background/handlers/lazy/handleElementSelectionLazy.js';
+import { notifySelectElementActivationFailure } from '@/features/element-selection/utils/activationError.js';
 import { utilsFactory } from '@/utils/UtilsFactory.js';
 // Element selection handler will be loaded lazily when needed
 import ResourceTracker from '@/core/memory/ResourceTracker.js';
@@ -854,17 +855,13 @@ export class ContextMenuManager extends ResourceTracker {
    * @param {Object} tab - The tab to activate the mode in
    */
   async _activateSelectElement(tab) {
-    if (!tab || !tab.id) return;
+    if (!tab || !tab.id) {
+      await notifySelectElementActivationFailure();
+      return;
+    }
 
+    let result;
     try {
-      // Check if tab is accessible before attempting activation
-      const tabAccess = await tabPermissionChecker.checkTabAccess(tab.id);
-
-      if (!tabAccess.isAccessible) {
-        logger.warn(`Cannot activate select element mode for tab ${tab.id}: ${tabAccess.errorMessage}`);
-        return;
-      }
-
       logger.info(`Activating select mode for tab ${tab.id} via central handler`);
 
       const [targetLanguage, provider] = await Promise.all([
@@ -880,7 +877,7 @@ export class ContextMenuManager extends ResourceTracker {
       const sender = { tab };
 
       // Element Selection handler is already imported statically
-      await handleActivateSelectElementModeLazy(message, sender);
+      result = await handleActivateSelectElementModeLazy(message, sender);
     } catch (error) {
       if (ExtensionContextManager.isContextError(error)) {
         ExtensionContextManager.handleContextError(error, `context-menu:activate-select-element:tab-${tab.id}`);
@@ -888,6 +885,7 @@ export class ContextMenuManager extends ResourceTracker {
         logger.error(`Could not activate select element mode for tab ${tab.id}:`, error);
       }
     }
+    await notifySelectElementActivationFailure(result);
   }
 
   /**

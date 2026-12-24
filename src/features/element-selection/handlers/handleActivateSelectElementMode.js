@@ -1,6 +1,5 @@
 // src/background/handlers/element-selection/handleActivateSelectElementMode.js
 import browser from 'webextension-polyfill';
-import { ErrorHandler } from '@/shared/error-management/ErrorHandler.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
 import { MessageFormat, MessagingContexts } from '@/shared/messaging/core/MessagingCore.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
@@ -20,6 +19,7 @@ import {
   invalidateOlderActivationAttempts,
   invalidateRetainedSessionRecovery,
   isActivationAttemptCurrent,
+  isActivationAttemptSuperseded,
   isDeactivationPending,
   isRetainedSessionRecoveryCurrent,
   isStructurallyNonInjectableFrame,
@@ -33,8 +33,6 @@ import { handleDeactivateSelectElementMode } from './handleDeactivateSelectEleme
 import { getSelectElementActivationErrorMessage } from '../utils/activationError.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.ELEMENT_SELECTION, 'handleActivateSelectElementMode');
-
-const errorHandler = new ErrorHandler();
 
 // Unlike broad extension-context failures, these messages prove no target
 // content receiver existed, so this dispatch cannot have activated the frame.
@@ -222,6 +220,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           message: 'Select Element activation was superseded',
           tabId: targetTabId,
           activated: false,
+          superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
         };
       }
 
@@ -260,6 +259,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           message: 'Select Element activation was superseded',
           tabId: targetTabId,
           activated: false,
+          superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
         };
       }
 
@@ -272,6 +272,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           message: 'Select Element activation was superseded or Page Translation authority could not be revoked',
           tabId: targetTabId,
           activated: false,
+          superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
         };
       }
 
@@ -353,6 +354,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
             message: 'Select Element activation was superseded',
             tabId: targetTabId,
             activated: false,
+            superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
             response: strictResults[0].response,
           };
         }
@@ -414,6 +416,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           message: 'Failed to communicate with tab - try refreshing the page',
           tabId: targetTabId,
           activated: false,
+          superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
           error: safeMessage,
           errorType: ErrorTypes.SELECT_ELEMENT,
           errorDetails: {
@@ -438,6 +441,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           message: 'Content script did not confirm Select Element state',
           tabId: targetTabId,
           activated: false,
+          superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
           isLegacyResponse: true,
           isRestrictedPage: access.isRestricted,
           tabUrl: access.fullUrl
@@ -462,6 +466,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
           error: safeMessage,
           tabId: targetTabId,
           activated: false,
+          superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
           isRestrictedPage: access.isRestricted, // Use actual permission check, not content script's guess
           isCompatibilityIssue: response.isCompatibilityIssue || false,
           errorType: response.errorType || ErrorTypes.SELECT_ELEMENT,
@@ -485,6 +490,7 @@ export async function handleActivateSelectElementMode(message, sender, internalO
         message: 'Content script did not confirm Select Element activation',
         tabId: targetTabId,
         activated: false,
+        superseded: isActivationAttemptSuperseded(targetTabId, activationGeneration),
         isRestrictedPage: access.isRestricted,
         tabUrl: access.fullUrl,
         response,
@@ -493,26 +499,13 @@ export async function handleActivateSelectElementMode(message, sender, internalO
       completeActivationAttempt(targetTabId, activationGeneration, activationAttemptToken);
     }
   } catch (error) {
-    const isContextError = ExtensionContextManager.isContextError(error);
-    if (isContextError) {
+    if (ExtensionContextManager.isContextError(error)) {
       ExtensionContextManager.handleContextError(error, 'handleActivateSelectElementMode');
     } else {
       logger.error('Exception in handleActivateSelectElementMode:', error);
     }
     
     const safeMessage = await getSelectElementActivationErrorMessage();
-    const displayError = Object.assign(new Error(safeMessage), {
-      type: ErrorTypes.SELECT_ELEMENT,
-      cause: error,
-    });
-    if (!isContextError) {
-      errorHandler.handle(displayError, {
-        type: ErrorTypes.SELECT_ELEMENT,
-        context: 'handleActivateSelectElementMode',
-        messageData: message,
-      });
-    }
-
     const response = {
       success: false,
       message: safeMessage,

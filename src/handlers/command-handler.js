@@ -9,6 +9,7 @@ import { LOG_COMPONENTS } from "@/shared/logging/logConstants.js";
 import { sendMessage } from "@/shared/messaging/core/UnifiedMessaging.js";
 import { injectContentScriptsForTab } from "@/core/background/handlers/common/contentScriptInjector.js";
 import { handleActivateSelectElementModeLazy } from "@/core/background/handlers/lazy/handleElementSelectionLazy.js";
+import { notifySelectElementActivationFailure } from "@/features/element-selection/utils/activationError.js";
 const logger = getScopedLogger(LOG_COMPONENTS.BACKGROUND, "command-handler");
 
 async function handleCommand(tab, action, data = {}) {
@@ -117,6 +118,7 @@ async function handleSelectElementCommand(tab) {
     }
 
     if (result?.success !== true) {
+      await notifySelectElementActivationFailure(result);
       return false;
     }
 
@@ -129,6 +131,7 @@ async function handleSelectElementCommand(tab) {
       `[CommandHandler] Error handling select element command:`,
       error,
     );
+    await notifySelectElementActivationFailure();
 
     return false;
   }

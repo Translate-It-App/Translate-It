@@ -36,7 +36,8 @@ const mocks = vi.hoisted(() => {
       onUpdated: createEvent(),
       onRemoved: createEvent()
     },
-    windows: { onFocusChanged: createEvent() }
+    windows: { onFocusChanged: createEvent() },
+    notifications: { create: vi.fn().mockResolvedValue('id') }
   };
 
   return {
@@ -109,6 +110,10 @@ vi.mock('@/utils/UtilsFactory.js', () => ({
   utilsFactory: mocks.utilsFactory
 }));
 
+vi.mock('@/utils/i18n/i18n.js', () => ({
+  getTranslationString: mocks.getTranslationString
+}));
+
 vi.mock('@/shared/logging/logger.js', () => ({
   getScopedLogger: () => mocks.logger
 }));
@@ -144,6 +149,7 @@ vi.mock('@/core/background/handlers/page-translation/handlePageTranslation.js', 
 
 import { ContextMenuManager } from './context-menu.js';
 import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { handleActivateSelectElementModeLazy } from '@/core/background/handlers/lazy/handleElementSelectionLazy.js';
 
 const CONTEXT_MENU_SETTING_KEYS = [
   'EXTENSION_ENABLED',
@@ -956,6 +962,44 @@ describe('ContextMenuManager keyed storage reads', () => {
       { tab: { id: 42 } }
     );
     expect(mocks.getEffectiveProviderAsync).not.toHaveBeenCalled();
+  });
+
+  it('activates Select Element for the clicked tab without a notification', async () => {
+    handleActivateSelectElementModeLazy.mockResolvedValueOnce({ success: true, activated: true });
+
+    await manager.handleMenuClick({ menuItemId: 'translate-with-select-element' }, { id: 42 });
+
+    expect(handleActivateSelectElementModeLazy).toHaveBeenCalledExactlyOnceWith({
+      action: MessageActions.ACTIVATE_SELECT_ELEMENT_MODE,
+      context: 'context-menu',
+      data: { active: true, tabId: 42, targetLanguage: 'en', provider: 'googlev2' }
+    }, { tab: { id: 42 } });
+    expect(mocks.browser.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['translate-with-select-element', 'action-translate-element'])('notifies once when %s is refused', async (menuItemId) => {
+    if (menuItemId === 'action-translate-element') mocks.browser.tabs.query.mockResolvedValueOnce([{ id: 42 }]);
+    handleActivateSelectElementModeLazy.mockResolvedValueOnce({ success: false, isRestrictedPage: true });
+
+    await manager.handleMenuClick({ menuItemId }, { id: 42 });
+
+    expect(mocks.browser.notifications.create).toHaveBeenCalledOnce();
+  });
+
+  it('notifies once when the Select Element request cannot be prepared', async () => {
+    mocks.getEffectiveProviderAsync.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await manager.handleMenuClick({ menuItemId: 'translate-with-select-element' }, { id: 42 });
+
+    expect(handleActivateSelectElementModeLazy).not.toHaveBeenCalled();
+    expect(mocks.browser.notifications.create).toHaveBeenCalledOnce();
+  });
+
+  it('notifies once when Select Element is clicked outside a tab', async () => {
+    await manager.handleMenuClick({ menuItemId: 'translate-with-select-element' }, undefined);
+
+    expect(handleActivateSelectElementModeLazy).not.toHaveBeenCalled();
+    expect(mocks.browser.notifications.create).toHaveBeenCalledOnce();
   });
 
   it('keeps restricted-page failures in the canonical handler without trying another tab', async () => {

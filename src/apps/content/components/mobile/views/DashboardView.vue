@@ -198,6 +198,7 @@ import { useUnifiedI18n } from "@/composables/shared/useUnifiedI18n.js";
 import { useMobileStore } from "@/store/modules/mobile.js";
 import { useSettingsStore } from "@/features/settings/stores/settings.js";
 import { useErrorHandler } from "@/composables/shared/useErrorHandler.js";
+import { getSelectElementActivationFailure } from "@/features/element-selection/utils/activationError.js";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import {
   getProviderModeValidationError,
@@ -405,6 +406,7 @@ const translatePage = (event) => {
 };
 
 const activateSelectElement = async () => {
+  let result;
   try {
     const provider = selectElementProvider.value;
     const validationError = getModeValidationError(provider, TranslationMode.Select_Element);
@@ -416,16 +418,20 @@ const activateSelectElement = async () => {
       provider,
     });
     mobileStore.closeSheet();
-    await sendMessage({
+    result = await sendMessage({
       action: MessageActions.ACTIVATE_SELECT_ELEMENT_MODE,
       data: { provider },
-    });
+    }, { returnFailureResponse: true });
   } catch (err) {
     if (ExtensionContextManager.isContextError(err)) {
       notifyActionError(err, "mobile-dashboard:select-element");
-    } else {
-      logger.error("Select Element handler failed:", err);
+      return;
     }
+    logger.error("Select Element handler failed:", err);
+  }
+  const failure = await getSelectElementActivationFailure(result);
+  if (failure) {
+    await handleError(failure, "mobile-dashboard:select-element", { showToast: true });
   }
 };
 

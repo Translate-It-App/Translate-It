@@ -30,6 +30,7 @@ vi.mock('./selectElementStateManager.js', () => ({
   invalidateOlderActivationAttempts: vi.fn(() => []),
   invalidateRetainedSessionRecovery: vi.fn(),
   isActivationAttemptCurrent: vi.fn(() => true),
+  isActivationAttemptSuperseded: vi.fn(() => false),
   isDeactivationPending: vi.fn(() => false),
   isRetainedSessionRecoveryCurrent: vi.fn(() => true),
   isStructurallyNonInjectableFrame: vi.fn(() => false),

@@ -208,6 +208,16 @@ Unexpected activation failures use the shared
 `ErrorTypes.SELECT_ELEMENT`. Original exceptions remain diagnostic only; raw
 runtime messages do not cross activation response boundaries.
 
+The caller that requested the activation owns its failure feedback. The
+background handler and the content script only return a response.
+`getSelectElementActivationFailure()` decides whether there is something to
+show. An activation that a newer request replaced or a deactivation cancelled
+(`superseded: true`) stays silent. An activation that a navigation interrupted is
+a failure. The desktop FAB and the mobile dashboard show a toast in the page. The
+popup, side panel, context menu and keyboard shortcut use
+`notifySelectElementActivationFailure()`, a browser notification, because the
+tab may have no content script.
+
 ## Selection and SelectElementPolicy
 
 Selection has separate contracts for:
@@ -561,7 +571,7 @@ Feature-owned paths:
 | `NODE_ALREADY_TRANSLATED` | Silent feature-owned skip; cleanup reason `error` |
 | `FEATURE_BLOCKED` | Silent defensive skip |
 | Context invalidation | `ExtensionContextManager` |
-| Activation failure | Safe activation-error contract |
+| Activation failure | The activation caller, through the safe activation-error contract |
 
 Raw provider/runtime messages remain logs or diagnostic `cause` values. They are
 not the user-facing Select Element contract.
