@@ -197,6 +197,27 @@
           </div>
         </div>
 
+        <!-- Edge Voice List Refresh -->
+        <div
+          v-if="isEdgeEngine"
+          class="drawer-voice-refresh"
+        >
+          <span
+            class="voice-refresh-status"
+            :class="{ 'error': voiceRefreshStatus === 'error' }"
+            role="status"
+            aria-live="polite"
+          >{{ voiceRefreshMessage }}</span>
+          <BaseButton
+            variant="outline"
+            size="xs"
+            :loading="voiceRefreshStatus === 'loading'"
+            @click="refreshVoices"
+          >
+            {{ t('tts_refresh_voices') || 'Refresh Voices' }}
+          </BaseButton>
+        </div>
+
         <div class="drawer-body">
           <div 
             v-if="!isLanguagesLoaded" 
@@ -294,7 +315,7 @@
 
 <script setup>
 import './TTSTab.scss'
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import browser from 'webextension-polyfill'
 import { useSettingsStore } from '@/features/settings/stores/settings.js'
 import { useUnifiedI18n } from '@/composables/shared/useUnifiedI18n.js'
@@ -344,6 +365,8 @@ const isDrawerOpen = ref(false)
 const searchQuery = ref('')
 const customPreviewText = ref('')
 const edgeVoices = ref([])
+const voiceRefreshStatus = ref('') // '', 'loading', 'success' or 'error'
+let voicesRequestedAt = 0 // When the refreshed voices on screen were requested
 const playingLangCode = ref(null)
 const tempPreferredVoices = ref({})
 
@@ -379,7 +402,7 @@ const handleKeyDown = (e) => {
 onMounted(async () => {
   try {
     await loadLanguages()
-    edgeVoices.value = await ttsVoiceService.getVoices()
+    await showCachedVoices()
     window.addEventListener('keydown', handleKeyDown)
   } catch (err) {
     logger.warn('Failed to load voices lists in options view:', err)
@@ -398,13 +421,51 @@ const activeEngineName = computed(() => {
   return currentEngine === TTS_ENGINES.EDGE ? 'Edge Neural' : 'Google'
 })
 
-const openVoicesDrawer = async () => {
+const isEdgeEngine = computed(() => (ttsEngine.value || TTS_ENGINES.EDGE) === TTS_ENGINES.EDGE)
+
+const voiceRefreshMessage = computed(() => {
+  switch (voiceRefreshStatus.value) {
+    case 'loading': return t('tts_voices_refreshing') || 'Refreshing voices...'
+    case 'success': return t('tts_voices_refreshed') || 'Voice list is up to date.'
+    case 'error': return t('tts_voices_refresh_failed') || 'Could not refresh voices. Showing the current list.'
+    default: return ''
+  }
+})
+
+// Storage can be empty or older than the voices on screen, for example when it is full
+const showCachedVoices = async () => {
+  const { voices, isFresh, timestamp } = await ttsVoiceService.getCachedVoices()
+  if (timestamp > voicesRequestedAt) edgeVoices.value = voices
+  return isFresh
+}
+
+const refreshVoices = async () => {
+  voiceRefreshStatus.value = 'loading'
+  const requestedAt = Date.now()
+  const voices = await ttsVoiceService.refreshVoices()
+  if (voices.length > 0) {
+    edgeVoices.value = voices
+    voicesRequestedAt = requestedAt
+  }
+  voiceRefreshStatus.value = voices.length > 0 ? 'success' : 'error'
+}
+
+// Show the latest cached voices and request new ones only if they have expired
+const loadVoices = async () => {
+  if (voiceRefreshStatus.value === 'loading') return
+  voiceRefreshStatus.value = ''
+  if (!await showCachedVoices()) await refreshVoices()
+}
+
+// Runs when the drawer opens, or when Edge is selected while it is open
+watch(() => isDrawerOpen.value && isEdgeEngine.value, (isShown) => {
+  if (isShown) loadVoices()
+})
+
+const openVoicesDrawer = () => {
   searchQuery.value = ''
   tempPreferredVoices.value = clonePreferredVoices(settingsStore.settings?.TTS_PREFERRED_VOICES)
   isDrawerOpen.value = true
-  if (edgeVoices.value.length === 0) {
-    edgeVoices.value = await ttsVoiceService.getVoices()
-  }
 }
 
 const saveAndCloseVoicesDrawer = () => {
@@ -456,6 +517,13 @@ const filteredLanguages = computed(() => {
   )
 })
 
+// Keep a saved voice visible when the current voice list does not contain it
+const withSavedVoice = (langCode, options) => {
+  const savedVoice = getPreferredVoiceValue(langCode)
+  if (savedVoice === 'default' || options.some(opt => opt.value === savedVoice)) return options
+  return [{ value: savedVoice, label: savedVoice }, ...options]
+}
+
 // Get available voice options dynamically for the selected engine and language
 const getVoiceOptionsForLang = (langCode) => {
   const currentEngine = ttsEngine.value || TTS_ENGINES.EDGE
@@ -467,12 +535,12 @@ const getVoiceOptionsForLang = (langCode) => {
       const staticVoice = PROVIDER_CONFIGS[TTS_ENGINES.EDGE].voices[langCode] || 
                           PROVIDER_CONFIGS[TTS_ENGINES.EDGE].voices[baseLang]
       if (staticVoice) {
-        return [{ value: staticVoice, label: `${staticVoice} ${t('tts_static_fallback') || '(Static Fallback)'}` }]
+        return withSavedVoice(langCode, [{ value: staticVoice, label: `${staticVoice} ${t('tts_static_fallback') || '(Static Fallback)'}` }])
       }
       return []
     }
     
-    return edgeVoices.value
+    return withSavedVoice(langCode, edgeVoices.value
       .filter(v => {
         const locale = v.Locale.toLowerCase()
         return locale === langCode.toLowerCase() || locale.startsWith(`${baseLang}-`)
@@ -488,7 +556,7 @@ const getVoiceOptionsForLang = (langCode) => {
           value: shortName,
           label: `${genderEmoji} ${cleanName}`
         }
-      })
+      }))
   } else {
     // Google TTS Dialects
     const googleDialects = {

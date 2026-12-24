@@ -89,7 +89,8 @@ Prevents overwhelming failing services and protects user IP reputation:
 ### 8. `TTSVoiceService.js` (Voice Management)
 Handles the dynamic aspects of Microsoft Edge voices:
 - **Dynamic Fetching**: Downloads the live voice list from Microsoft using a trusted client token.
-- **Caching**: Implements a 24-hour cache in `storage.local` to avoid redundant network requests.
+- **Caching**: Keeps the last usable list in `storage.local` and treats it as fresh for 24 hours to avoid redundant network requests. `getVoices()` returns an expired list at once and refreshes it in the background. After a failed refresh it does not ask again for 5 minutes. That time is kept in memory, so a restarted background can ask earlier.
+- **Refresh**: `refreshVoices()` requests a new list whatever the age of the cache. Simultaneous calls in one extension context share a request, which is given up after 15 seconds. The cache stays unchanged if the request fails, the response is empty or malformed, or another context has already cached a later request.
 - **Dialect Prioritization**: Implements a "Preferred Region" logic (e.g., prioritizing `en-US` over `en-AU` for English) to ensure natural sounding defaults.
 
 ### 9. Owner-Aware Cleanup Logic
@@ -166,6 +167,7 @@ When searching for a voice, the system follows this priority:
 - **Lifecycle-Linked Cleanup**: The Selection Toolbar explicitly stops playback upon dismissal (outside click) or component destruction, preventing background audio "leaks" after the user has finished their interaction.
 - **Instant Feedback**: The composable clears previous error states at the start of each call, ensuring the UI always reacts to retries.
 - **Background Initialization**: `LifecycleManager.js` triggers a background voice list update on startup if the 24-hour cache has expired.
+- **Voice Drawer**: With Edge selected, opening **Manage Voices & Accents** shows the cached voices and requests a new list only if none from the last 24 hours is cached. **Refresh Voices** requests one at any time. The voice list is not part of the staged Save/Cancel settings, and refreshing it never changes `TTS_PREFERRED_VOICES`.
 
 ### Reliable Messaging
 - **Proactive Error Notification**: `TTSDispatcher` notifies the state manager immediately upon logical failures (Circuit Breaker, Unsupported Language) before network calls are made.

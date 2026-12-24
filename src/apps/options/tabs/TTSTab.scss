@@ -430,6 +430,39 @@
   }
 }
 
+/* Edge Voice List Refresh */
+.drawer-voice-refresh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-md;
+  padding: $spacing-sm $spacing-lg;
+  border-bottom: 1px solid var(--color-border);
+
+  .voice-refresh-status {
+    font-size: $font-size-sm;
+    color: var(--color-text);
+
+    &.error {
+      color: var(--color-error);
+    }
+  }
+
+  /* BaseButton uses important declarations; these scoped overrides match that convention. */
+  /* stylelint-disable declaration-no-important */
+  .ti-btn {
+    /* Room for the 12px spinner, so that the width stays the same while loading */
+    padding-inline: 24px !important;
+    border-radius: $border-radius-base !important;
+  }
+
+  .ti-base-loading-spinner {
+    position: absolute !important;
+    inset-inline-start: 8px !important;
+  }
+  /* stylelint-enable declaration-no-important */
+}
+
 /* Drawer Body Scroll Area */
 .drawer-body {
   flex: 1 !important;

@@ -752,6 +752,18 @@
   "tts_custom_preview_placeholder": {
     "message": "Type something to test the voice..."
   },
+  "tts_refresh_voices": {
+    "message": "Refresh Voices"
+  },
+  "tts_voices_refreshing": {
+    "message": "Refreshing voices..."
+  },
+  "tts_voices_refreshed": {
+    "message": "Voice list is up to date."
+  },
+  "tts_voices_refresh_failed": {
+    "message": "Could not refresh voices. Showing the current list."
+  },
   "import_success": {
     "message": "Settings imported successfully."
   },
