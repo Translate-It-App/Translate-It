@@ -596,6 +596,30 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
       }
     });
 
+    it('updates the displayed catalog when the clock moves backward during an in-flight refresh', async () => {
+      const baseTime = Date.UTC(2026, 11, 1);
+      vi.useFakeTimers({ toFake: ['Date'], now: baseTime });
+      try {
+        storeVoices([aria], false, baseTime - 10000);
+        const finishRefresh = holdRefresh();
+
+        const wrapper = mountTab();
+        await flushPromises();
+        await openDrawer(wrapper);
+        expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName]);
+        expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
+
+        // System clock moves backward while the refresh (stamped at baseTime) is in flight
+        vi.setSystemTime(baseTime - 5000);
+        await finishRefresh([nova], baseTime);
+
+        expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+        expect(refreshStatus(wrapper)).toBe('tts_voices_refreshed');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('does not start a duplicate refresh if a manual refresh begins while reading cache', async () => {
       let finishRead;
       storeVoices([aria], false, 100);

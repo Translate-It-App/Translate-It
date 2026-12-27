@@ -433,15 +433,15 @@ const voiceRefreshMessage = computed(() => {
   }
 })
 
-const shouldApplyCatalog = (timestamp, allowEqual = false) => {
+const shouldApplyCatalog = (timestamp, fromRefresh = false) => {
   if (typeof timestamp !== 'number') return false
   if (displayedVoicesTimestamp === 0) return true
   const now = Date.now()
   const displayedInFuture = displayedVoicesTimestamp > now
   const nextInFuture = timestamp > now
   if (displayedInFuture && !nextInFuture) return true
-  if (!displayedInFuture && nextInFuture) return false
-  return allowEqual ? timestamp >= displayedVoicesTimestamp : timestamp > displayedVoicesTimestamp
+  if (!fromRefresh && !displayedInFuture && nextInFuture) return false
+  return fromRefresh ? timestamp >= displayedVoicesTimestamp : timestamp > displayedVoicesTimestamp
 }
 
 // Storage can be empty or older than the voices on screen, for example when it is full
