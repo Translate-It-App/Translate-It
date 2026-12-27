@@ -68,7 +68,7 @@ vi.mock('@/features/tts/composables/useTTSSmart.js', async () => {
 
 const mockVoiceService = vi.hoisted(() => ({
   getCachedVoices: vi.fn(),
-  refreshVoices: vi.fn()
+  refreshVoicesWithTimestamp: vi.fn()
 }));
 vi.mock('@/features/tts/services/TTSVoiceService.js', () => ({
   ttsVoiceService: mockVoiceService
@@ -110,7 +110,7 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
     mockSettingsStore.settings.TTS_PREFERRED_VOICES = {};
     mockLanguages.languages = [{ code: 'en', name: 'English' }];
     mockVoiceService.getCachedVoices.mockResolvedValue({ voices: [], isFresh: false });
-    mockVoiceService.refreshVoices.mockResolvedValue([]);
+    mockVoiceService.refreshVoicesWithTimestamp.mockResolvedValue({ voices: [], timestamp: null });
   });
 
   const openDrawer = async (wrapper) => {
@@ -380,9 +380,9 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
 
     const holdRefresh = () => {
       let finish;
-      mockVoiceService.refreshVoices.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-      return async (voices) => {
-        finish(voices);
+      mockVoiceService.refreshVoicesWithTimestamp.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+      return async (voices, timestamp = Date.now()) => {
+        finish({ voices, timestamp });
         await flushPromises();
       };
     };
@@ -405,13 +405,13 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
       storeVoices([nova], false);
       const wrapper = mountTab();
       await flushPromises();
-      expect(mockVoiceService.refreshVoices).not.toHaveBeenCalled();
+      expect(mockVoiceService.refreshVoicesWithTimestamp).not.toHaveBeenCalled();
 
-      storeVoices([aria, nova], true);
+      storeVoices([aria, nova], true, 2);
       await openDrawer(wrapper);
       expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
       expect(refreshStatus(wrapper)).toBe('');
-      expect(mockVoiceService.refreshVoices).not.toHaveBeenCalled();
+      expect(mockVoiceService.refreshVoicesWithTimestamp).not.toHaveBeenCalled();
     });
 
     it('shows an expired list while a new one is loading', async () => {
@@ -432,7 +432,7 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
 
     it('refreshes a fresh list on demand without touching the settings', async () => {
       mockSettingsStore.settings.TTS_PREFERRED_VOICES = { en: { edge: nova.ShortName, google: 'default' } };
-      mockVoiceService.refreshVoices.mockResolvedValue([aria, nova]);
+      mockVoiceService.refreshVoicesWithTimestamp.mockResolvedValue({ voices: [aria, nova], timestamp: Date.now() });
       const wrapper = mountTab();
       await openDrawer(wrapper);
       await refreshButton(wrapper).trigger('click');
@@ -467,7 +467,7 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
       await openDrawer(wrapper);
 
       expect(refreshStatus(wrapper)).toBe('tts_voices_refreshing');
-      expect(mockVoiceService.refreshVoices).toHaveBeenCalledTimes(1);
+      expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
 
       await finishRefresh([aria, nova]);
       expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
@@ -483,7 +483,7 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
       ['an older expired list', [aria], false],
       ['an older fresh list', [aria], true]
     ])('keeps the refreshed voices on screen when storage has %s', async (_label, voices, isFresh) => {
-      mockVoiceService.refreshVoices.mockResolvedValueOnce([nova]);
+      mockVoiceService.refreshVoicesWithTimestamp.mockResolvedValueOnce({ voices: [nova], timestamp: Date.now() });
       const wrapper = mountTab();
       storeVoices(voices, isFresh);
       await openDrawer(wrapper);
@@ -502,7 +502,7 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
       const preferredVoices = { en: { edge: nova.ShortName, google: 'default' } };
       mockSettingsStore.settings.TTS_PREFERRED_VOICES = preferredVoices;
       storeVoices(voices, false);
-      mockVoiceService.refreshVoices.mockResolvedValue(refreshed);
+      mockVoiceService.refreshVoicesWithTimestamp.mockResolvedValue({ voices: refreshed, timestamp: Date.now() });
       const wrapper = mountTab();
       await openDrawer(wrapper);
 
@@ -520,11 +520,127 @@ describe('TTSTab.vue - Voices drawer staged save', () => {
       await flushPromises();
       await openDrawer(wrapper);
       expect(wrapper.find('.drawer-voice-refresh').exists()).toBe(false);
-      expect(mockVoiceService.refreshVoices).not.toHaveBeenCalled();
+      expect(mockVoiceService.refreshVoicesWithTimestamp).not.toHaveBeenCalled();
 
       mockSettingsStore.settings.TTS_ENGINE = 'edge';
       await flushPromises();
-      expect(mockVoiceService.refreshVoices).toHaveBeenCalledTimes(1);
+      expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a stale cache read that resolves after a newer cache read', async () => {
+      let finishFirstRead;
+      mockVoiceService.getCachedVoices
+        .mockReturnValueOnce(new Promise((resolve) => { finishFirstRead = resolve; }))
+        .mockResolvedValueOnce({ voices: [nova], isFresh: true, timestamp: 200 });
+
+      const wrapper = mountTab();
+      await openDrawer(wrapper);
+      expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+
+      finishFirstRead({ voices: [aria], isFresh: false, timestamp: 100 });
+      await flushPromises();
+      expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+    });
+
+    it('does not let a refresh started earlier overwrite newer cached voices displayed meanwhile', async () => {
+      const baseTime = Date.UTC(2026, 11, 1);
+      vi.useFakeTimers({ toFake: ['Date'], now: baseTime });
+      try {
+        let finishInitialRead;
+        mockVoiceService.getCachedVoices
+          .mockReturnValueOnce(new Promise((resolve) => { finishInitialRead = resolve; }))
+          .mockResolvedValueOnce({ voices: [aria], isFresh: false, timestamp: 100 });
+        const finishRefresh = holdRefresh();
+
+        const wrapper = mountTab();
+        await flushPromises();
+        await openDrawer(wrapper);
+        expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
+
+        // A newer cache read completes while the earlier refresh (timestamp = baseTime - 100) is still in flight
+        finishInitialRead({ voices: [nova], isFresh: true, timestamp: baseTime });
+        await flushPromises();
+        expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+
+        // Even after the earlier refresh finishes, its older background timestamp must not replace the newer list
+        await finishRefresh([aria], baseTime - 100);
+        expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('updates the displayed catalog after a system clock rollback using the background timestamp', async () => {
+      const now = Date.UTC(2026, 11, 1);
+      const day = 24 * 60 * 60 * 1000;
+      vi.useFakeTimers({ toFake: ['Date'], now });
+      try {
+        // Cached voices were stored before the clock was rolled back (future timestamp)
+        storeVoices([aria], false, now + day);
+        mockVoiceService.refreshVoicesWithTimestamp.mockResolvedValueOnce({ voices: [nova], timestamp: now });
+
+        const wrapper = mountTab();
+        await flushPromises();
+        await openDrawer(wrapper);
+
+        expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+        expect(refreshStatus(wrapper)).toBe('tts_voices_refreshed');
+
+        // A subsequent stale cache read with the pre-rollback future timestamp must not overwrite it
+        storeVoices([aria], false, now + day);
+        await wrapper.find('.drawer-close-btn').trigger('click');
+        await openDrawer(wrapper);
+        expect(listedVoices(wrapper)).toEqual(['default', nova.ShortName]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not start a duplicate refresh if a manual refresh begins while reading cache', async () => {
+      let finishRead;
+      storeVoices([aria], false, 100);
+      const wrapper = mountTab();
+      await flushPromises();
+
+      mockVoiceService.getCachedVoices.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+      const finishRefresh = holdRefresh();
+
+      await openDrawer(wrapper);
+      await refreshButton(wrapper).trigger('click');
+      expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
+
+      finishRead({ voices: [aria], isFresh: false, timestamp: 100 });
+      await flushPromises();
+      expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
+
+      await finishRefresh([aria, nova]);
+      expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
+    });
+
+    it('does not start another automatic refresh if a manual refresh completed while reading cache', async () => {
+      let finishRead;
+      storeVoices([aria], false, 100);
+      const wrapper = mountTab();
+      await flushPromises();
+
+      mockVoiceService.getCachedVoices.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+      const finishRefresh = holdRefresh();
+
+      await openDrawer(wrapper);
+      await refreshButton(wrapper).trigger('click');
+      expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
+
+      // Manual refresh completes BEFORE the pending cache read resolves
+      await finishRefresh([aria, nova], 200);
+      expect(refreshStatus(wrapper)).toBe('tts_voices_refreshed');
+      expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
+
+      // Pending stale cache read now resolves with isFresh: false
+      finishRead({ voices: [aria], isFresh: false, timestamp: 100 });
+      await flushPromises();
+      expect(mockVoiceService.refreshVoicesWithTimestamp).toHaveBeenCalledTimes(1);
+      expect(refreshStatus(wrapper)).toBe('tts_voices_refreshed');
+      expect(listedVoices(wrapper)).toEqual(['default', aria.ShortName, nova.ShortName]);
     });
   });
 });

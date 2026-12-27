@@ -270,6 +270,7 @@ class LifecycleManager {
       [MessageActions.GOOGLE_TTS_ENDED]: Handlers.handleTTSEndedLazy,
       [MessageActions.INTERNAL_TTS_CHUNK_FINISHED]: Handlers.handleTTSEndedLazy,
       [MessageActions.OFFSCREEN_READY]: Handlers.handleOffscreenReadyLazy,
+      [MessageActions.TTS_REFRESH_VOICES]: Handlers.handleTTSRefreshVoicesLazy,
       'clearTTSHandlerCache': Handlers.clearTTSHandlerCache,
       'getTTSHandlerStats': Handlers.getTTSHandlerStats,
       

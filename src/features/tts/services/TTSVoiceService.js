@@ -6,6 +6,9 @@ import { getScopedLogger } from '@/shared/logging/logger.js';
 import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { PROVIDER_CONFIGS } from '@/features/tts/constants/ttsProviders.js';
 import { TTS_ENGINES } from '@/shared/constants/tts.js';
+import { getActiveEnvironment, ENVIRONMENTS } from '@/core/contextCore.js';
+import { MessageActions } from '@/shared/messaging/core/MessageActions.js';
+import { sendMessage } from '@/shared/messaging/core/UnifiedMessaging.js';
 
 const logger = getScopedLogger(LOG_COMPONENTS.TTS, 'TTSVoiceService');
 
@@ -99,16 +102,50 @@ class TTSVoiceService {
 
   /**
    * Refresh voices from Microsoft, whatever the age of the cache.
+   * Non-background contexts delegate to the background service worker so
+   * concurrent refreshes across contexts share a single operation.
    * Calls made while a refresh is running share its result.
    * @returns {Promise<Array>} - Latest voices, or an empty array if the refresh failed
    */
   refreshVoices() {
+    return this.refreshVoicesWithTimestamp().then(({ voices }) => voices);
+  }
+
+  /**
+   * Refresh voices and return the background owner's actual catalog timestamp.
+   * @returns {Promise<{voices: Array, timestamp: number|null}>}
+   */
+  refreshVoicesWithTimestamp() {
     if (!this._refreshPromise) {
-      this._refreshPromise = this._fetchVoices().finally(() => {
+      const task = getActiveEnvironment() === ENVIRONMENTS.BACKGROUND
+        ? this._fetchVoices()
+        : this._refreshViaBackground();
+      this._refreshPromise = task.finally(() => {
         this._refreshPromise = null;
       });
     }
     return this._refreshPromise;
+  }
+
+  /**
+   * Delegate a voice refresh request to the background owner
+   * @private
+   */
+  async _refreshViaBackground() {
+    try {
+      const response = await sendMessage({ action: MessageActions.TTS_REFRESH_VOICES });
+      if (isVoiceList(response?.voices)) {
+        return {
+          voices: response.voices,
+          timestamp: typeof response.timestamp === 'number' ? response.timestamp : null
+        };
+      }
+      throw new Error('Unusable voice list response');
+    } catch (error) {
+      this._failedAt = Date.now();
+      logger.warn('Failed to refresh voices via background, keeping cached or static voices.', error);
+      return { voices: [], timestamp: null };
+    }
   }
 
   /**
@@ -133,18 +170,20 @@ class TTSVoiceService {
       const voices = await response.json();
       if (!isVoiceList(voices)) throw new Error('Unusable voice list');
 
-      // Another extension context may have cached the answer to a later request
+      // Another context may have cached the answer to a same-time or later request
       const cached = await this.getCachedVoices();
-      if (cached.isFresh && cached.timestamp > requestedAt) return cached.voices;
+      if (cached.isFresh && cached.timestamp >= requestedAt) {
+        return { voices: cached.voices, timestamp: cached.timestamp };
+      }
 
       await this._cacheVoices(voices, requestedAt);
       
       logger.info(`Successfully updated voice list: ${voices.length} voices found.`);
-      return voices;
+      return { voices, timestamp: requestedAt };
     } catch (error) {
       this._failedAt = Date.now();
       logger.warn('Failed to refresh voices, keeping cached or static voices.', error);
-      return [];
+      return { voices: [], timestamp: null };
     }
   }
 

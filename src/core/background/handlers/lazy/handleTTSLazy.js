@@ -155,6 +155,34 @@ export const handleTTSEndedLazy = async (message, sender) => {
 };
 
 /**
+ * Lazy handler for TTS_REFRESH_VOICES action
+ */
+export const handleTTSRefreshVoicesLazy = async () => {
+  try {
+    logger.info('[TTSLazyHandler] TTS_REFRESH_VOICES requested');
+
+    const { ttsVoiceService } = await import('@/features/tts/services/TTSVoiceService.js');
+    const { voices, timestamp } = await ttsVoiceService.refreshVoicesWithTimestamp();
+
+    return {
+      success: true,
+      voices,
+      timestamp
+    };
+  } catch (error) {
+    logger.error('[TTSLazyHandler] Failed to handle TTS_REFRESH_VOICES:', error);
+    return {
+      success: false,
+      voices: [],
+      error: {
+        message: 'Failed to refresh TTS voices',
+        type: 'TTS_REFRESH_VOICES_ERROR'
+      }
+    };
+  }
+};
+
+/**
  * Get TTS handler statistics
  */
 export const getTTSHandlerStats = () => {

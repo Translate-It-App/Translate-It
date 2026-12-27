@@ -366,7 +366,8 @@ const searchQuery = ref('')
 const customPreviewText = ref('')
 const edgeVoices = ref([])
 const voiceRefreshStatus = ref('') // '', 'loading', 'success' or 'error'
-let voicesRequestedAt = 0 // When the refreshed voices on screen were requested
+let displayedVoicesTimestamp = 0 // Background catalog timestamp of the voices currently on screen
+let voiceRefreshRun = 0 // Incremented each time a refresh starts
 const playingLangCode = ref(null)
 const tempPreferredVoices = ref({})
 
@@ -432,20 +433,34 @@ const voiceRefreshMessage = computed(() => {
   }
 })
 
+const shouldApplyCatalog = (timestamp, allowEqual = false) => {
+  if (typeof timestamp !== 'number') return false
+  if (displayedVoicesTimestamp === 0) return true
+  const now = Date.now()
+  const displayedInFuture = displayedVoicesTimestamp > now
+  const nextInFuture = timestamp > now
+  if (displayedInFuture && !nextInFuture) return true
+  if (!displayedInFuture && nextInFuture) return false
+  return allowEqual ? timestamp >= displayedVoicesTimestamp : timestamp > displayedVoicesTimestamp
+}
+
 // Storage can be empty or older than the voices on screen, for example when it is full
 const showCachedVoices = async () => {
   const { voices, isFresh, timestamp } = await ttsVoiceService.getCachedVoices()
-  if (timestamp > voicesRequestedAt) edgeVoices.value = voices
+  if (shouldApplyCatalog(timestamp)) {
+    edgeVoices.value = voices
+    displayedVoicesTimestamp = timestamp
+  }
   return isFresh
 }
 
 const refreshVoices = async () => {
+  voiceRefreshRun += 1
   voiceRefreshStatus.value = 'loading'
-  const requestedAt = Date.now()
-  const voices = await ttsVoiceService.refreshVoices()
-  if (voices.length > 0) {
+  const { voices, timestamp } = await ttsVoiceService.refreshVoicesWithTimestamp()
+  if (voices.length > 0 && shouldApplyCatalog(timestamp, true)) {
     edgeVoices.value = voices
-    voicesRequestedAt = requestedAt
+    displayedVoicesTimestamp = timestamp
   }
   voiceRefreshStatus.value = voices.length > 0 ? 'success' : 'error'
 }
@@ -453,8 +468,9 @@ const refreshVoices = async () => {
 // Show the latest cached voices and request new ones only if they have expired
 const loadVoices = async () => {
   if (voiceRefreshStatus.value === 'loading') return
+  const refreshRun = voiceRefreshRun
   voiceRefreshStatus.value = ''
-  if (!await showCachedVoices()) await refreshVoices()
+  if (!await showCachedVoices() && refreshRun === voiceRefreshRun) await refreshVoices()
 }
 
 // Runs when the drawer opens, or when Edge is selected while it is open

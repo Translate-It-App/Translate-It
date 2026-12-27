@@ -90,7 +90,7 @@ Prevents overwhelming failing services and protects user IP reputation:
 Handles the dynamic aspects of Microsoft Edge voices:
 - **Dynamic Fetching**: Downloads the live voice list from Microsoft using a trusted client token.
 - **Caching**: Keeps the last usable list in `storage.local` and treats it as fresh for 24 hours to avoid redundant network requests. `getVoices()` returns an expired list at once and refreshes it in the background. After a failed refresh it does not ask again for 5 minutes. That time is kept in memory, so a restarted background can ask earlier.
-- **Refresh**: `refreshVoices()` requests a new list whatever the age of the cache. Simultaneous calls in one extension context share a request, which is given up after 15 seconds. The cache stays unchanged if the request fails, the response is empty or malformed, or another context has already cached a later request.
+- **Refresh**: `refreshVoices()` requests a new list whatever the age of the cache. Non-background contexts delegate the refresh to the background service worker via `TTS_REFRESH_VOICES` so concurrent calls across extension contexts share a single request, which is given up after 15 seconds. The cache stays unchanged if the request fails, the response is empty or malformed, or a fresh list with the same or a later timestamp is already cached.
 - **Dialect Prioritization**: Implements a "Preferred Region" logic (e.g., prioritizing `en-US` over `en-AU` for English) to ensure natural sounding defaults.
 
 ### 9. Owner-Aware Cleanup Logic

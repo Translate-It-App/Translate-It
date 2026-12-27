@@ -1,8 +1,18 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const mockEnv = vi.hoisted(() => ({ current: 'background' }));
+const mockSendMessage = vi.hoisted(() => vi.fn());
+
 vi.mock('@/shared/logging/logger.js', () => ({
   getScopedLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
+}));
+vi.mock('@/core/contextCore.js', () => ({
+  ENVIRONMENTS: { BACKGROUND: 'background', OPTIONS: 'options' },
+  getActiveEnvironment: () => mockEnv.current,
+}));
+vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => ({
+  sendMessage: mockSendMessage,
 }));
 
 const MINUTE = 60 * 1000;
@@ -31,6 +41,8 @@ describe('TTSVoiceService voice cache', () => {
 
   beforeEach(async () => {
     vi.resetModules();
+    mockEnv.current = 'background';
+    mockSendMessage.mockReset();
     ({ ttsVoiceService } = await import('./TTSVoiceService.js'));
     vi.useFakeTimers({ toFake: ['Date'], now: NOW });
     stored = {};
@@ -156,6 +168,80 @@ describe('TTSVoiceService voice cache', () => {
 
     expect(await refresh).toEqual(storedVoices);
     expect(stored.TTS_VOICES_CACHE).toEqual({ timestamp: NOW + 1, data: storedVoices });
+  });
+
+  it('does not replace a fresh list cached at the same timestamp', async () => {
+    const response = deferred();
+    fetchMock.mockImplementation(() => response.promise);
+    const refresh = ttsVoiceService.refreshVoices();
+
+    storeVoices(storedVoices, 0);
+    response.resolve(await respondWith(remoteVoices)());
+
+    expect(await refresh).toEqual(storedVoices);
+    expect(stored.TTS_VOICES_CACHE).toEqual({ timestamp: NOW, data: storedVoices });
+  });
+
+  it('shares an in-flight background refresh with handleTTSRefreshVoicesLazy', async () => {
+    const response = deferred();
+    fetchMock.mockImplementation(() => response.promise);
+    const { handleTTSRefreshVoicesLazy } = await import('@/core/background/handlers/lazy/handleTTSLazy.js');
+
+    const bgRefresh = ttsVoiceService.refreshVoices();
+    const ipcRefresh = handleTTSRefreshVoicesLazy();
+    // Wait until handleTTSRefreshVoicesLazy's dynamic import resolves and joins _refreshPromise
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    response.resolve(await respondWith(remoteVoices)());
+
+    expect(await bgRefresh).toEqual(remoteVoices);
+    expect(await ipcRefresh).toEqual({ success: true, voices: remoteVoices, timestamp: NOW });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('delegates non-background refreshes to background and shares one request', async () => {
+    mockEnv.current = 'options';
+    const response = deferred();
+    mockSendMessage.mockReturnValue(response.promise);
+
+    const first = ttsVoiceService.refreshVoicesWithTimestamp();
+    const second = ttsVoiceService.refreshVoices();
+    response.resolve({ success: true, voices: remoteVoices, timestamp: NOW + 5 });
+
+    expect(await Promise.all([first, second])).toEqual([
+      { voices: remoteVoices, timestamp: NOW + 5 },
+      remoteVoices,
+    ]);
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendMessage).toHaveBeenCalledWith({ action: 'TTS_REFRESH_VOICES' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns the preserved cache timestamp when a newer entry already exists', async () => {
+    const response = deferred();
+    fetchMock.mockImplementation(() => response.promise);
+    const refresh = ttsVoiceService.refreshVoicesWithTimestamp();
+
+    vi.setSystemTime(NOW + 2);
+    storeVoices(storedVoices, -1); // timestamp = NOW + 1
+    response.resolve(await respondWith(remoteVoices)());
+
+    expect(await refresh).toEqual({ voices: storedVoices, timestamp: NOW + 1 });
+  });
+
+  it.each([
+    ['a transport error', async () => { throw new Error('background unavailable'); }],
+    ['an empty response', async () => ({ success: true, voices: [] })],
+    ['a malformed response', async () => ({ success: true, voices: [{ ShortName: 'bad' }] })],
+  ])('keeps cached voices and waits after %s in a non-background context', async (_label, respond) => {
+    mockEnv.current = 'options';
+    storeVoices(storedVoices, DAY);
+    mockSendMessage.mockImplementationOnce(respond);
+
+    expect(await ttsVoiceService.refreshVoices()).toEqual([]);
+    vi.setSystemTime(NOW + 5 * MINUTE - 1);
+    expect(await ttsVoiceService.getVoices()).toEqual(storedVoices);
+    expect(mockSendMessage).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('replaces a list that was stored before the clock was set back', async () => {
