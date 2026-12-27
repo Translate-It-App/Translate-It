@@ -33,6 +33,14 @@ describe('provider selection', () => {
       TranslationMode.Selection,
       'edge',
     )).toBe('edge');
+    expect(resolveModeProvider(
+      TranslationMode.Dictionary_Translation,
+      { [TranslationMode.Dictionary_Translation]: 'googlev2' },
+      'googleadvanced',
+      TranslationMode.Dictionary_Translation,
+      TranslationMode.Selection,
+      'googleadvanced',
+    )).toBe('googlev2');
   });
 
   it('fails closed for unsupported mode capabilities, unknown, and unconfigured providers', () => {

@@ -662,6 +662,26 @@ describe('LanguagesTab.vue - DeepL language metadata', () => {
     expect(target.map(language => language.code)).toEqual(['en', 'fa', 'de']);
   });
 
+  it('enables dictionary display options for Google Classic and V2', async () => {
+    const checkboxStub = {
+      name: 'BaseCheckbox',
+      props: ['disabled', 'label', 'modelValue'],
+      template: '<button class="checkbox-test" :disabled="disabled" />'
+    };
+    for (const provider of ['google', 'googlev2']) {
+      mockSettingsStore.settings.TRANSLATION_API = provider;
+      mockSettingsStore.settings.MODE_PROVIDERS = {};
+      const wrapper = mountTab({ checkboxStub });
+      await flushPromises();
+
+      const displayOptions = wrapper.find('#DICTIONARY_DISPLAY_OPTIONS');
+      expect(displayOptions.classes()).not.toContain('is-disabled');
+      expect(displayOptions.findAll('button').every(button => !button.element.disabled)).toBe(true);
+      wrapper.unmount();
+      mountedWrappers.splice(mountedWrappers.indexOf(wrapper), 1);
+    }
+  });
+
   it('replaces a shown DeepL error with the standard error on invalid change, and clears on repair', async () => {
     // Store conflict mirrors the real rule: target 'fa' is unsupported.
     mockValidateSettings.mockImplementation(() => (

@@ -20,6 +20,7 @@ export const ProviderNames = {
   // Traditional Translation Services
   GOOGLE_TRANSLATE: 'GoogleTranslate',
   GOOGLE_TRANSLATE_V2: 'GoogleTranslateV2',
+  GOOGLE_TRANSLATE_ADVANCED: 'GoogleTranslateAdvanced',
   DEEPL_TRANSLATE: 'DeepLTranslate',
   YANDEX_TRANSLATE: 'YandexTranslate',
   BING_TRANSLATE: 'BingTranslate',
@@ -52,6 +53,7 @@ export const ProviderNames = {
 export const ProviderRegistryIds = {
   GOOGLE: 'google',
   GOOGLE_V2: 'googlev2',
+  GOOGLE_ADVANCED: 'googleadvanced',
   DEEPL: 'deepl',
   YANDEX: 'yandex',
   BING: 'bing',
@@ -107,6 +109,7 @@ export function isProviderType(providerName, type) {
   const providerTypeMap = {
     [ProviderNames.GOOGLE_TRANSLATE]: ProviderTypes.TRANSLATE,
     [ProviderNames.GOOGLE_TRANSLATE_V2]: ProviderTypes.TRANSLATE,
+    [ProviderNames.GOOGLE_TRANSLATE_ADVANCED]: ProviderTypes.TRANSLATE,
     [ProviderNames.DEEPL_TRANSLATE]: ProviderTypes.TRANSLATE,
     [ProviderNames.YANDEX_TRANSLATE]: ProviderTypes.TRANSLATE,
     [ProviderNames.BING_TRANSLATE]: ProviderTypes.TRANSLATE,
@@ -135,6 +138,7 @@ export function registryIdToName(registryId) {
   const idToNameMap = {
     [ProviderRegistryIds.GOOGLE]: ProviderNames.GOOGLE_TRANSLATE,
     [ProviderRegistryIds.GOOGLE_V2]: ProviderNames.GOOGLE_TRANSLATE_V2,
+    [ProviderRegistryIds.GOOGLE_ADVANCED]: ProviderNames.GOOGLE_TRANSLATE_ADVANCED,
     [ProviderRegistryIds.DEEPL]: ProviderNames.DEEPL_TRANSLATE,
     [ProviderRegistryIds.YANDEX]: ProviderNames.YANDEX_TRANSLATE,
     [ProviderRegistryIds.BING]: ProviderNames.BING_TRANSLATE,
@@ -163,6 +167,7 @@ export function nameToRegistryId(providerName) {
   const nameToIdMap = {
     [ProviderNames.GOOGLE_TRANSLATE]: ProviderRegistryIds.GOOGLE,
     [ProviderNames.GOOGLE_TRANSLATE_V2]: ProviderRegistryIds.GOOGLE_V2,
+    [ProviderNames.GOOGLE_TRANSLATE_ADVANCED]: ProviderRegistryIds.GOOGLE_ADVANCED,
     [ProviderNames.DEEPL_TRANSLATE]: ProviderRegistryIds.DEEPL,
     [ProviderNames.YANDEX_TRANSLATE]: ProviderRegistryIds.YANDEX,
     [ProviderNames.BING_TRANSLATE]: ProviderRegistryIds.BING,

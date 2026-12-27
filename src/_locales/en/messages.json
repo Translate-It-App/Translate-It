@@ -185,6 +185,12 @@
   "provider_googlev2_description": {
     "message": "Robust version of Google Translate using secure tokens and browser-like headers. More stable for large texts. No API key required."
   },
+  "provider_googleadvanced_title": {
+    "message": "Google Translate (Advanced)"
+  },
+  "provider_googleadvanced_description": {
+    "message": "Traditional translation using Google Translate Advanced. No API key required."
+  },
   "provider_yandex_title": {
     "message": "Yandex Translate"
   },

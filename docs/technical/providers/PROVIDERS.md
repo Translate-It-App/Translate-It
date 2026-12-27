@@ -173,6 +173,14 @@ Structured recovery may receive transient, failure-specific repair context. Prov
 
 ---
 
+## Google Translate Advanced
+
+`GoogleTranslateAdvanced` is a separate free `BaseTranslateProvider` implementation (`googleadvanced`), not a model option on Classic or V2. It sends the `MkEWBc` `batchexecute` RPC with the Advanced model flag and anonymous request credentials; it does not use V2 token generation, V2 URL settings, or AI-provider features. It uses the shared Google language mapping, traditional batching/streaming pipeline, and reports valid provider-detected source metadata through the existing execution metadata path. Page AUTO remains on the normal per-batch source-resolution path.
+
+Dictionary Mode support is deferred to a separate issue. The website's dictionary-data request relies on a dynamic `x-goog-batchexecute-bgr` header, which the anonymous extension request does not reliably have, so Advanced is not advertised or selectable as a Dictionary provider. No header-generation workaround or automatic provider fallback is used. The RPC is undocumented and its response shape may change; ambiguous or incomplete translation reconstruction is rejected as `API_RESPONSE_INVALID`.
+
+---
+
 ## Stability, Rate Limiting & Failover
 
 ### 1. Multi-API Key Failover
