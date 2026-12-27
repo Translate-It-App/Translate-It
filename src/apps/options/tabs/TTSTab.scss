@@ -686,6 +686,15 @@
   }
 }
 
+.tts-tab .drawer-footer {
+  /* BaseButton uses important declarations; these scoped overrides match that convention. */
+  /* stylelint-disable declaration-no-important */
+  .ti-btn {
+    border-radius: $border-radius-base !important;
+  }
+  /* stylelint-enable declaration-no-important */
+}
+
 /* Transitions classes for Vue */
 .drawer-fade-enter-active,
 .drawer-fade-leave-active {
