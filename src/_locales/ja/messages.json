@@ -752,6 +752,18 @@
   "tts_custom_preview_placeholder": {
     "message": "音声をテストするために何か入力してください..."
   },
+  "tts_refresh_voices": {
+    "message": "音声を更新"
+  },
+  "tts_voices_refreshing": {
+    "message": "音声を更新しています..."
+  },
+  "tts_voices_refreshed": {
+    "message": "音声リストは最新です。"
+  },
+  "tts_voices_refresh_failed": {
+    "message": "更新できませんでした。現在のリストを表示中です。"
+  },
   "import_success": {
     "message": "設定が正常にインポートされました。"
   },

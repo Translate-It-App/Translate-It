@@ -752,6 +752,18 @@
   "tts_custom_preview_placeholder": {
     "message": "چیزی برای تست صدا تایپ کنید..."
   },
+  "tts_refresh_voices": {
+    "message": "به‌روزرسانی صداها"
+  },
+  "tts_voices_refreshing": {
+    "message": "در حال به‌روزرسانی صداها..."
+  },
+  "tts_voices_refreshed": {
+    "message": "فهرست صداها به‌روز است."
+  },
+  "tts_voices_refresh_failed": {
+    "message": "به‌روزرسانی صداها ممکن نشد. فهرست فعلی نمایش داده می‌شود."
+  },
   "import_success": {
     "message": "تنظیمات با موفقیت درون‌ریزی شد."
   },

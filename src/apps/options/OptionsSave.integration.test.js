@@ -171,14 +171,18 @@ vi.mock('@/features/tts/composables/useTTSSmart.js', async () => {
 
 vi.mock('@/features/tts/services/TTSVoiceService.js', () => ({
   ttsVoiceService: {
-    getVoices: vi.fn().mockResolvedValue([
-      {
-        Locale: 'en-US',
-        Gender: 'Female',
-        ShortName: 'en-US-AriaNeural',
-        FriendlyName: 'Microsoft Aria Online (Natural)'
-      }
-    ])
+    getCachedVoices: vi.fn().mockResolvedValue({
+      voices: [
+        {
+          Locale: 'en-US',
+          Gender: 'Female',
+          ShortName: 'en-US-AriaNeural',
+          FriendlyName: 'Microsoft Aria Online (Natural)'
+        }
+      ],
+      isFresh: true,
+      timestamp: 1
+    })
   }
 }));
 
