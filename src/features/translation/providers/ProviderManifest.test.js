@@ -22,11 +22,14 @@ describe('provider manifest categories', () => {
       name: 'GoogleTranslateAdvanced',
       displayName: 'Google Translate (Advanced)',
       category: ProviderCategories.FREE,
+      icon: 'google-advanced.png',
       needsApiKey: false,
       supportsPageParallelExecution: true,
       features: expect.arrayContaining(['translation', 'text', 'autoDetect', 'bulk', 'bilingual', 'subtitle']),
     });
     expect(advanced.features).not.toContain('dictionary');
+    expect(findProviderById(ProviderRegistryIds.GOOGLE).icon).toBe('google.png');
+    expect(findProviderById(ProviderRegistryIds.GOOGLE_V2).icon).toBe('google.png');
     expect(findProviderById(ProviderRegistryIds.GOOGLE).features).toContain('dictionary');
     expect(findProviderById(ProviderRegistryIds.GOOGLE_V2).features).toContain('dictionary');
     expect(advanced.supportsPagePerItemAutoDetection).toBe(false);

@@ -41,7 +41,7 @@ const getRawManifest = () => [
     displayName: "Google Translate (Advanced)",
     type: ProviderTypes.TRANSLATE,
     category: ProviderCategories.FREE,
-    icon: "google.png",
+    icon: "google-advanced.png",
     importFunction: () => import("./GoogleTranslateAdvancedProvider.js").then(m => ({ default: m.GoogleTranslateAdvancedProvider })),
     features: ["translation", "subtitle", "text", "autoDetect", "bulk", "bilingual"],
     supportsPageParallelExecution: true,
