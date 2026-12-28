@@ -182,19 +182,41 @@ function planChildren(expected, translated, protectedSlots = [], decodeEntities 
   return plan;
 }
 
+export function validateAnchorTopology(expected, translated) {
+  if (!Array.isArray(expected) || !Array.isArray(translated)) return false;
+  const sourceElements = expected.filter(item => item.kind === 'element');
+  const translatedElements = translated.filter(item => !('text' in item));
+  return sourceElements.length === translatedElements.length
+    && sourceElements.every((source, index) => source.id === translatedElements[index].id
+      && (!translatedElements[index].tag || source.tag === translatedElements[index].tag)
+      && validateAnchorTopology(source.children, translatedElements[index].children));
+}
+
 export function validateMarkedTopology({ validation, output, root, protectedSlots = [] }) {
   if (!validation?.valid) return { ...validation, valid: false, structuralValidity: false };
+  let original;
+  let tree;
   try {
-    const original = topology(root);
-    const tree = validation.tree ?? parseMarkedTree(String(output ?? ''), validation);
-    if (!tree || original.elements.length !== validation.expectedIds.length) throw new Error('marker-topology-mismatch');
+    original = topology(root);
+    tree = validation.tree ?? parseMarkedTree(String(output ?? ''), validation);
+    const anchorSafe = Boolean(tree && validateAnchorTopology(original.children, tree.children)
+      && original.elements.length === validation.expectedIds.length);
+    if (!tree || !anchorSafe) throw new Error('marker-topology-mismatch');
     planChildren(original.children, tree.children, protectedSlots, validation.decodeEntities);
-    return { ...validation, valid: true, structuralValidity: true, tree, protectedSlots };
+    return { ...validation, valid: true, structuralValidity: true, parsedTreeAvailable: true,
+      anchorValidation: 'safe', tree, protectedSlots, expectedTopology: original.children };
   } catch (error) {
+    const anchorSafe = Boolean(tree && original && validateAnchorTopology(original.children, tree.children)
+      && original.elements.length === validation.expectedIds.length);
     return {
       ...validation,
       valid: false,
       structuralValidity: false,
+      parsedTreeAvailable: Boolean(tree),
+      anchorValidation: anchorSafe ? 'safe' : 'unsafe',
+      tree,
+      protectedSlots,
+      expectedTopology: original?.children ?? (() => { try { return topology(root).children; } catch { return null; } })(),
       errors: [...new Set([...(validation.errors ?? []), error.message])],
     };
   }

@@ -1,5 +1,5 @@
 import { collectTextNodes } from '../../../src/features/element-selection/core/DomTranslatorUtils.js';
-import { inspectPairedOutput, inspectTagOutput, validateMarkedTopology } from './reconstruction.mjs';
+import { inspectPairedOutput, inspectTagOutput, validateAnchorTopology, validateMarkedTopology } from './reconstruction.mjs';
 
 const escapeText = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -110,7 +110,37 @@ export function parseStrategyOutput(strategyInput, output) {
   const { strategy, markers = [], nonce } = strategyInput;
   if (strategy === 'D') {
     const result = inspectTagOutput(output, strategyInput.validationTarget, strategyInput.protectedSlots);
-    return { ...result, text: String(output), protectedSlots: strategyInput.protectedSlots, decodeEntities: true };
+    const describe = node => [...node.childNodes].map(child => child.nodeType === 3
+      ? { kind: 'text', node: child }
+      : { kind: 'element', id: child.getAttribute('data-benchmark-id'), tag: child.localName,
+        node: child, children: describe(child) });
+    let next = 0;
+    const bind = (source, parsed) => {
+      const sourceElements = source.filter(item => item.kind === 'element');
+      const parsedElements = parsed.filter(item => item.tag);
+      sourceElements.forEach((item, index) => {
+        const found = parsedElements[index];
+        if (found && found.tag === item.tag) {
+          item.id = String(++next);
+          found.id = item.id;
+          bind(item.children, found.children);
+        }
+      });
+    };
+    const expectedTopology = describe(strategyInput.target);
+    bind(expectedTopology, result.tree?.children ?? []);
+    const repeatedTagAssociation = items => {
+      const tags = items.filter(item => item.kind === 'element').map(item => item.tag);
+      return new Set(tags).size !== tags.length || items.filter(item => item.kind === 'element').some(item => repeatedTagAssociation(item.children));
+    };
+    const errors = repeatedTagAssociation(expectedTopology)
+      ? [...result.errors, 'repeated-tag-association-ambiguity'] : result.errors;
+    const anchorValidation = result.tree && validateAnchorTopology(expectedTopology, result.tree.children) ? 'safe' : 'unsafe';
+    return { ...result, structuralValidity: result.structuralValidity, parsedTreeAvailable: Boolean(result.tree),
+      anchorValidation, expectedTopology,
+      errors, markerValid: !errors.some(error => !['ambiguous-text-segmentation', 'tag-text-slot-mismatch',
+        'tag-count-mismatch', 'lost-translatable-content', 'tag-whitespace-mismatch'].includes(error)),
+      text: String(output), protectedSlots: strategyInput.protectedSlots, decodeEntities: true };
   }
   if (strategy !== 'E' && strategy !== 'F') return { valid: true, text: String(output), errors: [] };
   if (!nonce) return { valid: false, text: String(output), errors: ['missing-marker-namespace'], markerSurvival: false };
