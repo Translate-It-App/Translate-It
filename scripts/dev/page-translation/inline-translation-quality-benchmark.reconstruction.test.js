@@ -283,6 +283,22 @@ describe('inline benchmark report validity', () => {
     expect(compareReports(report, report).comparisons[0].presentInBoth).toBe(true);
   });
 
+  it('aggregates grouped marker rates from canonical marker statuses and renders the group rate', () => {
+    const base = { provider: 'p', sourceLanguage: 'en', targetLanguage: 'fa', strategy: 'E', status: 'complete' };
+    const report = buildReport({
+      source: {}, environment: {},
+      runs: [
+        { ...base, fixture: 'survived', markerStatus: 'survived', structure: 'marker-invalid' },
+        { ...base, fixture: 'invalid', markerStatus: 'invalid', structure: 'marker-survived' },
+        { ...base, fixture: 'not-applicable', markerStatus: 'not-applicable', structure: 'marker-survived' },
+        { ...base, fixture: 'not-evaluated', markerStatus: 'not-evaluated', structure: 'marker-invalid' },
+      ],
+    });
+
+    expect(report.summaries[0].markerSurvivalRate).toEqual({ numerator: 1, denominator: 2 });
+    expect(renderMarkdownReport(report)).toContain('| p | en → fa | E | 4/4 | 1/2 |');
+  });
+
   it('detects missing, duplicate, and unexpected configured run identities independently of observed runs', () => {
     const base = { provider: 'p', sourceLanguage: 'en', targetLanguage: 'fa', strategy: 'D' };
     const report = buildReport({

@@ -79,7 +79,7 @@ BENCH_OUTPUT="$HOME/inline-quality-artifacts/raw.json" \
 pnpm test:run scripts/dev/page-translation/inline-translation-quality-benchmark.live.test.js
 ```
 
-The JSON raw report is written to `BENCH_OUTPUT`; a Markdown summary is written beside it with the `.md` suffix. To capture more fixtures/language pairs, select compatible fixtures and pairs explicitly. `BENCH_PAIRS` takes precedence over `BENCH_SOURCE`/`BENCH_TARGET`. Mixed-script fixtures require an `auto` source pair; the provider receives its actual AUTO code, not a synthetic `mixed` code.
+The JSON raw report is written to `BENCH_OUTPUT`; a Markdown summary is written beside it with the `.md` suffix. `BENCH_OUTPUT` must end in `.json` (case-insensitive); extensionless paths are rejected before any provider request so the JSON and Markdown destinations cannot collide. An uppercase `.JSON` suffix is accepted and the Markdown sibling uses lowercase `.md`. To capture more fixtures/language pairs, select compatible fixtures and pairs explicitly. `BENCH_PAIRS` takes precedence over `BENCH_SOURCE`/`BENCH_TARGET`. Mixed-script fixtures require an `auto` source pair; the provider receives its actual AUTO code, not a synthetic `mixed` code.
 
 ### Offline strict R0 replay
 
@@ -153,7 +153,19 @@ The live loop is sequential and pauses `BENCH_DELAY_MS` after each attempted run
 
 ## Historical benchmark findings (saved replay evidence)
 
-The separately saved flexible replay artifact `/tmp/opencode/inline-quality-extended/flexible-replay.json` was inspected. It records **946 raw records**, excludes **15 redundant records**, and has **511 eligible D/E/F responses**. Across those eligible rows, structural reconstruction successes were **R0: 359**, **R1: 421**, and **R2: 428**. R2 recovered only **seven additional cases beyond R1**. These are findings from that saved experimental replay and corpus, not production guarantees or generalized rates. Semantic quality was **not comprehensively evaluated**.
+The original saved flexible replay artifact `/tmp/opencode/inline-quality-extended/flexible-replay.json` recorded **946 raw records**, excluded **15 redundant records**, and had **511 eligible D/E/F responses**. Its historical structural reconstruction counts were **R0: 359**, **R1: 421**, and **R2: 428**. These measurements predate the ambiguity correction below and must not be treated as corrected R0 results.
+
+### Corrected replay of the saved corpus
+
+The same saved input was replayed offline after the benchmark fixes, writing new `pr564-corrected-*.json` artifacts beside the original. The original `consolidated-runs.json` and `consolidated-comparison.json` evidence files were preserved. Corrected flexible replay retains **946 raw records**, **15 redundant exclusions**, and **511 eligible responses**; reconstruction counts are **R0: 352**, **R1: 421**, and **R2: 428**. The seven-case R0 decrease is exactly the previously credited repeated-tag-ambiguous D cases (four `readme-zero-pressure`, one `repeated-ambiguous-phrase`, and two `multiple-links`). R1/R2 counts are unchanged and continue rejecting those ambiguous associations.
+
+Corrected strict R0 replay has **558 configured D/E/F rows**, **514 eligible**, and **44 excluded**. It classifies **358 structurally valid** and **156 invalid** (previously 371/143); strict reconstruction succeeds with exact restoration in **355/358 attempts** (previously 362/371). The 13 newly invalidated rows are D responses carrying repeated-tag association ambiguity; seven had previously received R0 success credit, while six were already reconstruction rejections.
+
+Corrected failure classification reports **358 structurally valid**, **94 ambiguous-formatting-association**, and **13 unsupported-parsing** rows. The prior saved classification reported 371, 81, and 26 respectively. Nested global identity mapping removes 13 false unsupported-parsing classifications; the ambiguity correction accounts for the corresponding 13 additional ambiguity classifications. Local slot diagnostics now report **7 missing-trailing** and **9 newly-required** slots (previously 6 and 8).
+
+Marker survival now uses canonical marker statuses. Across the saved raw corpus, **181/221** evaluated marker responses survived. Grouped by provider and strategy across the captured language pairs: Google V2 E **64/64**, F **55/63**; Google Classic E **19/19**, F **17/19**; Yandex E **16/28**, F **10/28**. Not-applicable and not-evaluated rows are excluded from these denominators.
+
+These are corrected structural replay measurements, not production guarantees or generalized rates. Semantic quality was **not comprehensively evaluated**.
 
 ## Known limitations
 

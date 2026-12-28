@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { fixtureSupportsSourceLanguage, inlineTranslationFixtures } from '../inline-translation-quality-benchmark/fixtures.mjs';
 import { createStrategyInput, parseStrategyOutput } from '../inline-translation-quality-benchmark/strategies.mjs';
+import { evaluateLiveReconstruction } from '../inline-translation-quality-benchmark/reconstruction.mjs';
 import { collectTextNodes } from '../../../src/features/element-selection/core/DomTranslatorUtils.js';
 
 const visible = value => value.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
@@ -114,6 +115,28 @@ describe('benchmark-only strategy inputs and marker parsing', () => {
       '<a><em>Guía</em></a> y <strong>detalles</strong><i>extra</i>',
       '<strong>detalles</strong> y <a><em>Guía</em></a>',
     ]) expect(parseStrategyOutput(input, invalid).valid).toBe(false);
+  });
+
+  it('does not credit ambiguous repeated siblings while preserving parse and anchor diagnostics', () => {
+    const readme = inlineTranslationFixtures.find(item => item.id === 'readme-zero-pressure');
+    const root = document.createElement('main');
+    root.innerHTML = readme.html;
+    const result = parseStrategyOutput(createStrategyInput('D', root, root.querySelector('p')),
+      '<strong>Translate It</strong> is more than a translator, it’s a modular translation ecosystem built around a <strong>zero-pressure</strong> philosophy. Designed to stay lightweight during everyday browsing, it brings text, page, document, image, subtitle, and live-audio translation into one extension across desktop, touch, and mobile environments.');
+    expect(result).toMatchObject({
+      valid: false, structuralValidity: true, parsedTreeAvailable: true, anchorValidation: 'ambiguous',
+    });
+    expect(result.errors).toContain('repeated-tag-association-ambiguity');
+
+    const links = setup('<p>Read <a href="/first">the guide</a> or <a href="/second">the guide</a>.</p>');
+    const linkResult = parseStrategyOutput(createStrategyInput('D', links.root, links.paragraph),
+      'Read <a>el manual</a> o <a>el manual</a>.');
+    expect(linkResult.valid).toBe(false);
+    expect(linkResult.errors).toContain('repeated-tag-association-ambiguity');
+    expect(linkResult.parsedTreeAvailable).toBe(true);
+    const record = {};
+    expect(evaluateLiveReconstruction({ record, validation: linkResult }).attempted).toBe(false);
+    expect(record.reconstructionStatus).toBe('rejected-structural-validation');
   });
 
   it('omits protected code and translate=no content from every strategy input', () => {

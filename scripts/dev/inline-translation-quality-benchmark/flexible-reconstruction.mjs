@@ -139,7 +139,8 @@ export function applyFlexiblePolicy({ mode, validation, root, targets = [], prot
     && validation.errors.every(error => ['whitespace-slot-changed', 'ambiguous-text-segmentation', 'text-slot-mismatch',
       'tag-text-slot-mismatch', 'tag-count-mismatch', 'tag-whitespace-mismatch'].includes(error));
   if (!markerSafe || !(validation?.valid || validation.structuralValidity || textSlotOnly || validation?.tree)
-      || validation?.anchorValidation === 'unsafe'
+      || validation?.anchorValidation === 'unsafe' || validation?.anchorValidation === 'ambiguous'
+      || validation?.errors?.includes('repeated-tag-association-ambiguity')
       || !root?.isConnected || !validation.expectedTopology || !validation.tree) {
     return rejected(validation?.errors?.includes('repeated-tag-association-ambiguity')
       ? 'repeated-tag-association-ambiguity' : 'invalid-validation-or-detached-root');

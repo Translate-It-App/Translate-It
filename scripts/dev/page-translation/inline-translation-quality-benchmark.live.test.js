@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import { fixtureSupportsSourceLanguage, inlineTranslationFixtures } from '../inl
 import { createStrategyInput, parseStrategyOutput } from '../inline-translation-quality-benchmark/strategies.mjs';
 import { evaluateLiveReconstruction, restoreValidatedSpans } from '../inline-translation-quality-benchmark/reconstruction.mjs';
 import { evaluateReplayEntry } from '../inline-translation-quality-benchmark/replay.mjs';
-import { replayPaths, rateLimitedSkip, isConfirmedRateLimit } from '../inline-translation-quality-benchmark/replay-config.mjs';
+import { replayPaths, rateLimitedSkip, isConfirmedRateLimit, benchmarkOutputPaths } from '../inline-translation-quality-benchmark/replay-config.mjs';
 import { buildReport, buildReplaySummary, renderMarkdownReport } from '../inline-translation-quality-benchmark/report.mjs';
 import { collectTextNodes } from '../../../src/features/element-selection/core/DomTranslatorUtils.js';
 import { GoogleTranslateV2Provider } from '../../../src/features/translation/providers/GoogleTranslateV2Provider.js';
@@ -109,6 +109,18 @@ async function translateChunk(provider, texts, sourceLanguage, targetLanguage) {
 }
 
 describe('inline translation quality live provider benchmark', () => {
+  it('requires BENCH_OUTPUT to have a case-insensitive .json suffix and derives a distinct Markdown path', () => {
+    expect(() => benchmarkOutputPaths('/tmp/report')).toThrow(/must end in \.json/i);
+    expect(benchmarkOutputPaths('/tmp/report.json')).toEqual({
+      json: '/tmp/report.json',
+      markdown: '/tmp/report.md',
+    });
+    expect(benchmarkOutputPaths('/tmp/report.JSON')).toEqual({
+      json: '/tmp/report.JSON',
+      markdown: '/tmp/report.md',
+    });
+  });
+
   const replayConfig = replayPaths(process.env, {
     fileKey: 'BENCH_REPLAY_FILE',
     comparisonKey: 'BENCH_REPLAY_COMPARISON',
@@ -139,6 +151,7 @@ describe('inline translation quality live provider benchmark', () => {
   });
 
   it.skipIf(!enabled)('runs selected production provider request/parser paths and writes JSON/Markdown', async () => {
+    const outputPaths = benchmarkOutputPaths(process.env.BENCH_OUTPUT);
     const selectedProviders = providerIds.map(id => {
       if (!providers[id]) throw new Error(`Unknown BENCH_PROVIDERS entry: ${id}`);
       return [id, providers[id]];
@@ -344,11 +357,10 @@ describe('inline translation quality live provider benchmark', () => {
       environment: { browser: `jsdom/${navigator.userAgent}`, execution: 'direct production provider chunk request/parser path; not extension end-to-end', providerClasses: providerIds },
       fixtureCount: inlineTranslationFixtures.length,
     });
-    const output = resolve(process.env.BENCH_OUTPUT ?? '/tmp/opencode/inline-translation-quality-benchmark.json');
-    await mkdir(dirname(output), { recursive: true });
-    await writeFile(output, `${JSON.stringify(report, null, 2)}\n`);
-    await writeFile(output.replace(/\.json$/u, '.md'), renderMarkdownReport(report));
-    process.stdout.write(`Inline benchmark report: ${output}\n`);
+    await mkdir(dirname(outputPaths.json), { recursive: true });
+    await writeFile(outputPaths.json, `${JSON.stringify(report, null, 2)}\n`);
+    await writeFile(outputPaths.markdown, renderMarkdownReport(report));
+    process.stdout.write(`Inline benchmark report: ${outputPaths.json}\n`);
     expect(report.validity.requestedRuns).toBe(expectedMatrix.length);
   }, Number(process.env.BENCH_TIMEOUT_MS ?? 900_000));
 });

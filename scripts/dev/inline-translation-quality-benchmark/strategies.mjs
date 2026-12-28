@@ -133,10 +133,13 @@ export function parseStrategyOutput(strategyInput, output) {
       const tags = items.filter(item => item.kind === 'element').map(item => item.tag);
       return new Set(tags).size !== tags.length || items.filter(item => item.kind === 'element').some(item => repeatedTagAssociation(item.children));
     };
-    const errors = repeatedTagAssociation(expectedTopology)
+    const hasRepeatedTagAssociation = repeatedTagAssociation(expectedTopology);
+    const errors = hasRepeatedTagAssociation
       ? [...result.errors, 'repeated-tag-association-ambiguity'] : result.errors;
-    const anchorValidation = result.tree && validateAnchorTopology(expectedTopology, result.tree.children) ? 'safe' : 'unsafe';
-    return { ...result, structuralValidity: result.structuralValidity, parsedTreeAvailable: Boolean(result.tree),
+    const anchorValidation = hasRepeatedTagAssociation ? 'ambiguous'
+      : result.tree && validateAnchorTopology(expectedTopology, result.tree.children) ? 'safe' : 'unsafe';
+    return { ...result, valid: result.valid && !hasRepeatedTagAssociation,
+      structuralValidity: result.structuralValidity, parsedTreeAvailable: Boolean(result.tree),
       anchorValidation, expectedTopology,
       errors, markerValid: !errors.some(error => !['ambiguous-text-segmentation', 'tag-text-slot-mismatch',
         'tag-count-mismatch', 'lost-translatable-content', 'tag-whitespace-mismatch'].includes(error)),

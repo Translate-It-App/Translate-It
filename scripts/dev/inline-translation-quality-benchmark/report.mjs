@@ -67,9 +67,9 @@ export function buildReport({ runs, environment, source, fixtureCount = null, ex
     summary.inputUtf8ByteSamples += Number.isFinite(run.metrics?.inputUtf8Bytes) ? 1 : 0;
     summary.requestBodyByteSamples += Number.isFinite(run.metrics?.requestBodyBytes ?? run.metrics?.payloadBytes) ? 1 : 0;
     summary.payloadBytes += run.metrics?.payloadBytes ?? run.metrics?.requestBodyBytes ?? 0;
-    if (run.structure === 'marker-survived' || run.structure === 'marker-invalid') {
+    if (run.markerStatus === 'survived' || run.markerStatus === 'invalid') {
       summary.markerEvaluated++;
-      summary.markersSurvived += run.structure === 'marker-survived' ? 1 : 0;
+      summary.markersSurvived += run.markerStatus === 'survived' ? 1 : 0;
     }
     if (Number.isFinite(run.metrics?.elapsedMs)) summary.elapsedMs.push(run.metrics.elapsedMs);
     groups.set(key, summary);

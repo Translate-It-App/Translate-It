@@ -1,5 +1,15 @@
 import { basename, dirname, join, resolve } from 'node:path';
 
+export function benchmarkOutputPaths(configuredPath) {
+  const json = resolve(configuredPath ?? '/tmp/opencode/inline-translation-quality-benchmark.json');
+  if (!/\.json$/iu.test(json)) {
+    throw new Error('BENCH_OUTPUT must end in .json (case-insensitive) so the Markdown report can use a distinct .md path.');
+  }
+  const markdown = json.replace(/\.json$/iu, '.md');
+  if (json === markdown) throw new Error('BENCH_OUTPUT JSON and Markdown paths must be distinct.');
+  return { json, markdown };
+}
+
 export function replayPaths(env, {
   fileKey, comparisonKey, outputKey, defaultOutputSuffix, requireOutput = false, inferComparisonFromInput = false,
 }) {

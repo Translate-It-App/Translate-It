@@ -34,6 +34,26 @@ describe('flexible reconstruction replay', () => {
     expect(result.mapping).toEqual(['', 'راهنما', ' یا ', 'سوالات متداول', ' را بخوانید.']);
   });
 
+  it('rejects D ambiguity in strict replay and both flexible policies', () => {
+    const fixture = {
+      id: 'repeated-identical-links', languageClass: 'formatted',
+      html: '<p>Read <a href="/first">the guide</a> or <a href="/second">the guide</a>.</p>', targetSelector: 'p',
+    };
+    const host = document.createElement('main');
+    host.innerHTML = fixture.html;
+    const input = createStrategyInput('D', host, host.querySelector('p'));
+    const run = { provider: 'test', strategy: 'D', fixture: fixture.id, input: input.input,
+      output: ['Read <a>la guía</a> o <a>la guía</a>.'], status: 'complete' };
+    const strict = evaluateReplayEntry(run, fixture, document);
+    expect(strict.status).toBe('structurally-invalid');
+    expect(strict.reconstruction).toBe('not-attempted');
+    for (const mode of ['R1', 'R2']) {
+      const flexible = evaluateFlexibleReplay(run, fixture, document, mode);
+      expect(flexible.status).toBe('rejected-repeated-tag-association-ambiguity');
+      expect(flexible.applied).toBe(false);
+    }
+  });
+
   it('retains a parsed tree without changing strict R0 structure classification', () => {
     const fixture = { id: 'strict-structure-baseline', languageClass: 'formatted',
       html: '<p>Read <b>guide</b> now.</p>', targetSelector: 'p' };

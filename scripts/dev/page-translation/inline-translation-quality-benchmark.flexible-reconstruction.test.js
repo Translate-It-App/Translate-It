@@ -42,6 +42,26 @@ describe('flexible reconstruction policies', () => {
     root.remove();
   });
 
+  it('rejects ambiguous repeated D anchors in R1 and R2 despite structural validity and an available tree', () => {
+    const root = document.createElement('p');
+    root.innerHTML = 'Read <a href="/first">the guide</a> or <a href="/second">the guide</a>.';
+    document.body.append(root);
+    const input = createStrategyInput('D', root, root);
+    const validation = parseStrategyOutput(input, 'Read <a>la guía</a> o <a>la guía</a>.');
+    expect(validation).toMatchObject({
+      valid: false, structuralValidity: true, parsedTreeAvailable: true, anchorValidation: 'ambiguous',
+    });
+    const targets = [...root.childNodes].flatMap(node => node.nodeType === 3 ? [node] : [...node.childNodes])
+      .filter(node => node.nodeType === 3).map(node => ({ node, original: node.nodeValue }));
+    for (const mode of ['R1', 'R2']) {
+      const result = applyFlexiblePolicy({
+        mode, validation: { ...validation, markerValid: true }, root, targets,
+      });
+      expect(result).toMatchObject({ applied: false, reason: 'repeated-tag-association-ambiguity' });
+    }
+    root.remove();
+  });
+
   it('writes only connected, uniquely paired existing text nodes and restores exactly', () => {
     const root = document.createElement('p');
     const text = document.createTextNode('source');

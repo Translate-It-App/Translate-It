@@ -36,17 +36,25 @@ export function classifyFailure(run, fixture, document) {
   result.validationErrors = validation.errors ?? [];
   const errors = new Set(result.validationErrors);
   const add = (condition, category) => { if (condition) result.categories.push(category); };
-  add([...errors].some(error => /missing.*marker|missing-or-duplicate-markers/u.test(error)), 'missing-markers');
+  const markerEdges = validation.markerEdges;
+  const expectedIds = validation.expectedIds;
+  const hasMarkerCounts = markerEdges && Array.isArray(expectedIds);
+  add(hasMarkerCounts
+    ? expectedIds.some(id => (markerEdges[id]?.OPEN ?? 0) === 0 || (markerEdges[id]?.CLOSE ?? 0) === 0)
+    : [...errors].some(error => /missing.*marker/u.test(error)), 'missing-markers');
   add(errors.has('modified-markers'), 'modified-markers');
-  add(errors.has('duplicate-marker'), 'duplicate-markers');
+  add(hasMarkerCounts
+    ? expectedIds.some(id => (markerEdges[id]?.OPEN ?? 0) > 1 || (markerEdges[id]?.CLOSE ?? 0) > 1)
+    : errors.has('duplicate-marker'), 'duplicate-markers');
   add(errors.has('unexpected-marker') || errors.has('unknown-markers'), 'unknown-markers');
   add(errors.has('invalid-nesting') || errors.has('malformed-or-nested-markers') || errors.has('invalid-tag-nesting'), 'invalid-nesting');
   add(errors.has('reordered-markers') || errors.has('marker-association-mismatch') || errors.has('tag-topology-mismatch'), 'reordered-inline-elements');
   add(errors.has('unsupported-original-topology'), 'unsupported-original-topology');
   add([...errors].some(error => /protected/u.test(error)), 'protected-token-corruption');
-  add([...errors].some(error => /ambiguous-text-segmentation|text-slot-mismatch|tag-count-mismatch|tag-text-slot-mismatch/u.test(error)), 'ambiguous-formatting-associations');
+  add([...errors].some(error => /ambiguous-text-segmentation|text-slot-mismatch|tag-count-mismatch|tag-text-slot-mismatch|repeated-tag-association-ambiguity/u.test(error)), 'ambiguous-formatting-associations');
   if (validation.tree) {
     const sourceElements = [...paragraph.querySelectorAll('*')];
+    const sourceIds = new Map(sourceElements.map((element, index) => [element, String(index + 1)]));
     const assignDIds = (sourceParent, translatedParent) => {
       const sourceAnchors = [...sourceParent.children];
       const translatedAnchors = translatedParent.children.filter(node => !('text' in node));
@@ -55,7 +63,7 @@ export function classifyFailure(run, fixture, document) {
         const sourceNode = sourceAnchors[index];
         const translatedNode = translatedAnchors[index];
         if (sourceNode.localName !== translatedNode.tag || !assignDIds(sourceNode, translatedNode)) return false;
-        translatedNode.id = String(sourceElements.indexOf(sourceNode) + 1);
+         translatedNode.id = sourceIds.get(sourceNode);
       }
       return true;
     };
@@ -86,7 +94,7 @@ export function classifyFailure(run, fixture, document) {
           const sourceNode = sourceChildren[sourceIndex];
           const translatedNode = translatedChildren[translatedIndex];
           if (!sourceNode || sourceNode.nodeType !== 1 || !translatedNode || 'text' in translatedNode
-            || String(sourceElements.indexOf(sourceNode) + 1) !== String(translatedNode.id ?? '')) {
+            || sourceIds.get(sourceNode) !== String(translatedNode.id ?? '')) {
             if (run.strategy === 'D') add(true, 'unsupported-parsing');
             return;
           }
