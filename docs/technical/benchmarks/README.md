@@ -6,6 +6,14 @@ Recorded benchmark reports and their original artifacts. Historical reports rema
 
 The [manual live Select Element benchmark](../../../scripts/dev/select-element/live-benchmark/README.md) compares baseline and candidate trials using fixture-based timings and DOM-change proxy metrics. Its README is the source of truth for setup and execution instructions.
 
+## Inline translation quality
+
+The [Inline Translation Quality Benchmark](../../../scripts/dev/inline-translation-quality-benchmark/README.md)
+compares translation input strategies and DOM reconstruction
+policies for inline-formatted content. It supports opt-in provider
+requests and offline replay. Structural reconstruction results
+are evaluated separately from semantic translation quality.
+
 ## Language Detection
 
 The [manual Language Detection benchmark](../../../scripts/dev/language-detection-benchmark/README.md) compares the production detector with each browser's native language-detection API across a fixed dataset. It reports detection accuracy, mixed-language and trusted-source status, and latency; these results do not measure Bilingual direction correctness. The benchmark README is the source of truth for setup and execution instructions.

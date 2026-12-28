@@ -162,6 +162,7 @@ The system is fully integrated with `ResourceTracker`. All queues, observers, an
 - [Messaging System](./MessagingSystem.md)
 - [UI Host System](./UI_HOST_SYSTEM.md)
 - [Manual live Page Translation benchmark](../../scripts/dev/page-translation/live-benchmark/README.md)
+- [Inline Translation Quality Benchmark](../../scripts/dev/inline-translation-quality-benchmark/README.md)
 
 ---
 
