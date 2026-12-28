@@ -7,8 +7,16 @@ import { inlineTranslationFixtures } from '../inline-translation-quality-benchma
 import { createStrategyInput, parseStrategyOutput } from '../inline-translation-quality-benchmark/strategies.mjs';
 import { evaluateFlexibleReplay, runFlexibleReplay } from '../inline-translation-quality-benchmark/flexible-replay.mjs';
 import { evaluateReplayEntry } from '../inline-translation-quality-benchmark/replay.mjs';
+import { replayPaths } from '../inline-translation-quality-benchmark/replay-config.mjs';
 
 describe('flexible reconstruction replay', () => {
+  const replayConfig = replayPaths(process.env, {
+    fileKey: 'INLINE_BENCHMARK_REPLAY_INPUT',
+    comparisonKey: 'INLINE_BENCHMARK_REPLAY_COMPARISON',
+    outputKey: 'INLINE_BENCHMARK_REPLAY_OUTPUT',
+    defaultOutputSuffix: '.flexible.json',
+    requireOutput: true,
+  });
   it('runs the real E parser and restores the exact English→Persian multiple-link relocation', () => {
     const fixture = {
       id: 'synthetic-en-fa-links', languageClass: 'formatted',
@@ -242,13 +250,9 @@ describe('flexible reconstruction replay', () => {
     expect(result.domUnchanged).toBe(true);
   });
 
-  it('keeps full saved-corpus replay explicitly opt-in', async () => {
-    const inputPath = process.env.INLINE_BENCHMARK_REPLAY_INPUT;
-    const outputPath = process.env.INLINE_BENCHMARK_REPLAY_OUTPUT;
-    if (!inputPath || !outputPath) return;
-    const payload = JSON.parse(await readFile(inputPath, 'utf8'));
-    const comparisonPath = process.env.INLINE_BENCHMARK_REPLAY_COMPARISON;
-    const comparison = comparisonPath ? JSON.parse(await readFile(comparisonPath, 'utf8')) : payload.comparison;
+  it.skipIf(!replayConfig)('keeps full saved-corpus replay explicitly opt-in', async () => {
+    const payload = JSON.parse(await readFile(replayConfig.input, 'utf8'));
+    const comparison = replayConfig.comparison ? JSON.parse(await readFile(replayConfig.comparison, 'utf8')) : payload.comparison;
     const runs = payload.runs ?? comparison?.runs ?? payload.comparison?.runs;
     const excluded = payload.excludedRedundantRuns ?? comparison?.excludedRedundantRuns ?? [];
     expect(Array.isArray(runs)).toBe(true);
@@ -263,7 +267,7 @@ describe('flexible reconstruction replay', () => {
       newlyRepresentableAndRecoveredEnFa: result.recoveredEnFa,
       semanticPolicy: 'manual review required; semantic acceptance is never automated',
     };
-    await mkdir(dirname(outputPath), { recursive: true });
-    await writeFile(outputPath, `${JSON.stringify({ report, rows: result.rows }, null, 2)}\n`);
+    await mkdir(dirname(replayConfig.output), { recursive: true });
+    await writeFile(replayConfig.output, `${JSON.stringify({ report, rows: result.rows }, null, 2)}\n`);
   }, 60000);
 });

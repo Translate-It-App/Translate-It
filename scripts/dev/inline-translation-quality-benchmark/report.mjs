@@ -40,8 +40,10 @@ export function buildReport({ runs, environment, source, fixtureCount = null, ex
       targetLanguage: run.targetLanguage,
       strategy: run.strategy,
       requested: 0,
+      attempted: 0,
       successful: 0,
       failures: 0,
+      skipped: 0,
       providerRequests: 0,
       inputCharacters: 0,
       inputUtf8Bytes: 0,
@@ -54,8 +56,10 @@ export function buildReport({ runs, environment, source, fixtureCount = null, ex
       elapsedMs: [],
     };
     summary.requested++;
+    summary.skipped += run.status === 'skipped-rate-limited' ? 1 : 0;
+    summary.attempted += run.status === 'skipped-rate-limited' ? 0 : 1;
     summary.successful += run.status === 'complete' ? 1 : 0;
-    summary.failures += run.status === 'complete' ? 0 : 1;
+    summary.failures += run.status === 'complete' || run.status === 'skipped-rate-limited' ? 0 : 1;
     summary.providerRequests += run.metrics?.providerRequests ?? 0;
     summary.inputCharacters += run.metrics?.inputCharacters ?? 0;
     summary.inputUtf8Bytes += run.metrics?.inputUtf8Bytes ?? 0;
@@ -81,6 +85,7 @@ export function buildReport({ runs, environment, source, fixtureCount = null, ex
       status: completeRuns.length === runs.length && runs.length > 0 && (expected === null || (identityIssues.missing.length === 0 && identityIssues.duplicate.length === 0 && identityIssues.expectedDuplicate.length === 0 && identityIssues.unexpected.length === 0)) ? 'complete' : 'incomplete',
       requestedRuns: expected?.length ?? runs.length,
       completeRuns: completeRuns.length,
+      skippedRuns: runs.filter(run => run.status === 'skipped-rate-limited').length,
       incompleteRuns: Math.max(0, (expected?.length ?? runs.length) - completeRuns.length),
       decisionReady: false,
       reason: 'Human semantic evaluation and broad production-path coverage are not included in this provider-path report.',

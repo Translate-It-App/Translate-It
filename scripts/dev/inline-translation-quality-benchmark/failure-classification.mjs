@@ -7,11 +7,17 @@ const categories = [
   'newly-required-text-slot', 'whitespace-only-differences', 'punctuation-relocation',
   'protected-token-corruption', 'ambiguous-formatting-associations',
   'unsupported-original-topology', 'unsupported-parsing', 'provider-or-transport-failure',
+  'skipped-rate-limited',
 ];
 
 export function classifyFailure(run, fixture, document) {
+  const skipped = run.status === 'skipped-rate-limited';
   const outputAvailable = run.status === 'complete' && Array.isArray(run.output);
-  const result = { ...run, categories: [], validationErrors: [], outputAvailable };
+  const result = { ...run, categories: [], validationErrors: [], outputAvailable, attempted: !skipped, skipped };
+  if (skipped) {
+    result.categories.push('skipped-rate-limited');
+    return result;
+  }
   if (!outputAvailable) {
     result.categories.push('provider-or-transport-failure');
     return result;
@@ -110,5 +116,12 @@ export function summarizeFailures(records) {
       output: record.output?.join('').slice(0, 220) ?? null,
     })),
   ]));
-  return { total: records.length, counts, examples, records };
+  return {
+    total: records.length,
+    attempted: records.filter(record => record.attempted !== false).length,
+    skipped: records.filter(record => record.skipped === true).length,
+    counts,
+    examples,
+    records,
+  };
 }

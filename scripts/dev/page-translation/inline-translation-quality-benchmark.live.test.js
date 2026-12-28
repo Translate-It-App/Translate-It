@@ -8,6 +8,7 @@ import { fixtureSupportsSourceLanguage, inlineTranslationFixtures } from '../inl
 import { createStrategyInput, parseStrategyOutput } from '../inline-translation-quality-benchmark/strategies.mjs';
 import { evaluateLiveReconstruction, restoreValidatedSpans } from '../inline-translation-quality-benchmark/reconstruction.mjs';
 import { evaluateReplayEntry } from '../inline-translation-quality-benchmark/replay.mjs';
+import { replayPaths, rateLimitedSkip, isConfirmedRateLimit } from '../inline-translation-quality-benchmark/replay-config.mjs';
 import { buildReport, buildReplaySummary, renderMarkdownReport } from '../inline-translation-quality-benchmark/report.mjs';
 import { collectTextNodes } from '../../../src/features/element-selection/core/DomTranslatorUtils.js';
 import { GoogleTranslateV2Provider } from '../../../src/features/translation/providers/GoogleTranslateV2Provider.js';
@@ -108,8 +109,14 @@ async function translateChunk(provider, texts, sourceLanguage, targetLanguage) {
 }
 
 describe('inline translation quality live provider benchmark', () => {
-  it.skipIf(!process.env.BENCH_REPLAY_FILE)('replays raw D/E/F provider outputs offline', async () => {
-    const report = JSON.parse(await readFile(resolve(process.env.BENCH_REPLAY_FILE), 'utf8'));
+  const replayConfig = replayPaths(process.env, {
+    fileKey: 'BENCH_REPLAY_FILE',
+    comparisonKey: 'BENCH_REPLAY_COMPARISON',
+    outputKey: 'BENCH_REPLAY_OUTPUT',
+    defaultOutputSuffix: '.replayed.json',
+  });
+  it.skipIf(!replayConfig)('replays raw D/E/F provider outputs offline', async () => {
+    const report = JSON.parse(await readFile(replayConfig.input, 'utf8'));
     const byId = new Map(inlineTranslationFixtures.map(fixture => [fixture.id, fixture]));
     for (const run of report.runs ?? []) {
       if (!['D', 'E', 'F'].includes(run.strategy)) continue;
@@ -126,9 +133,8 @@ describe('inline translation quality live provider benchmark', () => {
         };
     }
     report.replaySummary = buildReplaySummary(report.runs ?? []);
-    const outputPath = resolve(process.env.BENCH_REPLAY_OUTPUT ?? process.env.BENCH_REPLAY_FILE.replace(/\.json$/u, '.replayed.json'));
-    await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`);
-    process.stdout.write(`Replayed structural validations: ${outputPath}\n`);
+    await writeFile(replayConfig.output, `${JSON.stringify(report, null, 2)}\n`);
+    process.stdout.write(`Replayed structural validations: ${replayConfig.output}\n`);
     expect(report.runs).toBeInstanceOf(Array);
   });
 
@@ -166,24 +172,25 @@ describe('inline translation quality live provider benchmark', () => {
     const runs = [];
     for (const [providerId, Provider] of selectedProviders) {
       const provider = new Provider();
+      let providerRateLimited = false;
       for (const fixture of selectedFixtures) {
         const root = document.createElement('main');
         root.innerHTML = fixture.html;
         const paragraph = root.querySelector(fixture.targetSelector);
         if (!paragraph) throw new Error(`Missing targetSelector ${fixture.targetSelector} for fixture ${fixture.id}`);
         for (const { sourceLanguage, targetLanguage } of pairs) for (const strategy of strategyIds) for (let repeat = 1; repeat <= repeats; repeat++) {
+          const identity = { provider: providerId, sourceLanguage, targetLanguage, strategy, fixture: fixture.id, repeat };
+          if (providerRateLimited) {
+            runs.push(rateLimitedSkip(identity));
+            continue;
+          }
           const strategyInput = strategy === 'B' ? null : createStrategyInput(strategy, root, paragraph);
           const payload = strategy === 'B' ? productionSelectBaseline(root, paragraph, fixture) : strategy === 'C' ? strategyInput.units : [strategyInput.input];
           const inputCharacters = payload.reduce((sum, value) => sum + value.length, 0);
           const sourceText = paragraph.textContent ?? '';
           const started = performance.now();
           const record = {
-            provider: providerId,
-            sourceLanguage,
-            targetLanguage,
-            strategy,
-            repeat,
-            fixture: fixture.id,
+            ...identity,
             source: sourceText,
             sourceMarkdown: fixture.source,
             fixtureSourceLanguage: fixture.sourceLanguage,
@@ -321,6 +328,7 @@ describe('inline translation quality live provider benchmark', () => {
               payloadBytes: request.bytes,
             }));
             record.error = { name: error.name, message: error.message, type: error.type ?? null, statusCode: error.statusCode ?? null };
+            if (isConfirmedRateLimit(error)) providerRateLimited = true;
           }
           record.metrics.elapsedMs = Math.round(performance.now() - started);
           runs.push(record);
