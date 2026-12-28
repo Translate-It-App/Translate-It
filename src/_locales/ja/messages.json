@@ -189,7 +189,7 @@
     "message": "Google Translate (Advanced)"
   },
   "provider_googleadvanced_description": {
-    "message": "Google Translate Advanced を使用した従来型の翻訳です。APIキーは不要です。"
+    "message": "Geminiを活用したGoogle翻訳の高度な翻訳モード。文脈や慣用表現、ニュアンスをより深く理解し、自然な翻訳を目指します。APIキーは不要です。"
   },
   "provider_yandex_title": {
     "message": "Yandex Translate"

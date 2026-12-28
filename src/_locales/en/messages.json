@@ -189,7 +189,7 @@
     "message": "Google Translate (Advanced)"
   },
   "provider_googleadvanced_description": {
-    "message": "Traditional translation using Google Translate Advanced. No API key required."
+    "message": "Google Translate's Gemini-powered Advanced mode, designed for more natural and context-aware translations with improved handling of idioms and tone. No API key required."
   },
   "provider_yandex_title": {
     "message": "Yandex Translate"

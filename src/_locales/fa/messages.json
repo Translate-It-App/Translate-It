@@ -189,7 +189,7 @@
     "message": "مترجم گوگل (پیشرفته)"
   },
   "provider_googleadvanced_description": {
-    "message": "ترجمهٔ سنتی با Google Translate Advanced. بدون نیاز به کلید API."
+    "message": "حالت پیشرفته مترجم گوگل مبتنی بر جمینای، طراحی‌شده برای ترجمه‌های طبیعی‌تر با درک بهتر بافت متن، اصطلاحات و لحن. بدون نیاز به کلید API."
   },
   "provider_yandex_title": {
     "message": "مترجم یاندکس"
