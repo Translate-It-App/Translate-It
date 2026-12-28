@@ -179,6 +179,8 @@ Structured recovery may receive transient, failure-specific repair context. Prov
 
 Dictionary Mode support is deferred to a separate issue. The website's dictionary-data request relies on a dynamic `x-goog-batchexecute-bgr` header, which the anonymous extension request does not reliably have, so Advanced is not advertised or selectable as a Dictionary provider. No header-generation workaround or automatic provider fallback is used. The RPC is undocumented and its response shape may change; ambiguous or incomplete translation reconstruction is rejected as `API_RESPONSE_INVALID`.
 
+When adjacent RPC rows omit a target-side separator, Advanced restores one space only if the source has a whitespace-separated sentence boundary at that verified row join, the target language conventionally separates words with spaces, and the translated left edge is a letter, number, or sentence-ending punctuation while the right edge is a letter or number; neither side may already provide whitespace. This conservative heuristic does not infer ordinary intra-sentence gaps, punctuation spacing, or separators for scripts that do not conventionally use word spaces; translations can therefore retain a missing space when the RPC omits sufficient evidence.
+
 ---
 
 ## Stability, Rate Limiting & Failover

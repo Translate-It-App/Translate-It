@@ -3,6 +3,7 @@ import fixture from "./fixtures/google-advanced-bank.json";
 import capturedResponse from "./fixtures/google-advanced-bank.network-response.txt?raw";
 import capturedUnframedResponse from "./fixtures/google-advanced-bank-unframed.network-response.txt?raw";
 import page25BoundaryFixture from "./fixtures/google-advanced-page-25-row-boundary.json";
+import readmeBoundaryFixture from "./fixtures/google-advanced-row-boundary.json";
 import { GoogleTranslateAdvancedProvider, MODEL_ADVANCED, parseRpcResponse, reconstruct } from "./GoogleTranslateAdvancedProvider.js";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { ProviderNames } from "./ProviderConstants.js";
@@ -126,6 +127,93 @@ describe("Google Translate Advanced RPC", () => {
     expect(page25BoundaryFixture.rows).toHaveLength(50);
     expect(reconstruct(page25BoundaryFixture.sourceTexts, page25BoundaryFixture.rows))
       .toEqual(page25BoundaryFixture.expectedTranslations);
+  });
+
+  it("restores only evidenced sentence spaces at verified row joins", () => {
+    expect(reconstruct([readmeBoundaryFixture.source], readmeBoundaryFixture.rows, "fa"))
+      .toEqual([readmeBoundaryFixture.expected]);
+    const source = "philosophy. Designed to stay lightweight.";
+    const rows = [
+      { source: "philosophy.", translated: "\nفلسفه" },
+      { source: " Designed to stay lightweight.", translated: "طراحی شده" },
+    ];
+    expect(reconstruct([source], rows, "fa")).toEqual(["\nفلسفه طراحی شده"]);
+    expect(reconstruct([` ${source}`], rows, "fa")).toEqual(["\nفلسفه طراحی شده"]);
+    expect(reconstruct(["The idea. It works."], [
+      { source: "The idea.", translated: "The idea." },
+      { source: " It works.", translated: "It works." },
+    ], "en")).toEqual(["The idea. It works."]);
+    expect(reconstruct([source], rows, "ja")).toEqual(["\nفلسفهطراحی شده"]);
+    expect(reconstruct([source], rows, "zh-cn")).toEqual(["\nفلسفهطراحی شده"]);
+    expect(reconstruct([source], rows, "th")).toEqual(["\nفلسفهطراحی شده"]);
+    expect(reconstruct(["Done. Next."], [
+      { source: "Done.", translated: "Done.  " },
+      { source: " Next.", translated: "Next." },
+    ], "en")).toEqual(["Done.  Next."]);
+    expect(reconstruct(["Done. Next."], [
+      { source: "Done.", translated: "Done.\n" },
+      { source: " Next.", translated: "\nNext." },
+    ], "en")).toEqual(["Done.\n\nNext."]);
+    expect(reconstruct(["Done. Next.", "Else."], [
+      { source: "Done.", translated: "Done.  " },
+      { source: " Next.", translated: "Next." },
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "Else.", translated: "Else." },
+    ], "en")).toEqual(["Done.  Next.", "Else."]);
+    expect(reconstruct([" philosophy. Designed to stay lightweight.", "Next."], [
+      { source: "philosophy.", translated: "\nفلسفه" },
+      { source: "Designed to stay lightweight.", translated: "طراحی شده" },
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "Next.", translated: "بعدی" },
+    ], "fa")).toEqual(["\nفلسفه طراحی شده", "بعدی"]);
+
+    expect(reconstruct(["Done. Next."], [
+      { source: "Done.", translated: "انجام شد. " },
+      { source: " Next.", translated: " بعدی." },
+    ], "fa")).toEqual(["انجام شد.  بعدی."]);
+    expect(reconstruct(["Done. Next."], [
+      { source: "Done.", translated: "انجام شد." },
+      { source: " Next.", translated: "\nبعدی." },
+    ], "fa")).toEqual(["انجام شد.\nبعدی."]);
+    expect(reconstruct(["Done. Next."], [
+      { source: "Done.", translated: "کلمه\u200c" },
+      { source: " Next.", translated: "ها" },
+    ], "fa")).toEqual(["کلمه\u200cها"]);
+    expect(reconstruct(["Done. Next."], [
+      { source: "Done.", translated: "word\u200d" },
+      { source: " Next.", translated: "\u0301word" },
+    ], "fa")).toEqual(["word\u200d\u0301word"]);
+    expect(reconstruct(["Done, next."], [
+      { source: "Done,", translated: "انجام" },
+      { source: " next.", translated: "بعدی" },
+    ], "fa")).toEqual(["انجامبعدی"]);
+  });
+
+  it("aligns sentence-boundary evidence across cumulative omitted source whitespace", () => {
+    const sentenceRows = [
+      { source: "A.", translated: "One." },
+      { source: "B.", translated: "Two." },
+      { source: "C.", translated: "Three." },
+    ];
+    expect(reconstruct(["A. B. C."], sentenceRows, "en")).toEqual(["One. Two. Three."]);
+    expect(reconstruct(["A. B. C.", "Other."], [
+      ...sentenceRows,
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "Other.", translated: "Other." },
+    ], "en")).toEqual(["One. Two. Three.", "Other."]);
+
+    const nonBoundaryRows = [
+      { source: "X", translated: "X" },
+      { source: "Y", translated: "Y" },
+      { source: "A. B", translated: "A. B" },
+      { source: "C", translated: "C" },
+    ];
+    expect(reconstruct(["X Y A. BC"], nonBoundaryRows, "en")).toEqual(["XYA. BC"]);
+    expect(reconstruct(["X Y A. BC", "Other."], [
+      ...nonBoundaryRows,
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "Other.", translated: "Other." },
+    ], "en")).toEqual(["XYA. BC", "Other."]);
   });
 
   it("accepts only expected source whitespace omitted at an actual row join", () => {

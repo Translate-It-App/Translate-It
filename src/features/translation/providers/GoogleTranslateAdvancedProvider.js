@@ -1,7 +1,7 @@
 import { BaseTranslateProvider } from "@/features/translation/providers/BaseTranslateProvider.js";
 import { ProviderNames } from "@/features/translation/providers/ProviderConstants.js";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
-import { getProviderLanguageCode } from "@/shared/config/languageConstants.js";
+import { getCanonicalCode, getProviderLanguageCode, PROVIDER_SUPPORTED_LANGUAGES } from "@/shared/config/languageConstants.js";
 import { AUTO_DETECT_VALUE } from "@/shared/constants/core.js";
 import { TRANSLATION_CONSTANTS } from "@/shared/config/translationConstants.js";
 import { TraditionalTextProcessor, getTextInfo } from "./utils/TraditionalTextProcessor.js";
@@ -82,24 +82,30 @@ function normalizeEcho(value) {
   return String(value ?? "").replace(/\u00a0/gu, " ").replace(/[\u200b-\u200f\ufeff]/gu, "").replace(/\s+/gu, " ").trim();
 }
 
-function matchesEchoAtRowJoins(actual, expected, joins) {
+function alignEchoAtRowJoins(actual, expected, joins) {
   const actualChars = Array.from(normalizeEcho(actual));
   const expectedChars = Array.from(normalizeEcho(expected));
   const rawChars = Array.from(actual);
-  const joinSet = new Set(joins.map(join =>
-    Array.from(normalizeEcho(rawChars.slice(0, join).join(""))).length));
+  const joinPositions = joins.map(join =>
+    Array.from(normalizeEcho(rawChars.slice(0, join).join(""))).length);
+  const alignedJoins = [];
   let expectedIndex = 0;
   for (let actualIndex = 0; actualIndex <= actualChars.length; actualIndex++) {
-    if (joinSet.has(actualIndex)) {
+    while (joinPositions[alignedJoins.length] === actualIndex) {
+      const hasWhitespace = /\s/u.test(expectedChars[expectedIndex] ?? "");
+      const precedingCharacter = expectedChars[expectedIndex - 1] ?? "";
       while (/\s/u.test(expectedChars[expectedIndex] ?? "")
         && actualChars[actualIndex] !== expectedChars[expectedIndex]
         && expectedIndex < expectedChars.length) {
         expectedIndex++;
       }
+      alignedJoins.push({
+        hasSentenceWhitespace: hasWhitespace && /[.!?。！？]/u.test(precedingCharacter),
+      });
     }
-    if (actualIndex < actualChars.length && actualChars[actualIndex] !== expectedChars[expectedIndex++]) return false;
+    if (actualIndex < actualChars.length && actualChars[actualIndex] !== expectedChars[expectedIndex++]) return null;
   }
-  return expectedIndex === expectedChars.length;
+  return expectedIndex === expectedChars.length && alignedJoins.length === joins.length ? alignedJoins : null;
 }
 
 function splitTranslatedSegments(text) {
@@ -117,7 +123,35 @@ function scrubTranslatedSegment(text) {
   return `${leading}${TraditionalTextProcessor.scrubBidiArtifacts(content)}${trailing}`;
 }
 
-function reconstruct(sourceTexts, rows) {
+function usesSpacesBetweenWords(language) {
+  const code = getCanonicalCode(language);
+  if (!code || code === "auto"
+    || !PROVIDER_SUPPORTED_LANGUAGES.google.some(supported => getCanonicalCode(supported) === code)) return false;
+  return !/^(zh(?:-|$)|yue$|ja$|th$|lo$|km$|my$|bo$|dz$)/u.test(code);
+}
+
+function restoreRowBoundarySpaces(translated, joins, targetLanguage) {
+  const translatedChars = Array.from(translated);
+  const cuts = [0, ...joins.map(join => join.translated), translatedChars.length];
+  let result = "";
+  for (let index = 0; index < cuts.length - 1; index++) {
+    const fragment = scrubTranslatedSegment(translatedChars.slice(cuts[index], cuts[index + 1]).join(""));
+    if (index > 0 && usesSpacesBetweenWords(targetLanguage)) {
+      const join = joins[index - 1];
+      const left = Array.from(result).at(-1);
+      const right = Array.from(fragment)[0];
+      if (join.hasSentenceWhitespace
+        && left && right && !/\s/u.test(left) && !/\s/u.test(right)
+        && /[\p{L}\p{N}.!?。！？]/u.test(left) && /[\p{L}\p{N}]/u.test(right)) {
+        result += " ";
+      }
+    }
+    result += fragment;
+  }
+  return result;
+}
+
+function reconstruct(sourceTexts, rows, targetLanguage) {
   if (!rows.length) throw invalidResponse("Google Advanced translation rows are missing");
   if (sourceTexts.length > 1 && sourceTexts.some(text => text.includes("[[---]]"))) {
     throw invalidResponse("Google Advanced source contains a delimiter collision");
@@ -128,9 +162,23 @@ function reconstruct(sourceTexts, rows) {
       fail("Google Advanced translation has no source owner");
     }
     const echoedSource = rows.map(row => row.source).join("");
-    if (normalizeEcho(echoedSource) !== normalizeEcho(sourceTexts[0])) fail("Google Advanced source echoes do not match");
+    let sourceOffset = 0;
+    let translatedOffset = 0;
+    const joins = rows.slice(1).map((row, index) => {
+      sourceOffset += Array.from(rows[index].source).length;
+      translatedOffset += Array.from(rows[index].translated).length;
+      return { source: sourceOffset, translated: translatedOffset };
+    });
+    const sourceAlignment = alignEchoAtRowJoins(echoedSource, sourceTexts[0], joins.map(join => join.source));
+    if (!sourceAlignment) {
+      fail("Google Advanced source echoes do not match");
+    }
     const translatedText = rows.map(row => row.translated).join("");
-    const translated = sourceTexts[0].includes("[[---]]") ? translatedText : scrubTranslatedSegment(translatedText);
+    const translated = sourceTexts[0].includes("[[---]]") ? translatedText
+      : restoreRowBoundarySpaces(translatedText, joins.map((join, index) => ({
+        translated: join.translated,
+        ...sourceAlignment[index],
+      })), targetLanguage);
     if (sourceTexts[0].trim() ? !translated.trim() : !!translated.trim()) fail("Google Advanced translation is empty or unowned");
     return [translated];
   }
@@ -148,9 +196,11 @@ function reconstruct(sourceTexts, rows) {
   }
   const originalParts = [];
   const originalPartJoins = [];
+  const translatedPartJoins = [];
   const translatedParts = [];
   let originalPart = "";
   let originalJoins = [];
+  let translatedJoins = [];
   let hasOriginalPartRow = false;
   let translatedPart = "";
   let inStructuralDelimiterZone = false;
@@ -164,9 +214,11 @@ function reconstruct(sourceTexts, rows) {
       if (!inStructuralDelimiterZone) {
         originalParts.push(originalPart);
         originalPartJoins.push(originalJoins);
+        translatedPartJoins.push(translatedJoins);
         translatedParts.push(translatedPart);
         originalPart = "";
         originalJoins = [];
+        translatedJoins = [];
         hasOriginalPartRow = false;
         translatedPart = "";
       } else {
@@ -174,9 +226,11 @@ function reconstruct(sourceTexts, rows) {
         if (nextSourceIndex < sourceTexts.length - 1 && !normalizeEcho(sourceTexts[nextSourceIndex])) {
           originalParts.push(originalPart);
           originalPartJoins.push(originalJoins);
+          translatedPartJoins.push(translatedJoins);
           translatedParts.push(translatedPart);
           originalPart = "";
           originalJoins = [];
+          translatedJoins = [];
           hasOriginalPartRow = false;
           translatedPart = "";
         }
@@ -185,7 +239,10 @@ function reconstruct(sourceTexts, rows) {
       continue;
     }
     inStructuralDelimiterZone = false;
-    if (hasOriginalPartRow) originalJoins.push(Array.from(originalPart).length);
+    if (hasOriginalPartRow) {
+      originalJoins.push(Array.from(originalPart).length);
+      translatedJoins.push(Array.from(translatedPart).length);
+    }
     if (sourceDelimiters !== translatedDelimiters) fail("Google Advanced row delimiter boundaries do not match");
     const sourceSegments = row.source.split("[[---]]");
     const translatedSegments = splitTranslatedSegments(row.translated);
@@ -199,9 +256,11 @@ function reconstruct(sourceTexts, rows) {
       if (index < sourceSegments.length - 1) {
         originalParts.push(originalPart);
         originalPartJoins.push(originalJoins);
+        translatedPartJoins.push(translatedJoins);
         translatedParts.push(translatedPart);
         originalPart = "";
         originalJoins = [];
+        translatedJoins = [];
         hasOriginalPartRow = false;
         translatedPart = "";
       }
@@ -210,13 +269,23 @@ function reconstruct(sourceTexts, rows) {
   }
   originalParts.push(originalPart);
   originalPartJoins.push(originalJoins);
+  translatedPartJoins.push(translatedJoins);
   translatedParts.push(translatedPart);
-  if (originalParts.length !== sourceTexts.length || originalParts.some((part, index) =>
-    normalizeEcho(part) !== normalizeEcho(sourceTexts[index])
-      && !matchesEchoAtRowJoins(part, sourceTexts[index], originalPartJoins[index]))) {
+  if (originalParts.length !== sourceTexts.length) {
     fail("Google Advanced source echoes do not match");
   }
-  const output = translatedParts.map(scrubTranslatedSegment);
+  const sourceAlignments = originalParts.map((part, index) =>
+    alignEchoAtRowJoins(part, sourceTexts[index], originalPartJoins[index]));
+  if (sourceAlignments.some(alignment => !alignment)) {
+    fail("Google Advanced source echoes do not match");
+  }
+  const output = translatedParts.map((text, index) =>
+    restoreRowBoundarySpaces(
+      text, translatedPartJoins[index].map((translated, joinIndex) => ({
+        translated,
+        ...sourceAlignments[index][joinIndex],
+      })), targetLanguage,
+    ));
   if (output.some((item, index) => sourceTexts[index].trim() ? !item.trim() : !!item.trim())) {
     throw invalidResponse("Google Advanced translation is empty or unowned");
   }
@@ -259,7 +328,7 @@ export class GoogleTranslateAdvancedProvider extends BaseTranslateProvider {
       extractResponse: async response => {
         const { payload: parsed, detectedLanguage } = parseRpcResponse(await response.text());
         const rows = findTranslationRows(parsed[1]);
-        const translatedText = reconstruct(sourceTexts, rows);
+        const translatedText = reconstruct(sourceTexts, rows, this._getLangCode(targetLang));
         this._setExecutionDetectedLanguage(options, detectedLanguage);
         return { translatedText };
       },
