@@ -82,6 +82,26 @@ function normalizeEcho(value) {
   return String(value ?? "").replace(/\u00a0/gu, " ").replace(/[\u200b-\u200f\ufeff]/gu, "").replace(/\s+/gu, " ").trim();
 }
 
+function matchesEchoAtRowJoins(actual, expected, joins) {
+  const actualChars = Array.from(normalizeEcho(actual));
+  const expectedChars = Array.from(normalizeEcho(expected));
+  const rawChars = Array.from(actual);
+  const joinSet = new Set(joins.map(join =>
+    Array.from(normalizeEcho(rawChars.slice(0, join).join(""))).length));
+  let expectedIndex = 0;
+  for (let actualIndex = 0; actualIndex <= actualChars.length; actualIndex++) {
+    if (joinSet.has(actualIndex)) {
+      while (/\s/u.test(expectedChars[expectedIndex] ?? "")
+        && actualChars[actualIndex] !== expectedChars[expectedIndex]
+        && expectedIndex < expectedChars.length) {
+        expectedIndex++;
+      }
+    }
+    if (actualIndex < actualChars.length && actualChars[actualIndex] !== expectedChars[expectedIndex++]) return false;
+  }
+  return expectedIndex === expectedChars.length;
+}
+
 function splitTranslatedSegments(text) {
   const parts = text.split("[[---]]");
   return parts.map((part, index) => {
@@ -127,8 +147,11 @@ function reconstruct(sourceTexts, rows) {
     return directTranslations.map(scrubTranslatedSegment);
   }
   const originalParts = [];
+  const originalPartJoins = [];
   const translatedParts = [];
   let originalPart = "";
+  let originalJoins = [];
+  let hasOriginalPartRow = false;
   let translatedPart = "";
   let inStructuralDelimiterZone = false;
   for (const row of rows) {
@@ -140,15 +163,21 @@ function reconstruct(sourceTexts, rows) {
         || row.translated.replace(/\[\[---\]\]/gu, "").trim()) fail("Google Advanced structural row is invalid");
       if (!inStructuralDelimiterZone) {
         originalParts.push(originalPart);
+        originalPartJoins.push(originalJoins);
         translatedParts.push(translatedPart);
         originalPart = "";
+        originalJoins = [];
+        hasOriginalPartRow = false;
         translatedPart = "";
       } else {
         const nextSourceIndex = originalParts.length;
         if (nextSourceIndex < sourceTexts.length - 1 && !normalizeEcho(sourceTexts[nextSourceIndex])) {
           originalParts.push(originalPart);
+          originalPartJoins.push(originalJoins);
           translatedParts.push(translatedPart);
           originalPart = "";
+          originalJoins = [];
+          hasOriginalPartRow = false;
           translatedPart = "";
         }
       }
@@ -156,6 +185,7 @@ function reconstruct(sourceTexts, rows) {
       continue;
     }
     inStructuralDelimiterZone = false;
+    if (hasOriginalPartRow) originalJoins.push(Array.from(originalPart).length);
     if (sourceDelimiters !== translatedDelimiters) fail("Google Advanced row delimiter boundaries do not match");
     const sourceSegments = row.source.split("[[---]]");
     const translatedSegments = splitTranslatedSegments(row.translated);
@@ -168,16 +198,24 @@ function reconstruct(sourceTexts, rows) {
       translatedPart += translatedSegments[index];
       if (index < sourceSegments.length - 1) {
         originalParts.push(originalPart);
+        originalPartJoins.push(originalJoins);
         translatedParts.push(translatedPart);
         originalPart = "";
+        originalJoins = [];
+        hasOriginalPartRow = false;
         translatedPart = "";
       }
     }
+    hasOriginalPartRow = true;
   }
   originalParts.push(originalPart);
+  originalPartJoins.push(originalJoins);
   translatedParts.push(translatedPart);
   if (originalParts.length !== sourceTexts.length || originalParts.some((part, index) =>
-    normalizeEcho(part) !== normalizeEcho(sourceTexts[index]))) fail("Google Advanced source echoes do not match");
+    normalizeEcho(part) !== normalizeEcho(sourceTexts[index])
+      && !matchesEchoAtRowJoins(part, sourceTexts[index], originalPartJoins[index]))) {
+    fail("Google Advanced source echoes do not match");
+  }
   const output = translatedParts.map(scrubTranslatedSegment);
   if (output.some((item, index) => sourceTexts[index].trim() ? !item.trim() : !!item.trim())) {
     throw invalidResponse("Google Advanced translation is empty or unowned");

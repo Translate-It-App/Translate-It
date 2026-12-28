@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import fixture from "./fixtures/google-advanced-bank.json";
 import capturedResponse from "./fixtures/google-advanced-bank.network-response.txt?raw";
 import capturedUnframedResponse from "./fixtures/google-advanced-bank-unframed.network-response.txt?raw";
+import page25BoundaryFixture from "./fixtures/google-advanced-page-25-row-boundary.json";
 import { GoogleTranslateAdvancedProvider, MODEL_ADVANCED, parseRpcResponse, reconstruct } from "./GoogleTranslateAdvancedProvider.js";
 import { ErrorTypes } from "@/shared/error-management/ErrorTypes.js";
 import { ProviderNames } from "./ProviderConstants.js";
@@ -118,6 +119,71 @@ describe("Google Translate Advanced RPC", () => {
     });
 
     expect(reconstruct(sources, rows)).toEqual(translations);
+  });
+
+  it("reconstructs the sanitized 25-item capture when Google omits whitespace at a source row join", () => {
+    expect(page25BoundaryFixture.sourceTexts).toHaveLength(25);
+    expect(page25BoundaryFixture.rows).toHaveLength(50);
+    expect(reconstruct(page25BoundaryFixture.sourceTexts, page25BoundaryFixture.rows))
+      .toEqual(page25BoundaryFixture.expectedTranslations);
+  });
+
+  it("accepts only expected source whitespace omitted at an actual row join", () => {
+    expect(reconstruct(["A B", "C"], [
+      { source: "A", translated: "a" },
+      { source: "B", translated: "b" },
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "C", translated: "c" },
+    ])).toEqual(["ab", "c"]);
+    expect(reconstruct([" A", "C"], [
+      { source: "", translated: "" },
+      { source: "A", translated: "a" },
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "C", translated: "c" },
+    ])).toEqual(["a", "c"]);
+
+    const invalid = [
+      [["A B", "C"], [
+        { source: "AB", translated: "ab" },
+        { source: "[[---]]", translated: "[[---]]" },
+        { source: "C", translated: "c" },
+      ]],
+      [["A B", "C"], [
+        { source: "A", translated: "a" },
+        { source: "X", translated: "b" },
+        { source: "[[---]]", translated: "[[---]]" },
+        { source: "C", translated: "c" },
+      ]],
+      [["A B", "C"], [
+        { source: "B", translated: "b" },
+        { source: "A", translated: "a" },
+        { source: "[[---]]", translated: "[[---]]" },
+        { source: "C", translated: "c" },
+      ]],
+      [["A B", "C"], [
+        { source: "A", translated: "a" },
+        { source: "B", translated: "b" },
+        { source: "C", translated: "c" },
+      ]],
+    ];
+    for (const [sources, rows] of invalid) {
+      expect(() => reconstruct(sources, rows)).toThrow(
+        expect.objectContaining({ type: ErrorTypes.API_RESPONSE_INVALID }),
+      );
+    }
+  });
+
+  it("preserves normalized echo variations while tracking omitted whitespace at row joins", () => {
+    expect(reconstruct(["A B", "C"], [
+      { source: "A", translated: "a" },
+      { source: "B\n[[---]]\nC", translated: "b\n[[---]]\nc" },
+    ])).toEqual(["ab", "c"]);
+    expect(reconstruct(["A B C", "D"], [
+      { source: "A", translated: "a" },
+      { source: "B  C", translated: "b  c" },
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "D", translated: "d" },
+    ])).toEqual(["ab c", "d"]);
   });
 
   it("reconstructs separate item rows and interstitial structural delimiter rows", () => {
