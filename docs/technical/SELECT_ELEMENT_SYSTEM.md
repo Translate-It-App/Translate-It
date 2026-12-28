@@ -828,6 +828,7 @@ are not interchangeable.
 - [Smart Handler Registration System](SMART_HANDLER_REGISTRATION_SYSTEM.md)
 - [Toast Integration System](TOAST_INTEGRATION_SYSTEM.md)
 - [Manual Select Element live benchmark](../../scripts/dev/select-element/live-benchmark/README.md)
+- [Inline Translation Quality Benchmark](../../scripts/dev/inline-translation-quality-benchmark/README.md)
 
 ---
 
