@@ -286,6 +286,15 @@ describe("Google Translate Advanced RPC", () => {
     ])).toEqual(["A", "ب"]);
   });
 
+  it("rejects structural delimiters formed across raw response row boundaries", () => {
+    expect(() => reconstruct(["AB", "C"], [
+      { source: "A", translated: "foo[[" },
+      { source: "B", translated: "---]]bar" },
+      { source: "[[---]]", translated: "[[---]]" },
+      { source: "C", translated: "c" },
+    ])).toThrow(expect.objectContaining({ type: ErrorTypes.API_RESPONSE_INVALID }));
+  });
+
   it("preserves an empty source slot across consecutive structural delimiter rows", () => {
     expect(reconstruct(["A", "", "B"], [
       { source: "A", translated: "الف" },

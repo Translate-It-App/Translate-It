@@ -157,6 +157,16 @@ function reconstruct(sourceTexts, rows, targetLanguage) {
     throw invalidResponse("Google Advanced source contains a delimiter collision");
   }
   const fail = message => { throw invalidResponse(message); };
+  if (sourceTexts.length > 1) {
+    const countDelimiters = text => (text.match(/\[\[---\]\]/gu) || []).length;
+    const rowDelimiterCount = rows.reduce((count, row) =>
+      count + countDelimiters(row.source) + countDelimiters(row.translated), 0);
+    const joinedRowsDelimiterCount = countDelimiters(rows.map(row => row.source).join(""))
+      + countDelimiters(rows.map(row => row.translated).join(""));
+    if (joinedRowsDelimiterCount !== rowDelimiterCount) {
+      fail("Google Advanced delimiter crosses response row boundaries");
+    }
+  }
   if (sourceTexts.length === 1) {
     if (rows.some(row => !normalizeEcho(row.source) && row.translated.trim())) {
       fail("Google Advanced translation has no source owner");
