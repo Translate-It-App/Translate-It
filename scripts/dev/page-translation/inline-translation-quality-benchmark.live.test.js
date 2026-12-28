@@ -121,6 +121,15 @@ describe('inline translation quality live provider benchmark', () => {
     });
   });
 
+  it.each(['/tmp/strict.JSON', '/tmp/strict.JsOn'])('derives strict replay output for mixed-case input suffix %s', input => {
+    expect(replayPaths({ FILE: input }, {
+      fileKey: 'FILE',
+      comparisonKey: 'COMPARISON',
+      outputKey: 'OUTPUT',
+      defaultOutputSuffix: '.replayed.json',
+    }).output).toBe('/tmp/strict.replayed.json');
+  });
+
   const replayConfig = replayPaths(process.env, {
     fileKey: 'BENCH_REPLAY_FILE',
     comparisonKey: 'BENCH_REPLAY_COMPARISON',

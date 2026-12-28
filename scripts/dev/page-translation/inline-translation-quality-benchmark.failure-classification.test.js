@@ -29,6 +29,16 @@ describe('inline benchmark failure classification', () => {
     defaultOutputSuffix: '.classified.json',
     inferComparisonFromInput: true,
   });
+  it.each(['/tmp/classified.JSON', '/tmp/classified.JsOn'])('derives classification replay output for mixed-case input suffix %s', input => {
+    expect(replayPaths({ BENCH_CLASSIFICATION_REPLAY_FILE: input }, {
+      fileKey: 'BENCH_CLASSIFICATION_REPLAY_FILE',
+      comparisonKey: 'BENCH_CLASSIFICATION_REPLAY_COMPARISON',
+      outputKey: 'BENCH_CLASSIFICATION_REPLAY_OUTPUT',
+      defaultOutputSuffix: '.classified.json',
+      inferComparisonFromInput: true,
+    }).output).toBe('/tmp/classified.classified.json');
+  });
+
   it('classifies only the actually absent structural text gap', () => {
     const result = classify('D', '<a>first</a> between <a>second</a> after');
     expect(result.categories).toContain('missing-leading-text-slot');

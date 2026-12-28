@@ -24,7 +24,7 @@ export function replayPaths(env, {
     : inferComparisonFromInput && basename(input) === 'consolidated-runs.json'
       ? join(dirname(input), 'consolidated-comparison.json')
       : null;
-  const output = resolve(env[outputKey] ?? input.replace(/\.json$/u, defaultOutputSuffix));
+  const output = resolve(env[outputKey] ?? input.replace(/\.json$/iu, defaultOutputSuffix));
   if (output === input || output === comparison) {
     throw new Error(`${outputKey} must not overwrite the replay input or comparison evidence.`);
   }
