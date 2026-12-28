@@ -183,6 +183,7 @@ describe('ApiKeyManager', () => {
       [ProviderRegistryIds.DEEPSEEK, '_testDeepSeekKey', ['secret-key', {}]],
       [ProviderRegistryIds.OPENROUTER, '_testOpenRouterKey', ['secret-key', {}]],
       [ProviderRegistryIds.REQUESTY, '_testRequestyKey', ['secret-key', {}]],
+      [ProviderRegistryIds.TRUSTEDROUTER, '_testTrustedRouterKey', ['secret-key', {}]],
        [ProviderRegistryIds.DEEPL, '_testDeepLKey', ['secret-key', {}]]
     ])('dispatches %s to its validator', async (providerId, validator, expectedArgs) => {
       const testValidator = vi.spyOn(ApiKeyManager, validator).mockResolvedValue(true);
@@ -218,7 +219,7 @@ describe('ApiKeyManager', () => {
       testValidator.mockRestore();
     });
 
-    it.each(['unknown-provider', 'OpenAI', 'Gemini', 'DeepSeek', 'OpenRouter', 'Requesty', 'DeepL', 'Custom'])('returns unknown-provider result for unsupported provider ID %s', async (providerId) => {
+    it.each(['unknown-provider', 'OpenAI', 'Gemini', 'DeepSeek', 'OpenRouter', 'Requesty', 'TrustedRouter', 'DeepL', 'Custom'])('returns unknown-provider result for unsupported provider ID %s', async (providerId) => {
         const result = await ApiKeyManager.testKeysDirect('secret-key', providerId);
 
         expect(result).toMatchObject({
@@ -252,6 +253,21 @@ describe('ApiKeyManager', () => {
         expect.objectContaining({ method: 'GET' }),
         currentProxy
       );
+    });
+
+    it.each([[200, true], [401, false]])('checks a TrustedRouter key against its key endpoint (%i)', async (status, valid) => {
+      mockResolveProxyConfig.mockResolvedValue(createProxyConfig());
+      mockProxyFetch.mockResolvedValue({ ok: status === 200, status });
+
+      await expect(ApiKeyManager._testTrustedRouterKey('secret-key')).resolves.toBe(valid);
+
+      expect(mockProxyFetch).toHaveBeenCalledTimes(1);
+      const [url, options] = mockProxyFetch.mock.calls[0];
+      expect(url).toBe('https://api.trustedrouter.com/v1/key');
+      expect(options).toMatchObject({
+        method: 'GET',
+        headers: { Authorization: 'Bearer secret-key', 'X-Title': 'Translate-It Extension' }
+      });
     });
 
     it('passes persisted proxy settings instead of stale global config', async () => {

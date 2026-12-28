@@ -22,6 +22,7 @@ import {
   getEffectiveProviderAsync,
   getOpenAIModelSourceAsync,
   getOpenRouterModelSourceAsync,
+  getTrustedRouterModelSourceAsync,
   getDeepSeekModelSourceAsync
 } from './config.js';
 import { storageManager } from '../storage/core/StorageCore.js';
@@ -315,6 +316,24 @@ describe('Config Module', () => {
       ]);
     });
 
+    it('should expose the curated TrustedRouter models in order', () => {
+      expect(CONFIG.TRUSTEDROUTER_API_MODEL).toBe('google/gemini-3.5-flash-lite');
+      expect(CONFIG.TRUSTEDROUTER_MODEL_SOURCE).toBe('legacy');
+      expect(CONFIG.TRUSTEDROUTER_API_URL).toBe('https://api.trustedrouter.com/v1/chat/completions');
+      expect(CONFIG.TRUSTEDROUTER_MODELS.map(model => model.value)).toEqual([
+        'openai/gpt-6-luna',
+        'google/gemini-3.5-flash-lite',
+        'mistralai/mistral-small-2603',
+        'google/gemini-3.8-flash',
+        'anthropic/claude-haiku-4.5',
+        'deepseek/deepseek-v4.1-flash',
+        'qwen/qwen3.8-flash',
+        'meta-llama/llama-3.3-70b-instruct',
+        'anthropic/claude-sonnet-5',
+        'custom'
+      ]);
+    });
+
     it('should expose approved Gemini selector models in order', () => {
       expect(CONFIG.GEMINI_MODEL).toBe('gemini-3.5-flash-lite');
       expect(CONFIG.GEMINI_MODEL_SOURCE).toBe('legacy');
@@ -371,6 +390,7 @@ describe('Config Module', () => {
     it.each([
       ['OPENAI_MODEL_SOURCE', getOpenAIModelSourceAsync],
       ['OPENROUTER_MODEL_SOURCE', getOpenRouterModelSourceAsync],
+      ['TRUSTEDROUTER_MODEL_SOURCE', getTrustedRouterModelSourceAsync],
       ['DEEPSEEK_MODEL_SOURCE', getDeepSeekModelSourceAsync],
     ])('%s reads the stored source and uses its CONFIG default', async (key, getter) => {
       storageManager.get.mockResolvedValue({ [key]: 'catalog' });

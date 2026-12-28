@@ -306,7 +306,7 @@ describe('PageTranslationScheduler', () => {
     }
   });
 
-  it.each([['webai', 4], ['openrouter', 3], ['requesty', 3]])('uses %s Level 3 concurrency while retaining the AI page batch size', async (translationApi, expectedConcurrency) => {
+  it.each([['webai', 4], ['openrouter', 3], ['requesty', 3], ['trustedrouter', 3]])('uses %s Level 3 concurrency while retaining the AI page batch size', async (translationApi, expectedConcurrency) => {
     const configModule = await import('@/shared/config/config.js');
     const optimization = vi.spyOn(configModule, 'getProviderOptimizationLevelAsync').mockResolvedValue(3);
     scheduler.setSettings({ translationApi, targetLanguage: 'en' });

@@ -86,6 +86,9 @@
   "api_provider_requesty": {
     "message": "Requesty"
   },
+  "api_provider_trustedrouter": {
+    "message": "TrustedRouter"
+  },
   "api_provider_deepseek": {
     "message": "DeepSeek"
   },
@@ -233,11 +236,17 @@
   "provider_requesty_title": {
     "message": "Requesty"
   },
+  "provider_trustedrouter_title": {
+    "message": "TrustedRouter"
+  },
   "provider_openrouter_description": {
     "message": "Access to multiple AI models via OpenRouter. Requires an API key."
   },
   "provider_requesty_description": {
     "message": "Access to multiple AI models via Requesty. Requires an API key."
+  },
+  "provider_trustedrouter_description": {
+    "message": "Access to multiple AI models via TrustedRouter. Requires an API key."
   },
   "provider_deepseek_title": {
     "message": "DeepSeek"
@@ -992,6 +1001,9 @@
   "help_api_providers_requesty": {
     "message": "Requesty - Access multiple models via [Requesty]({url})"
   },
+  "help_api_providers_trustedrouter": {
+    "message": "TrustedRouter - Access multiple models via [TrustedRouter]({url})"
+  },
   "help_api_providers_deepseek": {
     "message": "DeepSeek - Get API access from [DeepSeek Platform]({url})"
   },
@@ -1430,6 +1442,9 @@
   "requesty_api_key_info": {
     "message": "You can get your Requesty API key from the Requesty dashboard."
   },
+  "trustedrouter_api_key_info": {
+    "message": "You can get your TrustedRouter API key from the TrustedRouter console."
+  },
   "webai_api_key_info": {
     "message": "You can get and run your locally hosted WebAI API server."
   },
@@ -1446,6 +1461,9 @@
     "message": "Get Your API Key"
   },
   "requesty_api_key_link": {
+    "message": "Get Your API Key"
+  },
+  "trustedrouter_api_key_link": {
     "message": "Get Your API Key"
   },
   "webai_api_key_link": {
@@ -1616,6 +1634,9 @@
   "requesty_api_settings_title": {
     "message": "Requesty Settings"
   },
+  "trustedrouter_api_settings_title": {
+    "message": "TrustedRouter Settings"
+  },
   "openrouter_api_settings_api_key_label": {
     "message": "API Key"
   },
@@ -1624,6 +1645,9 @@
   },
   "requesty_api_key_placeholder": {
     "message": "Paste your Requesty API key here"
+  },
+  "trustedrouter_api_key_placeholder": {
+    "message": "Paste your TrustedRouter API key here"
   },
   "requesty_catalog_search_label": {
     "message": "Search Requesty models"
@@ -1643,16 +1667,31 @@
   "requesty_models_loading": {
     "message": "Loading model catalog…"
   },
+  "trustedrouter_models_loading": {
+    "message": "Loading model catalog…"
+  },
   "requesty_models_discovery_failed": {
     "message": "Could not load Requesty models."
+  },
+  "trustedrouter_models_discovery_failed": {
+    "message": "Could not load TrustedRouter models."
   },
   "requesty_models_empty": {
     "message": "No models were returned by Requesty."
   },
+  "trustedrouter_models_empty": {
+    "message": "No models were returned by TrustedRouter."
+  },
   "requesty_model_not_listed": {
     "message": "Saved model was not listed by Requesty."
   },
+  "trustedrouter_model_not_listed": {
+    "message": "Saved model was not listed by TrustedRouter."
+  },
   "requesty_saved_model_label": {
+    "message": "Saved model"
+  },
+  "trustedrouter_saved_model_label": {
     "message": "Saved model"
   },
   "openrouter_api_settings_model_label": {
@@ -2562,10 +2601,16 @@
   "requesty_custom_model_placeholder": {
     "message": "Enter model name (e.g., provider/model-name)"
   },
+  "trustedrouter_custom_model_placeholder": {
+    "message": "Enter model name (e.g., provider/model-name)"
+  },
   "openrouter_custom_model_label": {
     "message": "Model Name"
   },
   "requesty_custom_model_label": {
+    "message": "Model Name"
+  },
+  "trustedrouter_custom_model_label": {
     "message": "Model Name"
   },
   "deepseek_custom_model_placeholder": {

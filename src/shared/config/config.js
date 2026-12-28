@@ -111,7 +111,7 @@ export const CONFIG = {
 
 
   // --- API Settings ---
-  TRANSLATION_API: ProviderRegistryIds.EDGE, // gemini, webai, openai, openrouter, requesty, deepseek, custom, google, edge, browserapi
+  TRANSLATION_API: ProviderRegistryIds.EDGE, // gemini, webai, openai, openrouter, requesty, trustedrouter, deepseek, custom, google, edge, browserapi
 
   // --- Live Dubbing Settings ---
   POPUP_ACTIVE_VIEW: 'translate',
@@ -217,6 +217,22 @@ export const CONFIG = {
     { value: "deepseek-v4-flash", name: "DeepSeek V4 Flash" },
     { value: "mistral-small-2603", name: "Mistral Small" },
     { value: "qwen3.8-flash", name: "Qwen 3.8 Flash" },
+    { value: "custom", name: "Custom Model" }
+  ],
+  TRUSTEDROUTER_API_KEY: "",
+  TRUSTEDROUTER_API_URL: "https://api.trustedrouter.com/v1/chat/completions",
+  TRUSTEDROUTER_API_MODEL: "google/gemini-3.5-flash-lite",
+  TRUSTEDROUTER_MODEL_SOURCE: "legacy",
+  TRUSTEDROUTER_MODELS: [
+    { value: "openai/gpt-6-luna", name: "OpenAI GPT-6 Luna" },
+    { value: "google/gemini-3.5-flash-lite", name: "Google Gemini 3.5 Flash-Lite" },
+    { value: "mistralai/mistral-small-2603", name: "Mistral Small 4" },
+    { value: "google/gemini-3.8-flash", name: "Google Gemini 3.8 Flash" },
+    { value: "anthropic/claude-haiku-4.5", name: "Anthropic Claude Haiku 4.5" },
+    { value: "deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+    { value: "qwen/qwen3.8-flash", name: "Qwen 3.8 Flash" },
+    { value: "meta-llama/llama-3.3-70b-instruct", name: "Meta Llama 3.3 70B" },
+    { value: "anthropic/claude-sonnet-5", name: "Anthropic Claude Sonnet 5" },
     { value: "custom", name: "Custom Model" }
   ],
   DEEPSEEK_API_KEY: "",
@@ -802,6 +818,10 @@ export const getOpenRouterModelSourceAsync = async () => {
   return getSettingValueAsync("OPENROUTER_MODEL_SOURCE", CONFIG.OPENROUTER_MODEL_SOURCE);
 };
 
+export const getTrustedRouterModelSourceAsync = async () => {
+  return getSettingValueAsync("TRUSTEDROUTER_MODEL_SOURCE", CONFIG.TRUSTEDROUTER_MODEL_SOURCE);
+};
+
 export const getDeepSeekModelSourceAsync = async () => {
   return getSettingValueAsync("DEEPSEEK_MODEL_SOURCE", CONFIG.DEEPSEEK_MODEL_SOURCE);
 };
@@ -1109,6 +1129,18 @@ export const getRequestyApiModelAsync = async () => {
   );
 };
 
+// TrustedRouter Specific
+export const getTrustedRouterApiKeyAsync = async () => {
+  return getSettingValueAsync("TRUSTEDROUTER_API_KEY", CONFIG.TRUSTEDROUTER_API_KEY);
+};
+
+export const getTrustedRouterApiModelAsync = async () => {
+  return getSettingValueAsync(
+    "TRUSTEDROUTER_API_MODEL",
+    CONFIG.TRUSTEDROUTER_API_MODEL
+  );
+};
+
 // --- New Activation Settings Getters ---
 export const getShowDesktopFabAsync = async () => {
   return getSettingValueAsync(
@@ -1233,6 +1265,10 @@ export const getRequestyModelSelectionAsync = async () => {
   return getSettingValueAsync("REQUESTY_API_MODEL", CONFIG.REQUESTY_API_MODEL);
 };
 
+export const getTrustedRouterModelSelectionAsync = async () => {
+  return getSettingValueAsync("TRUSTEDROUTER_API_MODEL", CONFIG.TRUSTEDROUTER_API_MODEL);
+};
+
 export const getEnableScreenCaptureAsync = async () => {
   return getSettingValueAsync("ENABLE_SCREEN_CAPTURE", CONFIG.ENABLE_SCREEN_CAPTURE);
 };
@@ -1304,6 +1340,15 @@ export const getOpenRouterApiKeysAsync = async () => {
 export const getRequestyApiKeysAsync = async () => {
   const { ApiKeyManager } = await import("@/features/translation/providers/ApiKeyManager.js");
   return ApiKeyManager.getKeys('REQUESTY_API_KEY');
+};
+
+/**
+ * Get all TrustedRouter API keys as array
+ * @returns {Promise<string[]>} - Array of API keys
+ */
+export const getTrustedRouterApiKeysAsync = async () => {
+  const { ApiKeyManager } = await import("@/features/translation/providers/ApiKeyManager.js");
+  return ApiKeyManager.getKeys('TRUSTEDROUTER_API_KEY');
 };
 
 /**

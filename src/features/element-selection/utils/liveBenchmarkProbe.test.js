@@ -7,7 +7,7 @@ const getters = vi.hoisted(() => ({
   getSelectElementUseTranslationFontAsync: vi.fn(), getProviderOptimizationLevelAsync: vi.fn(),
   getOpenAIModelAsync: vi.fn(), getGeminiModelAsync: vi.fn(), getWebAIApiModelAsync: vi.fn(),
   getDeepSeekApiModelAsync: vi.fn(), getCustomApiModelAsync: vi.fn(), getOpenRouterApiModelAsync: vi.fn(),
-  getRequestyApiModelAsync: vi.fn(),
+  getRequestyApiModelAsync: vi.fn(), getTrustedRouterApiModelAsync: vi.fn(),
 }));
 vi.mock('@/config.js', () => getters);
 import {

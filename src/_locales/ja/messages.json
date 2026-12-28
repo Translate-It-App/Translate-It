@@ -86,6 +86,9 @@
   "api_provider_requesty": {
     "message": "Requesty"
   },
+  "api_provider_trustedrouter": {
+    "message": "TrustedRouter"
+  },
   "api_provider_deepseek": {
     "message": "DeepSeek"
   },
@@ -233,11 +236,17 @@
   "provider_requesty_title": {
     "message": "Requesty"
   },
+  "provider_trustedrouter_title": {
+    "message": "TrustedRouter"
+  },
   "provider_openrouter_description": {
     "message": "OpenRouter経由で複数のAIモデルにアクセスできます。APIキーが必要です。"
   },
   "provider_requesty_description": {
     "message": "Requesty経由で複数のAIモデルにアクセスできます。APIキーが必要です。"
+  },
+  "provider_trustedrouter_description": {
+    "message": "TrustedRouter経由で複数のAIモデルにアクセスできます。APIキーが必要です。"
   },
   "provider_deepseek_title": {
     "message": "DeepSeek"
@@ -992,6 +1001,9 @@
   "help_api_providers_requesty": {
     "message": "Requesty - [Requesty]({url}) を通じて複数のモデルにアクセスできます"
   },
+  "help_api_providers_trustedrouter": {
+    "message": "TrustedRouter - [TrustedRouter]({url}) を通じて複数のモデルにアクセスできます"
+  },
   "help_api_providers_deepseek": {
     "message": "DeepSeek - [DeepSeek Platform]({url}) から API アクセスを取得できます"
   },
@@ -1430,6 +1442,9 @@
   "requesty_api_key_info": {
     "message": "RequestyのAPIキーはRequestyダッシュボードで取得できます。"
   },
+  "trustedrouter_api_key_info": {
+    "message": "TrustedRouterのAPIキーはTrustedRouterコンソールで取得できます。"
+  },
   "webai_api_key_info": {
     "message": "ローカルにホストしたWebAI APIサーバーを取得・実行できます。"
   },
@@ -1446,6 +1461,9 @@
     "message": "APIキーを取得"
   },
   "requesty_api_key_link": {
+    "message": "APIキーを取得"
+  },
+  "trustedrouter_api_key_link": {
     "message": "APIキーを取得"
   },
   "webai_api_key_link": {
@@ -1616,6 +1634,9 @@
   "requesty_api_settings_title": {
     "message": "Requesty 設定"
   },
+  "trustedrouter_api_settings_title": {
+    "message": "TrustedRouter 設定"
+  },
   "openrouter_api_settings_api_key_label": {
     "message": "APIキー"
   },
@@ -1624,6 +1645,9 @@
   },
   "requesty_api_key_placeholder": {
     "message": "Requesty APIキーを貼り付けてください"
+  },
+  "trustedrouter_api_key_placeholder": {
+    "message": "TrustedRouter APIキーを貼り付けてください"
   },
   "requesty_catalog_search_label": {
     "message": "Requestyモデルを検索"
@@ -1643,16 +1667,31 @@
   "requesty_models_loading": {
     "message": "モデルカタログを読み込み中…"
   },
+  "trustedrouter_models_loading": {
+    "message": "モデルカタログを読み込み中…"
+  },
   "requesty_models_discovery_failed": {
     "message": "Requestyモデルを読み込めませんでした。"
+  },
+  "trustedrouter_models_discovery_failed": {
+    "message": "TrustedRouterモデルを読み込めませんでした。"
   },
   "requesty_models_empty": {
     "message": "Requestyからモデルが返されませんでした。"
   },
+  "trustedrouter_models_empty": {
+    "message": "TrustedRouterからモデルが返されませんでした。"
+  },
   "requesty_model_not_listed": {
     "message": "保存済みモデルはRequestyの一覧にありません。"
   },
+  "trustedrouter_model_not_listed": {
+    "message": "保存済みモデルはTrustedRouterの一覧にありません。"
+  },
   "requesty_saved_model_label": {
+    "message": "保存済みモデル"
+  },
+  "trustedrouter_saved_model_label": {
     "message": "保存済みモデル"
   },
   "openrouter_api_settings_model_label": {
@@ -2562,10 +2601,16 @@
   "requesty_custom_model_placeholder": {
     "message": "モデル名を入力（例：provider/model-name）"
   },
+  "trustedrouter_custom_model_placeholder": {
+    "message": "モデル名を入力（例：provider/model-name）"
+  },
   "openrouter_custom_model_label": {
     "message": "モデル名"
   },
   "requesty_custom_model_label": {
+    "message": "モデル名"
+  },
+  "trustedrouter_custom_model_label": {
     "message": "モデル名"
   },
   "deepseek_custom_model_placeholder": {

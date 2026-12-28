@@ -386,6 +386,7 @@ function runMainMigration(currentSettings, explicitSettingsKeys = null) {
     'OPENAI_API_KEY',
     'OPENROUTER_API_KEY',
     'REQUESTY_API_KEY',
+    'TRUSTEDROUTER_API_KEY',
     'DEEPSEEK_API_KEY',
     'DEEPL_API_KEY',
     'CUSTOM_API_KEY',
@@ -513,6 +514,7 @@ function runMainMigration(currentSettings, explicitSettingsKeys = null) {
     const sourceKey = {
       OPENAI_MODELS: 'OPENAI_MODEL_SOURCE',
       OPENROUTER_MODELS: 'OPENROUTER_MODEL_SOURCE',
+      TRUSTEDROUTER_MODELS: 'TRUSTEDROUTER_MODEL_SOURCE',
       DEEPSEEK_MODELS: 'DEEPSEEK_MODEL_SOURCE'
     }[modelListKey];
     const providerSource = sourceKey ? currentSettings[sourceKey] : undefined;

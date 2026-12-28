@@ -87,6 +87,11 @@ describe('getPersistedDefaultSettings', () => {
     expect(defaults.REQUESTY_API_MODEL).toBe(CONFIG.REQUESTY_API_MODEL);
     expect(defaults.REQUESTY_MODELS).toEqual(CONFIG.REQUESTY_MODELS);
     expect(defaults).not.toHaveProperty('REQUESTY_API_URL');
+    expect(defaults.TRUSTEDROUTER_API_KEY).toBe('');
+    expect(defaults.TRUSTEDROUTER_API_MODEL).toBe(CONFIG.TRUSTEDROUTER_API_MODEL);
+    expect(defaults.TRUSTEDROUTER_MODEL_SOURCE).toBe('legacy');
+    expect(defaults.TRUSTEDROUTER_MODELS).toEqual(CONFIG.TRUSTEDROUTER_MODELS);
+    expect(defaults).not.toHaveProperty('TRUSTEDROUTER_API_URL');
     expect(defaults.WEBAI_API_MODEL).toBe(CONFIG.WEBAI_API_MODEL);
     expect(defaults.WEBAI_MODELS).toEqual(CONFIG.WEBAI_MODELS);
     expect(defaults.GEMINI_THINKING_MODE).toBe('default');

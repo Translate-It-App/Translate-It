@@ -119,7 +119,7 @@ describe('ProviderConfigurations optimization scaling', () => {
       .toEqual([1, 2, 4, 5, 6]);
     expect(levels.map(level => getProviderRateLimit('WebAI', level).modeOverrides.select_element.maxConcurrent))
       .toEqual([1, 2, 2, 3, 4]);
-    for (const providerName of ['OpenRouter', 'Requesty']) {
+    for (const providerName of ['OpenRouter', 'Requesty', 'TrustedRouter']) {
       expect(levels.map(level => getProviderRateLimit(providerName, level).maxConcurrent))
         .toEqual([1, 2, 3, 3, 4]);
       expect(levels.map(level => getProviderRateLimit(providerName, level).modeOverrides.select_element.maxConcurrent))
@@ -154,7 +154,7 @@ describe('ProviderConfigurations optimization scaling', () => {
   });
 
   it('should keep representative AI concurrency monotonic while allowing collisions', () => {
-    for (const providerName of ['WebAI', 'OpenAI', 'DeepSeek', 'OpenRouter', 'Requesty', 'Custom', 'Gemini']) {
+    for (const providerName of ['WebAI', 'OpenAI', 'DeepSeek', 'OpenRouter', 'Requesty', 'TrustedRouter', 'Custom', 'Gemini']) {
       const concurrency = [1, 2, 3, 4, 5].map(level => getProviderRateLimit(providerName, level).maxConcurrent);
       expect(concurrency.slice(1).every((value, index) => value >= concurrency[index])).toBe(true);
     }
