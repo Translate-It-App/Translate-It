@@ -136,6 +136,8 @@ describe('Settings Migrations', () => {
       OPENROUTER_API_KEY: 'openrouter-key',
       REQUESTY_API_MODEL: 'gpt-5.4-mini',
       REQUESTY_API_KEY: 'requesty-key',
+      TRUSTEDROUTER_API_MODEL: 'vendor/catalog-model',
+      TRUSTEDROUTER_API_KEY: 'trustedrouter-key',
       DEEPSEEK_API_MODEL: 'deepseek-v4-pro',
       DEEPSEEK_API_KEY: 'deepseek-key',
       CUSTOM_API_MODEL: 'user-model',
@@ -147,6 +149,7 @@ describe('Settings Migrations', () => {
       OPENAI_MODELS: CONFIG.OPENAI_MODELS,
       OPENROUTER_MODELS: CONFIG.OPENROUTER_MODELS,
       REQUESTY_MODELS: CONFIG.REQUESTY_MODELS,
+      TRUSTEDROUTER_MODELS: CONFIG.TRUSTEDROUTER_MODELS,
       DEEPSEEK_MODELS: CONFIG.DEEPSEEK_MODELS
     };
     const { updates } = await runSettingsMigrations(current);
@@ -161,6 +164,8 @@ describe('Settings Migrations', () => {
     expect(updates.OPENROUTER_API_KEY).toBeUndefined();
     expect(updates.REQUESTY_API_MODEL).toBeUndefined();
     expect(updates.REQUESTY_API_KEY).toBeUndefined();
+    expect(updates.TRUSTEDROUTER_API_MODEL).toBeUndefined();
+    expect(updates.TRUSTEDROUTER_API_KEY).toBeUndefined();
     expect(updates.DEEPSEEK_API_MODEL).toBeUndefined();
     expect(updates.DEEPSEEK_API_KEY).toBeUndefined();
     expect(updates.CUSTOM_API_MODEL).toBeUndefined();
