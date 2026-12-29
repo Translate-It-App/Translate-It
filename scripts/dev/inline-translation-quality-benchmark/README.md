@@ -184,3 +184,7 @@ Human review template (blind strategy/provider during scoring):
 | --- | ---: | ---: | ---: | --- | --- | --- | --- | --- | --- |
 
 Scores are human judgments, not model-generated or automatic semantic scores. Do not treat output similarity to A as a quality score.
+
+## Blinded Human Evaluation Tool
+
+For structured, offline, blinded pairwise review of matched `Baseline` and `Candidate` outputs (with independent criteria, explicit denominators, canonical dataset identity, portable progress export/import, and JSON/CSV reports), see [human-evaluation/README.md](human-evaluation/README.md).

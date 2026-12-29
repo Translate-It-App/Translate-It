@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "datasetId": "synthetic-inline-eval-example",
+  "datasetLabel": "مجموعه داده مصنوعی نمونه (Synthetic Example)",
+  "evidenceStatus": "synthetic-example",
+  "evidenceNote": "این موارد صرفاً داده مصنوعی و نمایشی برای آشنایی با ابزار و اجرای آزمایش‌های خودکار هستند و نشان‌دهنده خروجی واقعی هیچ ارائه‌دهنده‌ای نیستند.",
+  "matchedPairs": [
+    {
+      "fixture": "example-en-fa-bold-and-zwnj",
+      "browser": "synthetic",
+      "pair": "en-fa",
+      "effectiveLanguagePair": {
+        "baseline": "en->fa",
+        "candidate": "en->fa"
+      },
+      "category": "multiple-bold",
+      "sourcePlainText": "Keep the first and the second phrase readable.",
+      "sourceHtml": "<p>Keep <strong>the first</strong> and <b>the second</b> phrase readable.</p>",
+      "baselineOrigin": "synthetic-example",
+      "candidateOrigin": "synthetic-example",
+      "baselineNodeValues": [
+        "نگه دارید ",
+        "اولین",
+        " و ",
+        "دومین",
+        " عبارت خوانا"
+      ],
+      "candidateNodeValues": [
+        "",
+        "اولین",
+        " و ",
+        "دومین",
+        " عبارت را خوانا نگه دارید."
+      ]
+    },
+    {
+      "fixture": "example-en-fa-nested-entities-link",
+      "browser": "synthetic",
+      "pair": "en-fa",
+      "effectiveLanguagePair": {
+        "baseline": "en->fa",
+        "candidate": "en->fa"
+      },
+      "category": "nested-and-entities",
+      "sourcePlainText": "Check 2 < 3 & 5 > 4 in important nested notes and docs.",
+      "sourceHtml": "<p>Check 2 &lt; 3 &amp; 5 &gt; 4 in <strong>important <em>nested notes</em></strong> and <a href=\"https://example.invalid/docs\">docs</a>.</p>",
+      "baselineOrigin": "synthetic-example",
+      "candidateOrigin": "synthetic-example",
+      "baselineNodeValues": [
+        "بررسی 2 < 3 و 5 > 4 در ",
+        "مهم ",
+        "یادداشت‌های تودرتو",
+        " و ",
+        "مستندات",
+        "."
+      ],
+      "candidateNodeValues": [
+        "در ",
+        "یادداشت‌های ",
+        "تودرتوی مهم",
+        " و ",
+        "مستندات",
+        "، شرط 2 < 3 و 5 > 4 را بررسی کنید."
+      ]
+    },
+    {
+      "fixture": "example-fa-en-rtl-to-ltr",
+      "browser": "synthetic",
+      "pair": "fa-en",
+      "effectiveLanguagePair": {
+        "baseline": "fa->en",
+        "candidate": "fa->en"
+      },
+      "category": "rtl-source",
+      "sourcePlainText": "ترجمه متن فارسی باید طبیعی و دقیق باشد.",
+      "sourceHtml": "<p dir=\"rtl\" lang=\"fa\">ترجمه <strong>متن فارسی</strong> باید طبیعی و دقیق باشد.</p>",
+      "baselineOrigin": "synthetic-example",
+      "candidateOrigin": "synthetic-example",
+      "baselineNodeValues": [
+        "Translation ",
+        "Persian text",
+        " should be natural and accurate."
+      ],
+      "candidateNodeValues": [
+        "The translation of ",
+        "Persian text",
+        " should be natural and accurate."
+      ]
+    },
+    {
+      "fixture": "example-en-de-word-order",
+      "browser": "synthetic",
+      "pair": "en-de",
+      "effectiveLanguagePair": {
+        "baseline": "en->de",
+        "candidate": "en->de"
+      },
+      "category": "word-order",
+      "sourcePlainText": "Read the user guide before starting.",
+      "sourceHtml": "<p>Read <strong>the user guide</strong> before starting.</p>",
+      "baselineOrigin": "synthetic-example",
+      "candidateOrigin": "synthetic-example",
+      "baselineNodeValues": [
+        "Lesen ",
+        "das Benutzerhandbuch",
+        " vor dem Start."
+      ],
+      "candidateNodeValues": [
+        "Lesen Sie ",
+        "das Benutzerhandbuch",
+        ", bevor Sie beginnen."
+      ]
+    }
+  ],
+  "unmatchedOrFailed": [
+    {
+      "fixture": "example-unmatched-case",
+      "browser": "synthetic",
+      "baselineClassification": "PROVIDER_ERROR",
+      "candidateClassification": "PASS",
+      "baselineStatus": 500,
+      "candidateStatus": 200,
+      "reason": "synthetic-example-unmatched"
+    }
+  ]
+}
