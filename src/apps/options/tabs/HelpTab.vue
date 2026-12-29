@@ -78,7 +78,7 @@ const PROVIDER_URLS = {
   openai: 'https://platform.openai.com/api-keys',
   openrouter: 'https://openrouter.ai/keys',
   requesty: 'https://app.requesty.ai/api-keys',
-  trustedrouter: 'https://trustedrouter.com/console/api-keys?utm_source=translate-it',
+  trustedrouter: 'https://trustedrouter.com/console/api-keys',
   deepseek: 'https://platform.deepseek.com/api_keys'
 }
 

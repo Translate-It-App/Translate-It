@@ -7,7 +7,7 @@
       </p>
       <a
         class="api-link"
-        href="https://trustedrouter.com/console/api-keys?utm_source=translate-it"
+        href="https://trustedrouter.com/console/api-keys"
         target="_blank"
         rel="noopener noreferrer"
       >
@@ -50,9 +50,9 @@
       v-if="selectedModelOption === 'custom'"
       class="setting-group vertical"
     >
-      <label>{{ t('trustedrouter_custom_model_label') || 'Custom Model Name' }}</label>
       <BaseInput
         v-model="trustedrouterCustomModel"
+        :label="t('trustedrouter_custom_model_label') || 'Custom Model Name'"
         :placeholder="t('trustedrouter_custom_model_placeholder') || 'Enter custom model name (e.g., provider/model-name)'"
         dir="ltr"
       />
@@ -319,11 +319,12 @@ const testKeys = async (providerId) => {
 
   testingKeys.value = true
   testResult.value = null
+  const testedKeys = trustedrouterApiKey.value
 
   try {
     // Test keys directly from textbox value, passing current Model context
     const result = await ApiKeyManager.testKeysDirect(
-      trustedrouterApiKey.value, 
+      testedKeys,
       providerId,
       {
         apiModel: trustedrouterApiModel.value === 'custom' ? trustedrouterCustomModel.value : trustedrouterApiModel.value
@@ -338,8 +339,8 @@ const testKeys = async (providerId) => {
       reorderedString: result.reorderedString
     }
 
-    // Update the local value with the reordered keys
-    if (!result.allInvalid && result.reorderedString) {
+    // Update the local value with the reordered keys, unless the user edited them meanwhile
+    if (!result.allInvalid && result.reorderedString && trustedrouterApiKey.value === testedKeys) {
       settingsStore.updateSettingLocally('TRUSTEDROUTER_API_KEY', result.reorderedString)
     }
   } catch (error) {

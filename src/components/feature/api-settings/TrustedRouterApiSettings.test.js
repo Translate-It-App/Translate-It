@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   settingsStore: null,
   fetchModels: vi.fn(),
   getCachedModels: vi.fn(() => null),
+  testKeysDirect: vi.fn(),
 }))
 
 const translations = {
@@ -43,14 +44,14 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({
     ? translations[key](params)
     : translations[key] || key,
 }) }))
-vi.mock('@/features/translation/providers/ApiKeyManager.js', () => ({ ApiKeyManager: { testKeysDirect: vi.fn() } }))
+vi.mock('@/features/translation/providers/ApiKeyManager.js', () => ({ ApiKeyManager: { testKeysDirect: mocks.testKeysDirect } }))
 vi.mock('@/features/translation/providers/ProviderConstants.js', () => ({ ProviderRegistryIds: { TRUSTEDROUTER: 'trustedrouter' } }))
 vi.mock('@/features/settings/presentation/ProviderSettingsErrorPresenter.js', () => ({ presentProviderSettingsError: vi.fn() }))
 vi.mock('./ApiKeyInput.vue', () => ({
   default: {
     props: ['modelValue'],
     emits: ['update:modelValue', 'test'],
-    template: '<input data-test="api-key" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)">',
+    template: '<input data-test="api-key" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)"><button data-test="test-keys" @click="$emit(\'test\', \'trustedrouter\')" />',
   },
 }))
 vi.mock('@/components/base/BaseInput.vue', () => ({
@@ -95,6 +96,24 @@ describe('TrustedRouterApiSettings model catalog', () => {
     }
     mocks.fetchModels.mockReset()
     mocks.getCachedModels.mockReset().mockReturnValue(null)
+  })
+
+  it('keeps keys the user edits while a key test runs', async () => {
+    mocks.fetchModels.mockResolvedValue([])
+    const keyTest = deferred()
+    mocks.testKeysDirect.mockReturnValueOnce(keyTest.promise)
+    const wrapper = mount(TrustedRouterApiSettings)
+    await wrapper.get('[data-test="test-keys"]').trigger('click')
+    await wrapper.get('[data-test="api-key"]').setValue('key-two')
+    keyTest.resolve({ allInvalid: false, reorderedString: 'key-one' })
+    await flushPromises()
+    expect(mocks.settingsStore.settings.TRUSTEDROUTER_API_KEY).toBe('key-two')
+
+    mocks.testKeysDirect.mockResolvedValueOnce({ allInvalid: false, reorderedString: 'key-three' })
+    await wrapper.get('[data-test="test-keys"]').trigger('click')
+    await flushPromises()
+    expect(mocks.settingsStore.settings.TRUSTEDROUTER_API_KEY).toBe('key-three')
+    wrapper.unmount()
   })
 
   it('keeps curated models first and writes a catalog choice only after explicit picker selection', async () => {
