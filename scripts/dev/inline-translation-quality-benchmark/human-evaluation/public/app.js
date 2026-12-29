@@ -683,55 +683,45 @@ function saveCustomDatasetAndKey(blindDataset, answerKey) {
   const storageId = customStorageIdFor(blindDataset);
   const datasetKey = `${STORAGE.datasetPrefix}${storageId}`;
   const keyKey = `${STORAGE.keyPrefix}${storageId}`;
+  const prevDataset = localStorage.getItem(datasetKey);
+  const prevKey = localStorage.getItem(keyKey);
   const prevRef = localStorage.getItem(STORAGE.activeDatasetRef);
   const prevActiveId = localStorage.getItem(STORAGE.activeDatasetId);
-  const createdKeys = [];
+  const nextDatasetRaw = JSON.stringify(blindDataset);
+  const nextKeyRaw = JSON.stringify(answerKey);
+  const nextRefRaw = JSON.stringify({
+    source: 'custom',
+    datasetId: blindDataset.datasetId,
+    datasetHash: blindDataset.datasetHash,
+    storageId,
+  });
+  const nextActiveId = blindDataset.datasetId;
+  const rollback = [];
+
+  const writeTracked = (key, prevValue, nextValue) => {
+    if (prevValue === nextValue) return;
+    localStorage.setItem(key, nextValue);
+    rollback.push([key, prevValue]);
+  };
 
   try {
-    // Write complete new versioned pair before switching active pointers.
-    if (localStorage.getItem(datasetKey) === null) {
-      localStorage.setItem(datasetKey, JSON.stringify(blindDataset));
-      createdKeys.push(datasetKey);
-    } else {
-      const existingDs = validateBlindDataset(JSON.parse(localStorage.getItem(datasetKey)));
-      if (existingDs.datasetHash !== blindDataset.datasetHash) {
-        localStorage.setItem(datasetKey, JSON.stringify(blindDataset));
-        createdKeys.push(datasetKey);
-      }
-    }
-
-    if (localStorage.getItem(keyKey) === null) {
-      localStorage.setItem(keyKey, JSON.stringify(answerKey));
-      createdKeys.push(keyKey);
-    } else {
-      validateAnswerKey(JSON.parse(localStorage.getItem(keyKey)), blindDataset);
-    }
-
-    const activeRef = {
-      source: 'custom',
-      datasetId: blindDataset.datasetId,
-      datasetHash: blindDataset.datasetHash,
-      storageId,
-    };
-    localStorage.setItem(STORAGE.activeDatasetRef, JSON.stringify(activeRef));
-    localStorage.setItem(STORAGE.activeDatasetId, blindDataset.datasetId);
+    // Write complete versioned pair before switching active pointers.
+    // Always update when serialized content or descriptive metadata changed.
+    writeTracked(datasetKey, prevDataset, nextDatasetRaw);
+    writeTracked(keyKey, prevKey, nextKeyRaw);
+    writeTracked(STORAGE.activeDatasetRef, prevRef, nextRefRaw);
+    writeTracked(STORAGE.activeDatasetId, prevActiveId, nextActiveId);
     return storageId;
   } catch (err) {
-    // Roll back every write made during this failed import so prior state stays intact.
-    for (const k of createdKeys.reverse()) {
+    // Restore exact previous serialized values (or remove newly created keys) in reverse order.
+    for (let i = rollback.length - 1; i >= 0; i -= 1) {
+      const [key, prevValue] = rollback[i];
       try {
-        localStorage.removeItem(k);
+        if (prevValue === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, prevValue);
       } catch {
         // ignore rollback cleanup errors
       }
-    }
-    try {
-      if (prevRef === null) localStorage.removeItem(STORAGE.activeDatasetRef);
-      else localStorage.setItem(STORAGE.activeDatasetRef, prevRef);
-      if (prevActiveId === null) localStorage.removeItem(STORAGE.activeDatasetId);
-      else localStorage.setItem(STORAGE.activeDatasetId, prevActiveId);
-    } catch {
-      // ignore rollback cleanup errors
     }
     throw err;
   }

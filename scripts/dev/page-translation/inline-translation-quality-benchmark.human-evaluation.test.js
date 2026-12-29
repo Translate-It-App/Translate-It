@@ -74,17 +74,84 @@ describe('inline-translation-quality-benchmark human evaluation tool', () => {
     expect(() => parseHtmlToAst('<p><strong>unclosed</p>')).toThrow();
   });
 
-  it('parses quoted HTML attributes containing angle brackets and rejects malformed attributes', () => {
+  it('parses quoted and valueless HTML attributes accurately and rejects malformed attributes', () => {
     expect(parseHtmlToAst('<p><a title="x > y">hello</a></p>').sourceNodes).toEqual(['hello']);
     expect(parseHtmlToAst("<p><a title='a > b < c'>hello</a></p>").sourceNodes).toEqual(['hello']);
     expect(parseHtmlToAst('<p><span data-note="1 > 0" hidden>ok</span></p>').sourceNodes).toEqual(['ok']);
     expect(parseHtmlToAst('<p><span data-x=plain>ok</span></p>').sourceNodes).toEqual(['ok']);
+    expect(parseHtmlToAst('<p hidden dir="ltr">hello</p>').sourceNodes).toEqual(['hello']);
+    expect(parseHtmlToAst('<p hidden disabled readonly>hello</p>').sourceNodes).toEqual(['hello']);
+    expect(parseHtmlToAst('<p hidden>hello</p>').sourceNodes).toEqual(['hello']);
+    expect(parseHtmlToAst('<p dir = "ltr">hello</p>').sourceNodes).toEqual(['hello']);
+    expect(
+      parseHtmlToAst("<p hidden dir = \"ltr\" data-x = 'a > b' disabled>hello</p>").sourceNodes,
+    ).toEqual(['hello']);
 
     expect(() => parseHtmlToAst('<p><a title="unterminated>hello</a></p>')).toThrow();
     expect(() => parseHtmlToAst("<p><a title='mismatched\">hello</a></p>")).toThrow();
     expect(() => parseHtmlToAst('<p><a title=>hello</a></p>')).toThrow();
     expect(() => parseHtmlToAst('<p><a title="a"b="c">hello</a></p>')).toThrow();
     expect(() => parseHtmlToAst('<p><a bad<attr="1">hello</a></p>')).toThrow();
+    expect(() => parseHtmlToAst('<p hidden"foo">hello</p>')).toThrow();
+    expect(() => parseHtmlToAst('<p hidden/dir="ltr">hello</p>')).toThrow();
+  });
+
+  it('preserves canonical identity and variant mappings when only descriptive metadata changes', async () => {
+    const rawV1 = {
+      datasetId: 'metadata-only-update',
+      datasetLabel: 'Old Label',
+      evidenceStatus: 'synthetic-example',
+      evidenceNote: 'old-note',
+      matchedPairs: [
+        {
+          fixture: 'meta-case',
+          pair: 'en-fa',
+          category: 'old-cat',
+          sourcePlainText: 'Hello world',
+          sourceHtml: '<p>Hello world</p>',
+          baselineNodeValues: ['سلام دنیا'],
+          candidateNodeValues: ['درود جهان'],
+        },
+      ],
+    };
+    const rawV2 = {
+      ...rawV1,
+      datasetLabel: 'New Label',
+      evidenceStatus: 'unseen',
+      evidenceNote: 'new-note',
+      matchedPairs: [{ ...rawV1.matchedPairs[0], category: 'new-cat' }],
+    };
+
+    const first = await splitImportedMatchedPairsDataset(rawV1);
+    const second = await splitImportedMatchedPairsDataset(rawV2);
+
+    expect(second.blindDataset.datasetHash).toBe(first.blindDataset.datasetHash);
+    expect(second.blindDataset.cases.map((c) => c.caseId)).toEqual(
+      first.blindDataset.cases.map((c) => c.caseId),
+    );
+    const caseId = first.blindDataset.cases[0].caseId;
+    expect(second.answerKey.entries[caseId].v1).toBe(first.answerKey.entries[caseId].v1);
+    expect(second.answerKey.entries[caseId].v2).toBe(first.answerKey.entries[caseId].v2);
+
+    expect(second.blindDataset.datasetLabel).toBe('New Label');
+    expect(second.blindDataset.evidenceStatus).toBe('unseen');
+    expect(second.blindDataset.evidenceNote).toBe('new-note');
+    expect(second.answerKey.entries[caseId].category).toBe('new-cat');
+    expect(JSON.stringify(second.blindDataset)).not.toContain('new-cat');
+
+    const session = buildSessionForDataset(first.blindDataset, {
+      completed: true,
+      completedAt: '2026-01-01T00:05:00.000Z',
+    });
+    const report = computeRevealedReport({
+      blindDataset: second.blindDataset,
+      answerKey: second.answerKey,
+      session,
+    });
+    expect(report.dataset.datasetLabel).toBe('New Label');
+    expect(report.dataset.evidenceStatus).toBe('unseen');
+    expect(report.dataset.evidenceNote).toBe('new-note');
+    expect(Object.keys(report.breakdownByCategory)).toEqual(['new-cat']);
   });
 
   it('preserves reserved prototype property names as fixture categories without polluting Object.prototype', async () => {

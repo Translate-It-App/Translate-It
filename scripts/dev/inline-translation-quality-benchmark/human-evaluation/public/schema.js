@@ -483,6 +483,7 @@ export function parseHtmlToAst(html) {
         throw new Error(`نام صفت HTML نامعتبر در تگ <${openTag}> (موقعیت ${pos})`);
       }
 
+      const afterNamePos = pos;
       while (pos < len && isWhitespaceChar(html[pos])) pos += 1;
       if (pos >= len) {
         throw new Error(`تگ باز HTML بسته نشده است: <${openTag}>`);
@@ -524,6 +525,10 @@ export function parseHtmlToAst(html) {
             throw new Error(`مقدار صفت HTML خالی یا نامعتبر در تگ <${openTag}>`);
           }
         }
+      } else {
+        // Restore position right after the valueless attribute name so the next
+        // iteration sees the required separator whitespace (or '>' / '/>').
+        pos = afterNamePos;
       }
     }
 

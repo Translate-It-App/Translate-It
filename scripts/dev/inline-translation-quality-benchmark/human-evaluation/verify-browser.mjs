@@ -394,13 +394,42 @@ async function runVerification(opts, cleanup) {
         fixture: 'quoted-gt',
         pair: 'en-fa',
         sourcePlainText: 'hello',
-        sourceHtml: '<p><a title="x > y">hello</a></p>',
+        sourceHtml: '<p hidden dir="ltr"><a title="x > y">hello</a></p>',
         baselineNodeValues: ['سلام'],
         candidateNodeValues: ['درود'],
       },
     ],
   };
   fs.writeFileSync(fileQuoted, JSON.stringify(quotedRaw), 'utf8');
+
+  const metaV1Raw = {
+    datasetId: 'meta-reimport-check',
+    datasetLabel: 'Old Label',
+    evidenceStatus: 'synthetic-example',
+    evidenceNote: 'old-note',
+    matchedPairs: [
+      {
+        fixture: 'meta-case',
+        pair: 'en-fa',
+        category: 'old-cat',
+        sourcePlainText: 'Hello',
+        sourceHtml: '<p>Hello</p>',
+        baselineNodeValues: ['سلام'],
+        candidateNodeValues: ['درود'],
+      },
+    ],
+  };
+  const metaV2Raw = {
+    ...metaV1Raw,
+    datasetLabel: 'New Label',
+    evidenceStatus: 'unseen',
+    evidenceNote: 'new-note',
+    matchedPairs: [{ ...metaV1Raw.matchedPairs[0], category: 'new-cat' }],
+  };
+  const fileMetaV1 = path.join(tmpDir, 'meta-v1.json');
+  const fileMetaV2 = path.join(tmpDir, 'meta-v2.json');
+  fs.writeFileSync(fileMetaV1, JSON.stringify(metaV1Raw), 'utf8');
+  fs.writeFileSync(fileMetaV2, JSON.stringify(metaV2Raw), 'utf8');
 
   const sameIdV1 = { ...structuredClone(synthRaw), datasetId: 'shared-explicit-id' };
   const sameIdV2 = structuredClone(sameIdV1);
@@ -736,7 +765,7 @@ async function runVerification(opts, cleanup) {
   await profMain.send('Page.reload', { ignoreCache: true });
   await waitFor(() => profMain.eval(`document.querySelectorAll('.pair-option').length === 3`));
 
-  // Finding 4: Quoted attribute '>' in browser import renders exact source text "hello"
+  // Finding 4: Quoted attribute '>' and valueless attribute before valued attribute render inertly as "hello"
   await profMain.setFile('#import-dataset-input', fileQuoted);
   await waitFor(() => profMain.eval(`document.body.innerText.includes('quoted-attr-check')`));
   await profMain.eval(`
@@ -744,8 +773,147 @@ async function runVerification(opts, cleanup) {
     true;
   `);
   await waitFor(() => profMain.eval(`document.querySelectorAll('.alt-card').length === 2`));
-  const quotedText = await profMain.eval(`document.querySelectorAll('.text-render-box')[0].textContent`);
-  assert.equal(quotedText, 'hello');
+  const quotedCheck = await profMain.eval(`(() => ({
+    text: document.querySelectorAll('.text-render-box')[0].textContent,
+    activeHrefs: document.querySelectorAll('.text-render-box a[href]').length,
+    hasInertLink: Boolean(document.querySelector('.text-render-box .fmt-link[aria-disabled="true"]')),
+  }))()`);
+  assert.deepEqual(quotedCheck, { text: 'hello', activeHrefs: 0, hasInertLink: true });
+
+  // Metadata-only reimport regression: preserves canonical identity & progress, restores overwritten keys on failure
+  await profMain.setFile('#import-dataset-input', fileMetaV1);
+  await waitFor(() => profMain.eval(`document.body.innerText.includes('Old Label')`));
+  await profMain.eval(`
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('شروع جلسه ارزیابی جدید')).click();
+    true;
+  `);
+  await waitFor(() => profMain.eval(`document.querySelectorAll('.alt-card').length === 2`));
+  await profMain.eval(`document.querySelector('[data-focus-id="vote:overall:A"]').click(); true;`);
+  await waitFor(() =>
+    profMain.eval(`(() => {
+      const ref = JSON.parse(localStorage.getItem('ti_eval_active_dataset_ref'));
+      const sess = ref && JSON.parse(localStorage.getItem('ti_eval_session:' + ref.storageId));
+      return Boolean(sess && sess.responses[sess.order[0]]?.votes?.overall === 'A');
+    })()`),
+  );
+  const beforeMeta = await profMain.eval(`(() => {
+    const ref = JSON.parse(localStorage.getItem('ti_eval_active_dataset_ref'));
+    return {
+      ref,
+      activeId: localStorage.getItem('ti_eval_active_dataset_id'),
+      ds: localStorage.getItem('ti_eval_dataset:' + ref.storageId),
+      key: localStorage.getItem('ti_eval_key:' + ref.storageId),
+      sess: localStorage.getItem('ti_eval_session:' + ref.storageId),
+    };
+  })()`);
+
+  for (const failAtWrite of [1, 2]) {
+    await profMain.eval(`(() => {
+      window.__origSetItem = Storage.prototype.setItem;
+      let count = 0;
+      Storage.prototype.setItem = function(k, v) {
+        count += 1;
+        if (count === ${failAtWrite}) {
+          throw new DOMException('Quota exceeded during metadata update', 'QuotaExceededError');
+        }
+        return window.__origSetItem.call(this, k, v);
+      };
+      return true;
+    })()`);
+    await profMain.setFile('#import-dataset-input', fileMetaV2);
+    await waitFor(() => profMain.eval(`document.querySelectorAll('.toast-error').length > 0`));
+    const afterMetaFault = await profMain.eval(`(() => {
+      Storage.prototype.setItem = window.__origSetItem;
+      document.querySelectorAll('.toast').forEach(t => t.remove());
+      const ref = JSON.parse(localStorage.getItem('ti_eval_active_dataset_ref'));
+      return {
+        ref,
+        activeId: localStorage.getItem('ti_eval_active_dataset_id'),
+        ds: localStorage.getItem('ti_eval_dataset:' + ref.storageId),
+        key: localStorage.getItem('ti_eval_key:' + ref.storageId),
+        sess: localStorage.getItem('ti_eval_session:' + ref.storageId),
+      };
+    })()`);
+    assert.deepEqual(afterMetaFault, beforeMeta, `Metadata write ${failAtWrite} failure must restore exact previous values`);
+  }
+
+  // Successful metadata-only reimport updates blind dataset & answer key while preserving hash, session, and blinding
+  await profMain.setFile('#import-dataset-input', fileMetaV2);
+  await waitFor(() => profMain.eval(`document.body.innerText.includes('New Label')`));
+  const afterMetaUpdate = await profMain.eval(`(() => {
+    const ref = JSON.parse(localStorage.getItem('ti_eval_active_dataset_ref'));
+    return {
+      ref,
+      ds: localStorage.getItem('ti_eval_dataset:' + ref.storageId),
+      sess: localStorage.getItem('ti_eval_session:' + ref.storageId),
+      setupText: document.body.innerText,
+    };
+  })()`);
+  assert.equal(afterMetaUpdate.ref.datasetHash, beforeMeta.ref.datasetHash);
+  assert.equal(afterMetaUpdate.sess, beforeMeta.sess);
+  assert.ok(afterMetaUpdate.setupText.includes('new-note'));
+  assert.ok(afterMetaUpdate.setupText.includes('دیده‌نشده'));
+  assert.ok(!afterMetaUpdate.setupText.includes('new-cat'), 'Category must remain hidden before reveal');
+  assert.ok(!afterMetaUpdate.ds.includes('new-cat'), 'Blind dataset must not store category metadata');
+
+  await profMain.send('Page.reload', { ignoreCache: true });
+  await waitFor(() =>
+    profMain.eval(`document.querySelector('[data-focus-id="vote:overall:A"]')?.getAttribute('aria-pressed') === 'true'`),
+  );
+  const metaStorageAfterReload = await profMain.eval(`(() => {
+    const ref = JSON.parse(localStorage.getItem('ti_eval_active_dataset_ref'));
+    return {
+      ds: JSON.parse(localStorage.getItem('ti_eval_dataset:' + ref.storageId)),
+      key: JSON.parse(localStorage.getItem('ti_eval_key:' + ref.storageId)),
+      evalText: document.body.innerText,
+    };
+  })()`);
+  assert.equal(metaStorageAfterReload.ds.datasetLabel, 'New Label');
+  assert.equal(metaStorageAfterReload.ds.evidenceStatus, 'unseen');
+  assert.equal(metaStorageAfterReload.ds.evidenceNote, 'new-note');
+  assert.ok(!JSON.stringify(metaStorageAfterReload.ds).includes('new-cat'));
+  assert.ok(!metaStorageAfterReload.evalText.includes('new-cat'));
+  assert.equal(Object.values(metaStorageAfterReload.key.entries)[0].category, 'new-cat');
+
+  await profMain.eval(`
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('پایان و نمایش نتایج')).click();
+    true;
+  `);
+  await waitFor(() => profMain.eval(`!document.getElementById('modal-root').classList.contains('hidden')`));
+  await profMain.eval(`
+    Array.from(document.querySelectorAll('#modal-root button')).find(b => b.textContent.includes('تأیید و نمایش نتایج')).click();
+    true;
+  `);
+  await waitFor(() => profMain.eval(`document.body.innerText.includes('نتایج نهایی ارزیابی (آشکارشده)')`));
+  const revealedMetaText = await profMain.eval(`document.body.innerText`);
+  assert.ok(revealedMetaText.includes('New Label'));
+  assert.ok(revealedMetaText.includes('new-note'));
+  assert.ok(revealedMetaText.includes('دیده‌نشده'));
+  assert.ok(revealedMetaText.includes('new-cat'));
+  assert.ok(!revealedMetaText.includes('old-cat'));
+  assert.ok(!revealedMetaText.includes('Old Label'));
+  assert.ok(!revealedMetaText.includes('old-note'));
+
+  // Reloading after completion lands on Setup showing updated metadata and preserved revealed report
+  await profMain.send('Page.reload', { ignoreCache: true });
+  await waitFor(() => profMain.eval(`document.body.innerText.includes('مشاهده نتایج ذخیره‌شده')`));
+  const completedSetupText = await profMain.eval(`document.body.innerText`);
+  assert.ok(completedSetupText.includes('New Label'));
+  assert.ok(completedSetupText.includes('new-note'));
+  assert.ok(completedSetupText.includes('دیده‌نشده'));
+  assert.ok(!completedSetupText.includes('Old Label'));
+  assert.ok(!completedSetupText.includes('old-note'));
+  assert.ok(!completedSetupText.includes('new-cat'));
+  await profMain.eval(`
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('مشاهده نتایج ذخیره‌شده')).click();
+    true;
+  `);
+  await waitFor(() => profMain.eval(`document.body.innerText.includes('نتایج نهایی ارزیابی (آشکارشده)')`));
+  const reRevealedMetaText = await profMain.eval(`document.body.innerText`);
+  assert.ok(reRevealedMetaText.includes('New Label'));
+  assert.ok(reRevealedMetaText.includes('new-note'));
+  assert.ok(reRevealedMetaText.includes('new-cat'));
+  assert.ok(!reRevealedMetaText.includes('old-cat'));
 
   // Finding 2: Simulated localStorage failure at EACH write boundary preserves previous dataset, key, ref & progress
   await profMain.setFile('#import-dataset-input', fileSameIdV1);
@@ -782,7 +950,9 @@ async function runVerification(opts, cleanup) {
   })()`);
   assert.ok(beforeFault.sess && JSON.parse(beforeFault.sess).responses);
 
-  for (const failAtWrite of [1, 2, 3, 4]) {
+  // Write boundaries for same-datasetId import with changed hash:
+  // 1: datasetKey, 2: keyKey, 3: activeDatasetRef (activeDatasetId is unchanged so skipped).
+  for (const failAtWrite of [1, 2, 3]) {
     await profMain.eval(`(() => {
       window.__origSetItem = Storage.prototype.setItem;
       let count = 0;
@@ -855,6 +1025,37 @@ async function runVerification(opts, cleanup) {
     }),
     'utf8',
   );
+  // Also verify write #4 rollback (activeDatasetId) when switching to a new datasetId.
+  const beforeSwitchFault = await profMain.eval(`(() => ({
+    ref: localStorage.getItem('ti_eval_active_dataset_ref'),
+    activeId: localStorage.getItem('ti_eval_active_dataset_id'),
+    keys: Object.keys(localStorage).sort(),
+  }))()`);
+  await profMain.eval(`(() => {
+    window.__origSetItem = Storage.prototype.setItem;
+    let count = 0;
+    Storage.prototype.setItem = function(k, v) {
+      count += 1;
+      if (count === 4) {
+        throw new DOMException('Quota exceeded on activeDatasetId write', 'QuotaExceededError');
+      }
+      return window.__origSetItem.call(this, k, v);
+    };
+    return true;
+  })()`);
+  await profMain.setFile('#import-dataset-input', fileXss);
+  await waitFor(() => profMain.eval(`document.querySelectorAll('.toast-error').length > 0`));
+  const afterSwitchFault = await profMain.eval(`(() => {
+    Storage.prototype.setItem = window.__origSetItem;
+    document.querySelectorAll('.toast').forEach(t => t.remove());
+    return {
+      ref: localStorage.getItem('ti_eval_active_dataset_ref'),
+      activeId: localStorage.getItem('ti_eval_active_dataset_id'),
+      keys: Object.keys(localStorage).sort(),
+    };
+  })()`);
+  assert.deepEqual(afterSwitchFault, beforeSwitchFault, 'Write boundary 4 failure must restore prior dataset pointers and remove new keys');
+
   await profMain.setFile('#import-dataset-input', fileXss);
   await waitFor(() => profMain.eval(`document.body.innerText.includes('xss-check')`));
   await profMain.eval(`
