@@ -367,30 +367,77 @@ function decodeHtmlEntities(input) {
   );
 }
 
+function isWhitespaceChar(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function isTagNameChar(ch) {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) // a-z
+  );
+}
+
+function isAttrNameChar(ch) {
+  return (
+    !isWhitespaceChar(ch) &&
+    ch !== '<' &&
+    ch !== '>' &&
+    ch !== '=' &&
+    ch !== '"' &&
+    ch !== "'" &&
+    ch !== '/'
+  );
+}
+
+/**
+ * Character-scanning HTML -> allowlisted AST parser.
+ * Properly skips quoted attribute values containing '<' or '>', rejects
+ * comments, void tags, disallowed tags, unbalanced nesting, and malformed
+ * or unterminated attributes.
+ */
 export function parseHtmlToAst(html) {
   if (typeof html !== 'string' || !html.trim()) {
     throw new Error('sourceHtml باید یک رشته غیرخالی باشد.');
   }
-  const tokenRe =
-    /<!--[\s\S]*?-->|<\/([a-zA-Z0-9]+)\s*>|<([a-zA-Z0-9]+)(?:\s[^<>]*)?(\/?)>|([^<]+)/g;
+
   const root = { t: 'root', children: [] };
   const stack = [root];
   const sourceNodes = [];
-  let matchedLen = 0;
-  let match;
+  const len = html.length;
+  let pos = 0;
 
-  while ((match = tokenRe.exec(html)) !== null) {
-    if (match.index !== matchedLen) {
-      throw new Error(`ساختار HTML نامعتبر در موقعیت ${matchedLen}`);
+  while (pos < len) {
+    if (html[pos] !== '<') {
+      const nextLt = html.indexOf('<', pos);
+      const end = nextLt === -1 ? len : nextLt;
+      const decoded = decodeHtmlEntities(html.slice(pos, end));
+      const slotIndex = sourceNodes.length;
+      sourceNodes.push(decoded);
+      stack[stack.length - 1].children.push({ t: 'slot', index: slotIndex });
+      pos = end;
+      continue;
     }
-    matchedLen = tokenRe.lastIndex;
 
-    if (match[0].startsWith('<!--')) {
+    if (html.startsWith('<!--', pos)) {
       throw new Error('توضیحات HTML (comment) مجاز نیستند.');
     }
 
-    if (match[1]) {
-      const closeTag = match[1].toLowerCase();
+    if (html[pos + 1] === '/') {
+      pos += 2;
+      const nameStart = pos;
+      while (pos < len && isTagNameChar(html[pos])) pos += 1;
+      if (pos === nameStart) {
+        throw new Error(`ساختار تگ بسته‌شدن نامعتبر در موقعیت ${nameStart}`);
+      }
+      const closeTag = html.slice(nameStart, pos).toLowerCase();
+      while (pos < len && isWhitespaceChar(html[pos])) pos += 1;
+      if (pos >= len || html[pos] !== '>') {
+        throw new Error(`تگ بسته‌شدن ناقص در موقعیت ${pos}`);
+      }
+      pos += 1;
       if (!ALLOWED_TAGS.has(closeTag)) {
         throw new Error(`تگ HTML غیرمجاز: </${closeTag}>`);
       }
@@ -398,31 +445,101 @@ export function parseHtmlToAst(html) {
       if (!top || top.tag !== closeTag) {
         throw new Error(`تگ بسته‌شدن نامنطبق: </${closeTag}>`);
       }
-    } else if (match[2]) {
-      const openTag = match[2].toLowerCase();
-      const selfClosing = Boolean(match[3]);
-      if (VOID_TAGS.has(openTag)) {
-        throw new Error(`تگ خالی <${openTag}> پشتیبانی نمی‌شود.`);
+      continue;
+    }
+
+    // Opening or self-closing tag
+    pos += 1;
+    const nameStart = pos;
+    while (pos < len && isTagNameChar(html[pos])) pos += 1;
+    if (pos === nameStart) {
+      throw new Error(`ساختار تگ باز نامعتبر در موقعیت ${nameStart}`);
+    }
+    const openTag = html.slice(nameStart, pos).toLowerCase();
+    let selfClosing = false;
+
+    while (true) {
+      const wsStart = pos;
+      while (pos < len && isWhitespaceChar(html[pos])) pos += 1;
+      if (pos >= len) {
+        throw new Error(`تگ باز HTML بسته نشده است: <${openTag}>`);
       }
-      if (!ALLOWED_TAGS.has(openTag)) {
-        throw new Error(`تگ HTML غیرمجاز: <${openTag}>`);
+      if (html[pos] === '>') {
+        pos += 1;
+        break;
       }
-      const node = { t: 'el', tag: openTag, children: [] };
-      stack[stack.length - 1].children.push(node);
-      if (!selfClosing) {
-        stack.push(node);
+      if (html[pos] === '/' && html[pos + 1] === '>') {
+        selfClosing = true;
+        pos += 2;
+        break;
       }
-    } else if (match[4] !== undefined) {
-      const decoded = decodeHtmlEntities(match[4]);
-      const slotIndex = sourceNodes.length;
-      sourceNodes.push(decoded);
-      stack[stack.length - 1].children.push({ t: 'slot', index: slotIndex });
+      if (pos === wsStart) {
+        throw new Error(`فاصله لازم پیش از صفت HTML در تگ <${openTag}> (موقعیت ${pos})`);
+      }
+
+      const attrStart = pos;
+      while (pos < len && isAttrNameChar(html[pos])) pos += 1;
+      if (pos === attrStart) {
+        throw new Error(`نام صفت HTML نامعتبر در تگ <${openTag}> (موقعیت ${pos})`);
+      }
+
+      while (pos < len && isWhitespaceChar(html[pos])) pos += 1;
+      if (pos >= len) {
+        throw new Error(`تگ باز HTML بسته نشده است: <${openTag}>`);
+      }
+      if (html[pos] === '=') {
+        pos += 1;
+        while (pos < len && isWhitespaceChar(html[pos])) pos += 1;
+        if (pos >= len) {
+          throw new Error(`مقدار صفت HTML ناقص در تگ <${openTag}>`);
+        }
+        const ch = html[pos];
+        if (ch === '"' || ch === "'") {
+          pos += 1;
+          const closeQuote = html.indexOf(ch, pos);
+          if (closeQuote === -1) {
+            throw new Error(`مقدار صفت HTML بدون نقل‌قول پایانی در تگ <${openTag}>`);
+          }
+          pos = closeQuote + 1;
+          // After a quoted attribute value, require whitespace, '>', or '/>'
+          if (
+            pos < len &&
+            !isWhitespaceChar(html[pos]) &&
+            html[pos] !== '>' &&
+            !(html[pos] === '/' && html[pos + 1] === '>')
+          ) {
+            throw new Error(`جداکننده نامعتبر پس از مقدار صفت HTML در تگ <${openTag}>`);
+          }
+        } else {
+          const valStart = pos;
+          while (pos < len && !isWhitespaceChar(html[pos]) && html[pos] !== '>') {
+            const c = html[pos];
+            if (c === '<' || c === '"' || c === "'" || c === '=' || c === '`') {
+              throw new Error(`کاراکتر نامعتبر در مقدار صفت بدون نقل‌قول در تگ <${openTag}>`);
+            }
+            if (c === '/' && html[pos + 1] === '>') break;
+            pos += 1;
+          }
+          if (pos === valStart) {
+            throw new Error(`مقدار صفت HTML خالی یا نامعتبر در تگ <${openTag}>`);
+          }
+        }
+      }
+    }
+
+    if (VOID_TAGS.has(openTag)) {
+      throw new Error(`تگ خالی <${openTag}> پشتیبانی نمی‌شود.`);
+    }
+    if (!ALLOWED_TAGS.has(openTag)) {
+      throw new Error(`تگ HTML غیرمجاز: <${openTag}>`);
+    }
+    const node = { t: 'el', tag: openTag, children: [] };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) {
+      stack.push(node);
     }
   }
 
-  if (matchedLen !== html.length) {
-    throw new Error('بخش پایانی HTML نامعتبر است.');
-  }
   if (stack.length !== 1) {
     throw new Error(`تگ بازمانده در HTML: <${stack[stack.length - 1].tag}>`);
   }
@@ -471,6 +588,19 @@ function isPlainObject(val) {
 
 function compareCodeUnits(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function countByKeyNullProto(rows, keyFn) {
+  const counts = new Map();
+  for (const row of rows) {
+    const k = keyFn(row);
+    counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  const out = Object.create(null);
+  for (const [k, v] of counts.entries()) {
+    out[k] = v;
+  }
+  return out;
 }
 
 function canonicalEntryPayload(entry) {
@@ -808,14 +938,8 @@ export async function splitImportedMatchedPairsDataset(
     evidenceStatus,
     totalMatchedPairs: validationRows.length,
     unmatchedCount: unmatchedOrFailed.cases.length,
-    languagePairCounts: validationRows.reduce((acc, r) => {
-      acc[r.pair] = (acc[r.pair] || 0) + 1;
-      return acc;
-    }, {}),
-    categoryCounts: validationRows.reduce((acc, r) => {
-      acc[r.category] = (acc[r.category] || 0) + 1;
-      return acc;
-    }, {}),
+    languagePairCounts: countByKeyNullProto(validationRows, (r) => r.pair),
+    categoryCounts: countByKeyNullProto(validationRows, (r) => r.category),
     allSlotsMatch: validationRows.every(
       (r) => r.sourceMatchesPlainText && r.baselineJoinedExact && r.candidateJoinedExact,
     ),
@@ -986,10 +1110,18 @@ export function validateSessionObject(session, blindDataset) {
     normalizedResponses[caseId] = base;
   }
 
+  if (session.revision !== undefined) {
+    if (!Number.isInteger(session.revision) || session.revision < 1) {
+      throw new Error('مقدار revision در جلسه نامعتبر است.');
+    }
+  }
+  const normalizedRevision = session.revision === undefined ? 1 : session.revision;
+
   return {
     sessionId: session.sessionId,
     datasetId: session.datasetId,
     datasetHash: session.datasetHash,
+    revision: normalizedRevision,
     selectedPairs: Array.from(selectedPairSet),
     order: [...session.order],
     abMap: normalizedAbMap,

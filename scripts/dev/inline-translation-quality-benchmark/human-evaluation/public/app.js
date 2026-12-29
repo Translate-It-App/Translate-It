@@ -35,6 +35,7 @@ import { computeRevealedReport, formatReportCsv, formatRatio } from './stats.js'
 const STORAGE = {
   theme: 'ti_eval_theme',
   activeDatasetId: 'ti_eval_active_dataset_id',
+  activeDatasetRef: 'ti_eval_active_dataset_ref',
   datasetPrefix: 'ti_eval_dataset:',
   keyPrefix: 'ti_eval_key:',
   sessionPrefix: 'ti_eval_session:',
@@ -73,13 +74,23 @@ const EVIDENCE_LABELS = {
 const state = {
   blindDataset: null,
   datasetSource: 'default', // 'default' | 'custom'
+  datasetStorageId: null, // datasetId for default, `${datasetId}@${datasetHash}` for custom
   session: null,
+  sessionRevision: null,
+  sessionGeneration: 0,
+  sessionConflict: null, // null | { reason, storageId }
+  setupKnownSession: null, // null | { corrupt: true } | { sessionId, revision }
+  pendingNotes: new Map(), // caseId -> latest unsaved draft note
   view: 'setup', // 'setup' | 'evaluate' | 'results'
   revealedReport: null,
   selectedPairsDraft: new Set(),
   modalOpen: false,
+  modalToken: 0,
+  modalPreviousFocus: null,
+  saveQueue: Promise.resolve(),
 };
 
+const headerEl = document.querySelector('.app-header');
 const rootEl = document.getElementById('app-root');
 const toastRegion = document.getElementById('toast-region');
 const modalRoot = document.getElementById('modal-root');
@@ -183,10 +194,41 @@ function showToast(message, kind = 'info', durationMs = 4200) {
   }, durationMs);
 }
 
-function closeModal() {
+function setBackgroundInert(isInert) {
+  for (const elNode of [headerEl, rootEl]) {
+    if (!elNode) continue;
+    elNode.inert = isInert;
+    if (isInert) elNode.setAttribute('aria-hidden', 'true');
+    else elNode.removeAttribute('aria-hidden');
+  }
+}
+
+function getModalFocusableElements() {
+  return Array.from(
+    modalRoot.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((node) => node instanceof HTMLElement && node.offsetParent !== null);
+}
+
+function closeModal({ restoreFocus = true } = {}) {
+  const prev = state.modalPreviousFocus;
   state.modalOpen = false;
+  state.modalPreviousFocus = null;
   modalRoot.classList.add('hidden');
+  modalRoot.removeAttribute('aria-labelledby');
+  modalRoot.removeAttribute('aria-describedby');
   clearNode(modalRoot);
+  setBackgroundInert(false);
+  if (
+    restoreFocus &&
+    prev &&
+    prev instanceof HTMLElement &&
+    prev.isConnected &&
+    !prev.hasAttribute('disabled')
+  ) {
+    prev.focus();
+  }
 }
 
 function openConfirmModal({
@@ -198,14 +240,26 @@ function openConfirmModal({
   onSecondary = null,
   onConfirm,
 }) {
+  if (!state.modalOpen) {
+    state.modalPreviousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   clearNode(modalRoot);
   state.modalOpen = true;
+  state.modalToken += 1;
+  const myToken = state.modalToken;
+  setBackgroundInert(true);
+
+  const titleId = 'modal-dialog-title';
+  const descId = 'modal-dialog-desc';
+  modalRoot.setAttribute('aria-labelledby', titleId);
+  modalRoot.setAttribute('aria-describedby', descId);
 
   const cancelBtn = el('button', {
     type: 'button',
     className: 'btn',
     text: 'انصراف',
-    onClick: closeModal,
+    onClick: () => closeModal({ restoreFocus: true }),
   });
 
   const secondaryBtn =
@@ -219,7 +273,9 @@ function openConfirmModal({
             try {
               await onSecondary();
             } finally {
-              closeModal();
+              if (state.modalToken === myToken) {
+                closeModal({ restoreFocus: false });
+              }
             }
           },
         })
@@ -234,16 +290,22 @@ function openConfirmModal({
       try {
         await onConfirm();
       } finally {
-        closeModal();
+        if (state.modalToken === myToken) {
+          closeModal({ restoreFocus: false });
+        }
       }
     },
   });
 
   const card = el(
     'div',
-    { className: 'modal-card' },
-    el('h2', { className: 'section-title', text: title }),
-    ...bodyLines.map((line) => el('p', { className: 'section-desc', text: line })),
+    { className: 'modal-card', role: 'document' },
+    el('h2', { id: titleId, className: 'section-title', text: title }),
+    el(
+      'div',
+      { id: descId, className: 'stack' },
+      ...bodyLines.map((line) => el('p', { className: 'section-desc', text: line })),
+    ),
     el('div', { className: 'modal-actions' }, cancelBtn, secondaryBtn, confirmBtn),
   );
 
@@ -253,12 +315,37 @@ function openConfirmModal({
 }
 
 modalRoot.addEventListener('click', (e) => {
-  if (e.target === modalRoot) closeModal();
+  if (e.target === modalRoot) closeModal({ restoreFocus: true });
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.modalOpen) {
-    closeModal();
+  if (!state.modalOpen) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeModal({ restoreFocus: true });
+    return;
+  }
+  if (e.key === 'Tab') {
+    const focusables = getModalFocusableElements();
+    if (focusables.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (!modalRoot.contains(active)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    if (e.shiftKey && active === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
   }
 });
 
@@ -297,55 +384,369 @@ function initTheme() {
 
 /* ---------------- Persistence ---------------- */
 
-function storageSessionKey(datasetId) {
-  return `${STORAGE.sessionPrefix}${datasetId}`;
+function customStorageIdFor(blindDataset) {
+  return `${blindDataset.datasetId}@${blindDataset.datasetHash}`;
 }
 
-function saveSession() {
-  if (!state.session) return;
-  state.session.updatedAt = new Date().toISOString();
+function getCurrentStorageId() {
+  if (state.datasetStorageId) return state.datasetStorageId;
+  if (!state.blindDataset) return '';
+  return state.datasetSource === 'custom'
+    ? customStorageIdFor(state.blindDataset)
+    : state.blindDataset.datasetId;
+}
+
+function storageSessionKey(storageId) {
+  return `${STORAGE.sessionPrefix}${storageId}`;
+}
+
+function runWithSessionLock(storageId, task) {
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    return navigator.locks.request(`ti_eval_lock:${storageId}`, () => task());
+  }
+  return Promise.resolve().then(task);
+}
+
+function readStoredSessionState(key) {
+  let rawCurrent = null;
   try {
-    localStorage.setItem(storageSessionKey(state.session.datasetId), JSON.stringify(state.session));
-    localStorage.setItem(STORAGE.activeDatasetId, state.session.datasetId);
+    rawCurrent = localStorage.getItem(key);
   } catch (err) {
-    showToast('ذخیره‌سازی محلی با خطا مواجه شد: ' + err.message, 'error');
+    return { exists: false, readError: err };
+  }
+  if (rawCurrent === null) return { exists: false };
+  try {
+    const parsed = JSON.parse(rawCurrent);
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.sessionId !== 'string') {
+      return { exists: true, corrupt: true, raw: rawCurrent };
+    }
+    return { exists: true, corrupt: false, session: parsed, raw: rawCurrent };
+  } catch {
+    return { exists: true, corrupt: true, raw: rawCurrent };
   }
 }
 
-function loadSavedSession(blindDataset) {
+function checkSessionPrecondition(stored, expected) {
+  if (stored.readError) {
+    return { ok: false, reason: 'storage-error', error: stored.readError };
+  }
+  if (expected.mode === 'absent') {
+    if (stored.exists) {
+      return { ok: false, reason: stored.corrupt ? 'session-corrupt' : 'session-exists' };
+    }
+    return { ok: true };
+  }
+  if (expected.mode === 'corrupt-or-absent') {
+    if (stored.exists && !stored.corrupt) {
+      return { ok: false, reason: 'session-exists' };
+    }
+    return { ok: true };
+  }
+  if (expected.mode === 'match') {
+    if (!stored.exists) return { ok: false, reason: 'session-deleted' };
+    if (stored.corrupt) return { ok: false, reason: 'session-corrupt' };
+    if (stored.session.sessionId !== expected.sessionId) {
+      return { ok: false, reason: 'session-replaced' };
+    }
+    const currentRev = Number.isInteger(stored.session.revision) ? stored.session.revision : 1;
+    if (currentRev !== expected.revision) {
+      return { ok: false, reason: 'stale-revision' };
+    }
+    return { ok: true };
+  }
+  return { ok: false, reason: 'invalid-precondition' };
+}
+
+function writeSessionAtomic(key, datasetId, record) {
+  let prevSessionRaw = null;
+  let prevActiveId = null;
   try {
-    const raw = localStorage.getItem(storageSessionKey(blindDataset.datasetId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return validateSessionObject(parsed, blindDataset);
+    prevSessionRaw = localStorage.getItem(key);
+    prevActiveId = localStorage.getItem(STORAGE.activeDatasetId);
+    localStorage.setItem(key, JSON.stringify(record));
+    localStorage.setItem(STORAGE.activeDatasetId, datasetId);
+    return { ok: true };
+  } catch (err) {
+    try {
+      if (prevSessionRaw === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, prevSessionRaw);
+    } catch {
+      // ignore rollback errors
+    }
+    try {
+      if (prevActiveId === null) localStorage.removeItem(STORAGE.activeDatasetId);
+      else localStorage.setItem(STORAGE.activeDatasetId, prevActiveId);
+    } catch {
+      // ignore rollback errors
+    }
+    return { ok: false, error: err };
+  }
+}
+
+function enqueueSessionOp(fn) {
+  const promise = state.saveQueue.then(fn, fn);
+  state.saveQueue = promise.then(
+    () => undefined,
+    () => undefined,
+  );
+  return promise;
+}
+
+function notifySessionConflict(reason, storageId) {
+  state.sessionConflict = { reason, storageId };
+  const msg =
+    reason === 'session-deleted'
+      ? 'این جلسه در تب دیگری حذف یا بازنشانی شده است. برای جلوگیری از بازنویسی ناخواسته، تغییرات این تب ذخیره نشدند.'
+      : reason === 'session-replaced'
+        ? 'جلسه دیگری در تب دیگر جایگزین این جلسه شده است. تغییرات این تب روی نسخه جدیدتر بازنویسی نشدند.'
+        : reason === 'session-corrupt'
+          ? 'رکورد جلسه ذخیره‌شده خراب است و بازنویسی خودکار انجام نشد.'
+          : 'این جلسه در تب دیگری تغییر کرده است (تعارض هم‌زمانی). تغییرات این تب روی نسخه جدیدتر بازنویسی نشدند.';
+  showToast(msg, 'error', 7000);
+  if (state.view === 'evaluate') {
+    rerenderPreservingFocus();
+  } else {
+    render();
+  }
+}
+
+function queueSessionMutation(
+  mutator,
+  {
+    onCommitted = null,
+    renderAfter = true,
+    focusId = null,
+    onError = null,
+    expectedIndex = null,
+    expectedCaseId = null,
+    clearPendingNoteCaseId = null,
+  } = {},
+) {
+  if (!state.session) return Promise.resolve({ ok: false, reason: 'no-session' });
+  const expectedGen = state.sessionGeneration;
+  const storageId = getCurrentStorageId();
+  const key = storageSessionKey(storageId);
+
+  return enqueueSessionOp(() =>
+    runWithSessionLock(storageId, () => {
+      if (expectedGen !== state.sessionGeneration || !state.session || state.sessionConflict) {
+        return { ok: false, reason: 'superseded' };
+      }
+      const stored = readStoredSessionState(key);
+      const check = checkSessionPrecondition(stored, {
+        mode: 'match',
+        sessionId: state.session.sessionId,
+        revision: state.sessionRevision,
+      });
+      if (!check.ok) {
+        if (check.reason === 'storage-error') {
+          showToast('خطا در خواندن حافظه محلی: ' + check.error.message, 'error');
+          onError?.(check.error);
+          return check;
+        }
+        notifySessionConflict(check.reason, storageId);
+        return check;
+      }
+
+      if (
+        expectedIndex !== null &&
+        (stored.session.currentIndex !== expectedIndex ||
+          (expectedCaseId !== null &&
+            stored.session.order[stored.session.currentIndex] !== expectedCaseId))
+      ) {
+        return { ok: false, reason: 'stale-navigation' };
+      }
+
+      const next = structuredClone(stored.session);
+      // Reconcile any unsaved draft notes from prior failed writes before applying the mutation
+      // so subsequent successful writes never silently discard retained user text.
+      const reconciledNotes = [];
+      const clearedDraftValue =
+        clearPendingNoteCaseId !== null && state.pendingNotes.has(clearPendingNoteCaseId)
+          ? state.pendingNotes.get(clearPendingNoteCaseId)
+          : undefined;
+      for (const [cid, noteVal] of state.pendingNotes.entries()) {
+        if (cid === clearPendingNoteCaseId) continue;
+        const targetResp = next.responses[cid] || createEmptyResponse();
+        targetResp.notes = noteVal;
+        next.responses[cid] = targetResp;
+        reconciledNotes.push([cid, noteVal]);
+      }
+
+      if (mutator(next, stored.session) === false && reconciledNotes.length === 0) {
+        return { ok: true, session: state.session, unchanged: true };
+      }
+      next.revision = (Number.isInteger(stored.session.revision) ? stored.session.revision : 1) + 1;
+      next.updatedAt = new Date().toISOString();
+
+      const writeRes = writeSessionAtomic(key, next.datasetId, next);
+      if (!writeRes.ok) {
+        showToast('ذخیره‌سازی محلی با خطا مواجه شد: ' + writeRes.error.message, 'error');
+        onError?.(writeRes.error);
+        return { ok: false, reason: 'storage-error', error: writeRes.error };
+      }
+
+      // Clear only the exact pending drafts that are actually present in the committed record.
+      for (const [cid, noteVal] of reconciledNotes) {
+        if (
+          state.pendingNotes.get(cid) === noteVal &&
+          (next.responses[cid]?.notes ?? '') === noteVal
+        ) {
+          state.pendingNotes.delete(cid);
+        }
+      }
+      if (
+        clearPendingNoteCaseId !== null &&
+        clearedDraftValue !== undefined &&
+        state.pendingNotes.get(clearPendingNoteCaseId) === clearedDraftValue
+      ) {
+        state.pendingNotes.delete(clearPendingNoteCaseId);
+      }
+
+      state.session = next;
+      state.sessionRevision = next.revision;
+      if (onCommitted) {
+        onCommitted(next);
+      } else if (renderAfter) {
+        if (focusId) rerenderPreservingFocus(focusId);
+        else render();
+      }
+      return { ok: true, session: next };
+    }),
+  );
+}
+
+function writeSessionWithPrecondition({ storageId, datasetId, session, expected }) {
+  const key = storageSessionKey(storageId);
+  return enqueueSessionOp(() =>
+    runWithSessionLock(storageId, () => {
+      const stored = readStoredSessionState(key);
+      const check = checkSessionPrecondition(stored, expected);
+      if (!check.ok) {
+        return { ok: false, reason: check.reason, stored, error: check.error };
+      }
+      const nextRevision =
+        stored.exists && !stored.corrupt
+          ? (Number.isInteger(stored.session.revision) ? stored.session.revision : 1) + 1
+          : 1;
+      const record = {
+        ...structuredClone(session),
+        revision: nextRevision,
+        updatedAt: new Date().toISOString(),
+      };
+      const writeRes = writeSessionAtomic(key, datasetId, record);
+      if (!writeRes.ok) {
+        return { ok: false, reason: 'storage-error', error: writeRes.error };
+      }
+      return { ok: true, session: record };
+    }),
+  );
+}
+
+function deleteSessionWithPrecondition({ storageId, expected }) {
+  const key = storageSessionKey(storageId);
+  return enqueueSessionOp(() =>
+    runWithSessionLock(storageId, () => {
+      const stored = readStoredSessionState(key);
+      const check = checkSessionPrecondition(stored, expected);
+      if (!check.ok) {
+        return { ok: false, reason: check.reason, stored, error: check.error };
+      }
+      try {
+        localStorage.removeItem(key);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, reason: 'storage-error', error: err };
+      }
+    }),
+  );
+}
+
+function loadSavedSessionMeta(blindDataset, storageId = getCurrentStorageId()) {
+  const key = storageSessionKey(storageId);
+  const rawState = readStoredSessionState(key);
+  if (!rawState.exists) return { session: null, known: null };
+  if (rawState.corrupt) {
+    showToast('جلسه ذخیره‌شده محلی نامعتبر بود و نادیده گرفته شد.', 'error', 5000);
+    return { session: null, known: { corrupt: true } };
+  }
+  try {
+    const valid = validateSessionObject(rawState.session, blindDataset);
+    return { session: valid, known: { sessionId: valid.sessionId, revision: valid.revision ?? 1 } };
   } catch {
     showToast('جلسه ذخیره‌شده محلی نامعتبر بود و نادیده گرفته شد.', 'error', 5000);
-    return null;
-  }
-}
-
-function clearSavedSession(datasetId) {
-  try {
-    localStorage.removeItem(storageSessionKey(datasetId));
-  } catch {
-    // ignore
+    return { session: null, known: { corrupt: true } };
   }
 }
 
 function saveCustomDatasetAndKey(blindDataset, answerKey) {
-  localStorage.setItem(
-    `${STORAGE.datasetPrefix}${blindDataset.datasetId}`,
-    JSON.stringify(blindDataset),
-  );
-  localStorage.setItem(`${STORAGE.keyPrefix}${blindDataset.datasetId}`, JSON.stringify(answerKey));
-  localStorage.setItem(STORAGE.activeDatasetId, blindDataset.datasetId);
+  const storageId = customStorageIdFor(blindDataset);
+  const datasetKey = `${STORAGE.datasetPrefix}${storageId}`;
+  const keyKey = `${STORAGE.keyPrefix}${storageId}`;
+  const prevRef = localStorage.getItem(STORAGE.activeDatasetRef);
+  const prevActiveId = localStorage.getItem(STORAGE.activeDatasetId);
+  const createdKeys = [];
+
+  try {
+    // Write complete new versioned pair before switching active pointers.
+    if (localStorage.getItem(datasetKey) === null) {
+      localStorage.setItem(datasetKey, JSON.stringify(blindDataset));
+      createdKeys.push(datasetKey);
+    } else {
+      const existingDs = validateBlindDataset(JSON.parse(localStorage.getItem(datasetKey)));
+      if (existingDs.datasetHash !== blindDataset.datasetHash) {
+        localStorage.setItem(datasetKey, JSON.stringify(blindDataset));
+        createdKeys.push(datasetKey);
+      }
+    }
+
+    if (localStorage.getItem(keyKey) === null) {
+      localStorage.setItem(keyKey, JSON.stringify(answerKey));
+      createdKeys.push(keyKey);
+    } else {
+      validateAnswerKey(JSON.parse(localStorage.getItem(keyKey)), blindDataset);
+    }
+
+    const activeRef = {
+      source: 'custom',
+      datasetId: blindDataset.datasetId,
+      datasetHash: blindDataset.datasetHash,
+      storageId,
+    };
+    localStorage.setItem(STORAGE.activeDatasetRef, JSON.stringify(activeRef));
+    localStorage.setItem(STORAGE.activeDatasetId, blindDataset.datasetId);
+    return storageId;
+  } catch (err) {
+    // Roll back every write made during this failed import so prior state stays intact.
+    for (const k of createdKeys.reverse()) {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // ignore rollback cleanup errors
+      }
+    }
+    try {
+      if (prevRef === null) localStorage.removeItem(STORAGE.activeDatasetRef);
+      else localStorage.setItem(STORAGE.activeDatasetRef, prevRef);
+      if (prevActiveId === null) localStorage.removeItem(STORAGE.activeDatasetId);
+      else localStorage.setItem(STORAGE.activeDatasetId, prevActiveId);
+    } catch {
+      // ignore rollback cleanup errors
+    }
+    throw err;
+  }
 }
 
-function loadCustomDataset(datasetId) {
+function loadCustomDatasetByStorageId(storageId) {
   try {
-    const raw = localStorage.getItem(`${STORAGE.datasetPrefix}${datasetId}`);
+    const raw = localStorage.getItem(`${STORAGE.datasetPrefix}${storageId}`);
     if (!raw) return null;
-    return validateBlindDataset(JSON.parse(raw));
+    const ds = validateBlindDataset(JSON.parse(raw));
+    // Verify paired answer key exists and matches before activating
+    const rawKey = localStorage.getItem(`${STORAGE.keyPrefix}${storageId}`);
+    if (!rawKey) return null;
+    validateAnswerKey(JSON.parse(rawKey), ds);
+    return ds;
   } catch {
     return null;
   }
@@ -353,7 +754,10 @@ function loadCustomDataset(datasetId) {
 
 async function fetchAnswerKeyForReveal() {
   if (state.datasetSource === 'custom') {
-    const raw = localStorage.getItem(`${STORAGE.keyPrefix}${state.blindDataset.datasetId}`);
+    const storageId = getCurrentStorageId();
+    const raw =
+      localStorage.getItem(`${STORAGE.keyPrefix}${storageId}`) ??
+      localStorage.getItem(`${STORAGE.keyPrefix}${state.blindDataset.datasetId}`);
     if (!raw) {
       throw new Error('کلید پاسخ مربوط به مجموعه داده واردشده در حافظه محلی یافت نشد.');
     }
@@ -367,6 +771,31 @@ async function fetchAnswerKeyForReveal() {
   const keyData = await res.json();
   return validateAnswerKey(keyData, state.blindDataset);
 }
+
+window.addEventListener('storage', (e) => {
+  if (!state.session || !state.blindDataset) return;
+  const expectedKey = storageSessionKey(getCurrentStorageId());
+  if (e.key !== expectedKey) return;
+  if (state.sessionConflict) return;
+  if (e.newValue === null) {
+    notifySessionConflict('session-deleted', getCurrentStorageId());
+    return;
+  }
+  try {
+    const incoming = JSON.parse(e.newValue);
+    if (incoming.sessionId !== state.session.sessionId) {
+      notifySessionConflict('session-replaced', getCurrentStorageId());
+    } else if (
+      Number.isInteger(incoming.revision) &&
+      state.sessionRevision !== null &&
+      incoming.revision > state.sessionRevision
+    ) {
+      notifySessionConflict('stale-revision', getCurrentStorageId());
+    }
+  } catch {
+    // ignore unrelated corrupt values
+  }
+});
 
 /* ---------------- Downloads ---------------- */
 
@@ -384,13 +813,18 @@ function downloadTextFile(filename, content, mimeType) {
 
 function exportProgressJson() {
   if (!state.session) return;
+  const exportSession = structuredClone(state.session);
+  for (const [cid, noteVal] of state.pendingNotes.entries()) {
+    if (!exportSession.responses[cid]) exportSession.responses[cid] = createEmptyResponse();
+    exportSession.responses[cid].notes = noteVal;
+  }
   const payload = {
     type: 'ti-inline-eval-progress',
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
-    session: state.session,
+    session: exportSession,
   };
-  const name = `ti-eval-progress-${state.session.datasetId}-${state.session.sessionId}.json`;
+  const name = `ti-eval-progress-${exportSession.datasetId}-${exportSession.sessionId}.json`;
   downloadTextFile(name, JSON.stringify(payload, null, 2) + '\n', 'application/json;charset=utf-8');
   showToast('فایل پیشرفت ارزیابی (بدون افشای استراتژی) دریافت شد.', 'success');
 }
@@ -474,7 +908,73 @@ function getProgressCounts() {
   return { total: state.session.order.length, complete, partial, skipped, empty };
 }
 
-function startNewSession(selectedPairs) {
+function currentSessionPrecondition() {
+  if (state.session && state.sessionRevision !== null) {
+    return {
+      mode: 'match',
+      sessionId: state.session.sessionId,
+      revision: state.sessionRevision,
+    };
+  }
+  if (state.setupKnownSession?.sessionId) {
+    return {
+      mode: 'match',
+      sessionId: state.setupKnownSession.sessionId,
+      revision: state.setupKnownSession.revision,
+    };
+  }
+  if (state.setupKnownSession?.corrupt) {
+    return { mode: 'corrupt-or-absent' };
+  }
+  return { mode: 'absent' };
+}
+
+function preconditionFromStored(stored) {
+  if (!stored || !stored.exists) return { mode: 'absent' };
+  if (stored.corrupt) return { mode: 'corrupt-or-absent' };
+  return {
+    mode: 'match',
+    sessionId: stored.session.sessionId,
+    revision: Number.isInteger(stored.session.revision) ? stored.session.revision : 1,
+  };
+}
+
+function activateCommittedSession(record, view) {
+  state.sessionGeneration += 1;
+  state.session = record;
+  state.sessionRevision = record.revision;
+  state.sessionConflict = null;
+  state.setupKnownSession = { sessionId: record.sessionId, revision: record.revision };
+  state.pendingNotes.clear();
+  state.revealedReport = null;
+  state.view = view;
+  render();
+}
+
+function reloadLatestIntoState() {
+  const { session: latest, known } = loadSavedSessionMeta(state.blindDataset, getCurrentStorageId());
+  state.sessionGeneration += 1;
+  state.sessionConflict = null;
+  state.pendingNotes.clear();
+  state.setupKnownSession = known;
+  state.revealedReport = null;
+  if (!latest) {
+    state.session = null;
+    state.sessionRevision = null;
+    state.view = 'setup';
+  } else if (latest.completed) {
+    state.session = latest;
+    state.sessionRevision = latest.revision ?? 1;
+    state.view = 'setup';
+  } else {
+    state.session = latest;
+    state.sessionRevision = latest.revision ?? 1;
+    state.view = 'evaluate';
+  }
+  render();
+}
+
+async function startNewSession(selectedPairs, explicitPrecondition = null) {
   const pairSet = new Set(selectedPairs);
   const matchingCases = state.blindDataset.cases.filter((c) => pairSet.has(c.pair));
   if (matchingCases.length === 0) {
@@ -489,10 +989,11 @@ function startNewSession(selectedPairs) {
     abMap[caseId] = aIsV1 ? { A: 'v1', B: 'v2' } : { A: 'v2', B: 'v1' };
   }
 
-  state.session = {
+  const nextSession = {
     sessionId: generateSessionId(),
     datasetId: state.blindDataset.datasetId,
     datasetHash: state.blindDataset.datasetHash,
+    revision: 1,
     selectedPairs: Array.from(pairSet),
     order,
     abMap,
@@ -503,24 +1004,65 @@ function startNewSession(selectedPairs) {
     updatedAt: new Date().toISOString(),
     completedAt: null,
   };
-  state.revealedReport = null;
-  saveSession();
-  state.view = 'evaluate';
-  render();
-  showToast('جلسه ارزیابی جدید با ترتیب و برچسب‌گذاری تصادفی ایجاد شد.', 'success');
+
+  const storageId = getCurrentStorageId();
+  const expected = explicitPrecondition || currentSessionPrecondition();
+  const res = await writeSessionWithPrecondition({
+    storageId,
+    datasetId: nextSession.datasetId,
+    session: nextSession,
+    expected,
+  });
+
+  if (res.ok) {
+    activateCommittedSession(res.session, 'evaluate');
+    showToast('جلسه ارزیابی جدید با ترتیب و برچسب‌گذاری تصادفی ایجاد شد.', 'success');
+    return;
+  }
+
+  if (res.reason === 'storage-error') {
+    showToast('ایجاد جلسه جدید ناموفق بود: ' + res.error.message, 'error', 6000);
+    return;
+  }
+
+  // Conflict: another tab created, updated, or replaced a session. Require explicit informed confirmation.
+  const nextExpected = preconditionFromStored(res.stored);
+  openConfirmModal({
+    title: 'جلسه دیگری در حافظه مرورگر وجود دارد',
+    bodyLines: [
+      'پیش از شروع این جلسه، یک جلسه دیگر در تب دیگری ایجاد یا تغییر داده شده است.',
+      'برای جلوگیری از از دست رفتن پیشرفت، هیچ داده‌ای به‌صورت خودکار بازنویسی نشد.',
+    ],
+    secondaryLabel: 'بارگذاری جلسه موجود',
+    confirmLabel: 'جایگزینی و شروع جلسه جدید',
+    confirmClass: 'btn-danger',
+    onSecondary: () => reloadLatestIntoState(),
+    onConfirm: async () => {
+      await startNewSession(selectedPairs, nextExpected);
+    },
+  });
 }
 
 async function revealResultsNow() {
   const answerKey = await fetchAnswerKeyForReveal();
-  if (!state.session.completed) {
-    state.session.completed = true;
-    state.session.completedAt = new Date().toISOString();
-    saveSession();
+  let activeSession = state.session;
+  if (!activeSession.completed) {
+    const res = await queueSessionMutation(
+      (draft) => {
+        draft.completed = true;
+        draft.completedAt = new Date().toISOString();
+      },
+      { renderAfter: false },
+    );
+    if (!res.ok) {
+      return;
+    }
+    activeSession = res.session;
   }
   state.revealedReport = computeRevealedReport({
     blindDataset: state.blindDataset,
     answerKey,
-    session: state.session,
+    session: activeSession,
   });
   state.view = 'results';
   render();
@@ -553,28 +1095,146 @@ function promptFinishAndReveal() {
   });
 }
 
-function promptResetSession() {
+function promptResetSession(targetSession = null, customMessage = null) {
+  const storageId = getCurrentStorageId();
+  const expected = targetSession
+    ? {
+        mode: 'match',
+        sessionId: targetSession.sessionId,
+        revision: targetSession.revision ?? 1,
+      }
+    : state.session && state.sessionRevision !== null
+      ? {
+          mode: 'match',
+          sessionId: state.session.sessionId,
+          revision: state.sessionRevision,
+        }
+      : { mode: 'corrupt-or-absent' };
+
   openConfirmModal({
-    title: 'شروع مجدد و پاک‌کردن جلسه فعلی',
-    bodyLines: [
-      'آیا مطمئن هستید که می‌خواهید پیشرفت جلسه فعلی را پاک کنید؟',
-      'در صورت نیاز، پیش از بازنشانی می‌توانید از دکمه «خروجی پیشرفت» نسخه پشتیبان بگیرید.',
-    ],
+    title: customMessage ? 'تعارض در حذف جلسه' : 'شروع مجدد و پاک‌کردن جلسه فعلی',
+    bodyLines: customMessage
+      ? [customMessage, 'آیا مطمئن هستید که می‌خواهید نسخه جدیدتر را حذف کنید؟']
+      : [
+          'آیا مطمئن هستید که می‌خواهید پیشرفت جلسه فعلی را پاک کنید؟',
+          'در صورت نیاز، پیش از بازنشانی می‌توانید از دکمه «خروجی پیشرفت» نسخه پشتیبان بگیرید.',
+        ],
+    secondaryLabel: customMessage ? 'بارگذاری آخرین نسخه' : null,
+    onSecondary: customMessage ? () => reloadLatestIntoState() : null,
     confirmLabel: 'بله، پاک شود',
     confirmClass: 'btn-danger',
-    onConfirm: () => {
-      clearSavedSession(state.blindDataset.datasetId);
-      state.session = null;
-      state.revealedReport = null;
-      state.selectedPairsDraft = new Set(getAvailablePairs(state.blindDataset).map((p) => p.pair));
-      state.view = 'setup';
-      render();
-      showToast('جلسه فعلی بازنشانی شد.', 'info');
+    onConfirm: async () => {
+      const res = await deleteSessionWithPrecondition({ storageId, expected });
+      if (res.ok) {
+        state.sessionGeneration += 1;
+        state.session = null;
+        state.sessionRevision = null;
+        state.sessionConflict = null;
+        state.setupKnownSession = null;
+        state.pendingNotes.clear();
+        state.revealedReport = null;
+        state.selectedPairsDraft = new Set(getAvailablePairs(state.blindDataset).map((p) => p.pair));
+        state.view = 'setup';
+        render();
+        showToast('جلسه فعلی بازنشانی شد.', 'info');
+        return;
+      }
+      if (res.reason === 'storage-error') {
+        showToast('حذف جلسه ناموفق بود: ' + res.error.message, 'error', 6000);
+        return;
+      }
+      if (res.reason === 'session-deleted') {
+        state.sessionGeneration += 1;
+        state.session = null;
+        state.sessionRevision = null;
+        state.sessionConflict = null;
+        state.setupKnownSession = null;
+        state.pendingNotes.clear();
+        state.revealedReport = null;
+        state.view = 'setup';
+        render();
+        showToast('این جلسه پیش‌تر در تب دیگری حذف شده بود.', 'info', 5000);
+        return;
+      }
+      const nextTarget =
+        res.stored && !res.stored.corrupt
+          ? {
+              sessionId: res.stored.session.sessionId,
+              revision: res.stored.session.revision ?? 1,
+            }
+          : null;
+      showToast('جلسه در تب دیگری تغییر کرده یا جایگزین شده است و حذف نشد.', 'error', 6000);
+      promptResetSession(
+        nextTarget,
+        'پیش از تأیید شما، این جلسه در تب دیگری تغییر یا جایگزین شده است. حذف قبلی برای محافظت از داده‌های جدیدتر لغو شد.',
+      );
     },
   });
 }
 
 /* ---------------- File Imports ---------------- */
+
+async function commitImportedSession(validSession, { revealAfter = false, expected = null, blindView = 'evaluate' } = {}) {
+  const storageId = getCurrentStorageId();
+  const effectiveExpected = expected || currentSessionPrecondition();
+
+  let answerKey = null;
+  if (revealAfter) {
+    // Validate key availability before modifying storage so failed reveal leaves prior state intact.
+    answerKey = await fetchAnswerKeyForReveal();
+  }
+
+  const res = await writeSessionWithPrecondition({
+    storageId,
+    datasetId: validSession.datasetId,
+    session: validSession,
+    expected: effectiveExpected,
+  });
+
+  if (res.ok) {
+    activateCommittedSession(res.session, blindView);
+    if (revealAfter) {
+      state.revealedReport = computeRevealedReport({
+        blindDataset: state.blindDataset,
+        answerKey,
+        session: res.session,
+      });
+      state.view = 'results';
+      render();
+      showToast('پیشرفت بازیابی شد و نتایج با تأیید شما نمایش داده شدند.', 'success', 5000);
+    } else if (blindView === 'setup') {
+      showToast('پیشرفت تکمیل‌شده بدون افشای استراتژی‌ها ذخیره شد.', 'success', 5000);
+    } else {
+      showToast('پیشرفت ارزیابی با موفقیت بازیابی شد.', 'success');
+    }
+    return;
+  }
+
+  if (res.reason === 'storage-error') {
+    showToast('ذخیره پیشرفت واردشده ناموفق بود: ' + res.error.message, 'error', 6000);
+    return;
+  }
+
+  const nextExpected = preconditionFromStored(res.stored);
+  openConfirmModal({
+    title: 'تعارض هنگام واردکردن پیشرفت',
+    bodyLines: [
+      'در تب دیگری یک جلسه ایجاد، تغییر یا جایگزین شده است.',
+      'فایل واردشده روی نسخه ذخیره‌شده فعلی بازنویسی نشد. آیا می‌خواهید نسخه فعلی را با این فایل جایگزین کنید؟',
+    ],
+    secondaryLabel: 'بارگذاری آخرین نسخه',
+    onSecondary: () => reloadLatestIntoState(),
+    confirmLabel: 'جایگزینی با فایل واردشده',
+    confirmClass: 'btn-danger',
+    onConfirm: async () => {
+      try {
+        await commitImportedSession(validSession, { revealAfter, expected: nextExpected, blindView });
+      } catch (err) {
+        showToast('خطا در آشکارسازی نتایج: ' + err.message, 'error', 6000);
+      }
+    },
+  });
+}
 
 function bindFileInputs() {
   importProgressInput.addEventListener('change', async () => {
@@ -595,33 +1255,23 @@ function bindFileInputs() {
           secondaryLabel: 'ذخیره در حالت کور',
           confirmLabel: 'تأیید و نمایش نتایج واقعی',
           confirmClass: 'btn-primary',
-          onSecondary: () => {
-            state.session = validSession;
-            state.revealedReport = null;
-            saveSession();
-            state.view = 'setup';
-            render();
-            showToast('پیشرفت تکمیل‌شده بدون افشای استراتژی‌ها ذخیره شد.', 'success', 5000);
+          onSecondary: async () => {
+            try {
+              await commitImportedSession(validSession, { revealAfter: false, blindView: 'setup' });
+            } catch (err) {
+              showToast('خطا در ذخیره پیشرفت: ' + err.message, 'error', 6000);
+            }
           },
           onConfirm: async () => {
             try {
-              state.session = validSession;
-              state.revealedReport = null;
-              saveSession();
-              await revealResultsNow();
-              showToast('پیشرفت بازیابی شد و نتایج با تأیید شما نمایش داده شدند.', 'success', 5000);
+              await commitImportedSession(validSession, { revealAfter: true, blindView: 'results' });
             } catch (err) {
               showToast('خطا در آشکارسازی نتایج: ' + err.message, 'error', 6000);
             }
           },
         });
       } else {
-        state.session = validSession;
-        state.revealedReport = null;
-        saveSession();
-        state.view = 'evaluate';
-        render();
-        showToast('پیشرفت ارزیابی با موفقیت بازیابی شد.', 'success');
+        await commitImportedSession(validSession, { revealAfter: false, blindView: 'evaluate' });
       }
     } catch (err) {
       showToast('فایل پیشرفت نامعتبر است: ' + err.message, 'error', 6000);
@@ -639,10 +1289,17 @@ function bindFileInputs() {
         parsed,
         file.name.replace(/\.json$/i, ''),
       );
-      saveCustomDatasetAndKey(blindDataset, answerKey);
+      const storageId = saveCustomDatasetAndKey(blindDataset, answerKey);
       state.blindDataset = blindDataset;
       state.datasetSource = 'custom';
-      state.session = null;
+      state.datasetStorageId = storageId;
+      state.sessionGeneration += 1;
+      state.pendingNotes.clear();
+      const { session: existingForVersion, known } = loadSavedSessionMeta(blindDataset, storageId);
+      state.setupKnownSession = known;
+      state.session = existingForVersion && !existingForVersion.completed ? existingForVersion : null;
+      state.sessionRevision = state.session ? state.session.revision : null;
+      state.sessionConflict = null;
       state.revealedReport = null;
       state.selectedPairsDraft = new Set(getAvailablePairs(blindDataset).map((p) => p.pair));
       state.view = 'setup';
@@ -663,11 +1320,8 @@ function bindFileInputs() {
 function renderSetupView() {
   const ds = state.blindDataset;
   const pairs = getAvailablePairs(ds);
-  const existing = loadSavedSession(ds);
-
-  if (state.selectedPairsDraft.size === 0) {
-    for (const p of pairs) state.selectedPairsDraft.add(p.pair);
-  }
+  const { session: existing, known } = loadSavedSessionMeta(ds, getCurrentStorageId());
+  state.setupKnownSession = known;
 
   const evidenceClass =
     ds.evidenceStatus === 'previously-observed'
@@ -679,6 +1333,7 @@ function renderSetupView() {
   const startBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
+    disabled: state.selectedPairsDraft.size === 0,
     text: 'شروع جلسه ارزیابی جدید',
     onClick: () => startNewSession(Array.from(state.selectedPairsDraft)),
   });
@@ -804,6 +1459,8 @@ function renderSetupView() {
             text: existing.completed ? 'مشاهده نتایج ذخیره‌شده' : 'ادامه ارزیابی قبلی',
             onClick: async () => {
               state.session = existing;
+              state.sessionRevision = existing.revision ?? 1;
+              state.sessionConflict = null;
               if (existing.completed) {
                 try {
                   await revealResultsNow();
@@ -820,7 +1477,7 @@ function renderSetupView() {
             type: 'button',
             className: 'btn btn-danger',
             text: 'حذف جلسه قبلی',
-            onClick: promptResetSession,
+            onClick: () => promptResetSession(existing),
           }),
         ),
       )
@@ -886,10 +1543,17 @@ function renderEvaluateView() {
         text: String(idx + 1),
         'aria-label': `مورد ${idx + 1}`,
         onClick: () => {
-          session.currentIndex = idx;
-          saveSession();
-          render();
-          window.scrollTo({ top: 0, behavior: 'auto' });
+          queueSessionMutation(
+            (draft) => {
+              draft.currentIndex = idx;
+            },
+            {
+              onCommitted: () => {
+                render();
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              },
+            },
+          );
         },
       }),
     );
@@ -942,7 +1606,7 @@ function renderEvaluateView() {
           type: 'button',
           className: 'btn btn-sm btn-danger',
           text: 'بازنشانی',
-          onClick: promptResetSession,
+          onClick: () => promptResetSession(),
         }),
       ),
     ),
@@ -1006,27 +1670,71 @@ function renderEvaluateView() {
     makeAltCard('B'),
   );
 
+  const conflictBanner = state.sessionConflict
+    ? el(
+        'section',
+        { className: 'surface banner conflict-banner', role: 'alert' },
+        el(
+          'div',
+          {},
+          el('span', { className: 'banner-title', text: 'تعارض هم‌زمانی با تب دیگر' }),
+          el('span', {
+            text:
+              state.sessionConflict.reason === 'session-deleted'
+                ? 'این جلسه در تب دیگری حذف یا بازنشانی شده است. تغییرات این تب روی حافظه بازنویسی نشدند.'
+                : state.sessionConflict.reason === 'session-replaced'
+                  ? 'یک جلسه جدید در تب دیگری جایگزین شده است. تغییرات این تب روی آن بازنویسی نشدند.'
+                  : 'این جلسه در تب دیگری به‌روزرسانی شده است. برای جلوگیری از از دست رفتن پیشرفت، تغییرات این تب روی نسخه جدیدتر بازنویسی نشدند.',
+          }),
+        ),
+        el(
+          'div',
+          { className: 'nav-group' },
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: 'خروجی پیشرفت فعلی (JSON)',
+            onClick: exportProgressJson,
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-sm',
+            text: 'بارگذاری آخرین نسخه ذخیره‌شده',
+            onClick: () => reloadLatestIntoState(),
+          }),
+        ),
+      )
+    : null;
+
   const criteriaList = el('div', { className: 'criteria-list' });
   for (const crit of CRITERIA) {
     const currentVote = resp.votes[crit.id] || null;
     const voteRow = el('div', { className: 'vote-row', role: 'group', 'aria-label': crit.titleFa });
     for (const opt of VOTE_OPTIONS) {
+      const focusId = `vote:${crit.id}:${opt.value}`;
       const btn = el('button', {
         type: 'button',
         className: 'vote-btn',
+        'data-focus-id': focusId,
         'aria-pressed': currentVote === opt.value ? 'true' : 'false',
         text: opt.label,
         onClick: () => {
-          const wasSkipped = resp.skipped;
-          resp.skipped = false;
-          if (!wasSkipped && resp.votes[crit.id] === opt.value) {
-            delete resp.votes[crit.id];
-          } else {
-            resp.votes[crit.id] = opt.value;
-          }
-          resp.updatedAt = new Date().toISOString();
-          saveSession();
-          render();
+          queueSessionMutation(
+            (draft) => {
+              const r = draft.responses[currentCaseId] || createEmptyResponse();
+              if (!r.votes || typeof r.votes !== 'object') r.votes = {};
+              const wasSkipped = Boolean(r.skipped);
+              r.skipped = false;
+              if (!wasSkipped && r.votes[crit.id] === opt.value) {
+                delete r.votes[crit.id];
+              } else {
+                r.votes[crit.id] = opt.value;
+              }
+              r.updatedAt = new Date().toISOString();
+              draft.responses[currentCaseId] = r;
+            },
+            { focusId },
+          );
         },
       });
       voteRow.appendChild(btn);
@@ -1059,18 +1767,27 @@ function renderEvaluateView() {
     const bActive = side === 'B' || side === 'both';
 
     const toggleSide = (clicked) => {
-      const wasSkipped = resp.skipped;
-      resp.skipped = false;
-      const wasActive = clicked === 'A' ? aActive : bActive;
-      const nextA = clicked === 'A' ? (wasSkipped && wasActive ? true : !aActive) : aActive;
-      const nextB = clicked === 'B' ? (wasSkipped && wasActive ? true : !bActive) : bActive;
-      if (nextA && nextB) resp.issues[issue.id] = 'both';
-      else if (nextA) resp.issues[issue.id] = 'A';
-      else if (nextB) resp.issues[issue.id] = 'B';
-      else delete resp.issues[issue.id];
-      resp.updatedAt = new Date().toISOString();
-      saveSession();
-      render();
+      queueSessionMutation(
+        (draft) => {
+          const r = draft.responses[currentCaseId] || createEmptyResponse();
+          if (!r.issues || typeof r.issues !== 'object') r.issues = {};
+          const curSide = r.issues[issue.id] || null;
+          const curA = curSide === 'A' || curSide === 'both';
+          const curB = curSide === 'B' || curSide === 'both';
+          const wasSkipped = Boolean(r.skipped);
+          r.skipped = false;
+          const wasActive = clicked === 'A' ? curA : curB;
+          const nextA = clicked === 'A' ? (wasSkipped && wasActive ? true : !curA) : curA;
+          const nextB = clicked === 'B' ? (wasSkipped && wasActive ? true : !curB) : curB;
+          if (nextA && nextB) r.issues[issue.id] = 'both';
+          else if (nextA) r.issues[issue.id] = 'A';
+          else if (nextB) r.issues[issue.id] = 'B';
+          else delete r.issues[issue.id];
+          r.updatedAt = new Date().toISOString();
+          draft.responses[currentCaseId] = r;
+        },
+        { focusId: `issue:${issue.id}:${clicked}` },
+      );
     };
 
     issuesGrid.appendChild(
@@ -1089,18 +1806,24 @@ function renderEvaluateView() {
           el('button', {
             type: 'button',
             className: 'issue-side-btn',
+            'data-focus-id': `issue:${issue.id}:A`,
             'aria-pressed': aActive ? 'true' : 'false',
             'aria-label': `${issue.labelFa} در ترجمه A`,
             text: 'A',
-            onClick: () => toggleSide('A'),
+            onClick: () => {
+              toggleSide('A');
+            },
           }),
           el('button', {
             type: 'button',
             className: 'issue-side-btn',
+            'data-focus-id': `issue:${issue.id}:B`,
             'aria-pressed': bActive ? 'true' : 'false',
             'aria-label': `${issue.labelFa} در ترجمه B`,
             text: 'B',
-            onClick: () => toggleSide('B'),
+            onClick: () => {
+              toggleSide('B');
+            },
           }),
         ),
       ),
@@ -1113,12 +1836,27 @@ function renderEvaluateView() {
     placeholder: 'یادداشت اختیاری درباره معنا، روانی، ترتیب کلمات یا محل قالب‌بندی…',
     'aria-label': 'یادداشت اختیاری',
     onInput: (e) => {
-      resp.notes = e.target.value;
-      resp.updatedAt = new Date().toISOString();
-      saveSession();
+      const value = e.target.value;
+      state.pendingNotes.set(currentCaseId, value);
+      queueSessionMutation(
+        (draft, prevStored) => {
+          if (state.pendingNotes.get(currentCaseId) !== value) return false;
+          if ((prevStored.responses[currentCaseId]?.notes ?? '') === value) return false;
+          const r = draft.responses[currentCaseId] || createEmptyResponse();
+          r.notes = value;
+          r.updatedAt = new Date().toISOString();
+          draft.responses[currentCaseId] = r;
+          return true;
+        },
+        {
+          renderAfter: false,
+        },
+      );
     },
   });
-  notesEl.value = resp.notes || '';
+  notesEl.value = state.pendingNotes.has(currentCaseId)
+    ? state.pendingNotes.get(currentCaseId)
+    : resp.notes || '';
 
   const skippedBanner = resp.skipped
     ? el(
@@ -1135,13 +1873,23 @@ function renderEvaluateView() {
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-sm',
+          'data-focus-id': 'resume-skipped',
           text: 'ادامه ارزیابی این مورد',
           onClick: () => {
-            resp.skipped = false;
-            resp.updatedAt = new Date().toISOString();
-            saveSession();
-            render();
-            showToast('این مورد دوباره در ارزیابی فعال شد.', 'success', 3000);
+            queueSessionMutation(
+              (draft) => {
+                const r = draft.responses[currentCaseId] || createEmptyResponse();
+                r.skipped = false;
+                r.updatedAt = new Date().toISOString();
+                draft.responses[currentCaseId] = r;
+              },
+              {
+                onCommitted: () => {
+                  rerenderPreservingFocus(`vote:${CRITERIA[0].id}:${VOTE_OPTIONS[0].value}`);
+                  showToast('این مورد دوباره در ارزیابی فعال شد.', 'success', 3000);
+                },
+              },
+            );
           },
         }),
       )
@@ -1169,8 +1917,9 @@ function renderEvaluateView() {
     notesEl,
   );
 
-  const isFirst = session.currentIndex === 0;
-  const isLast = session.currentIndex === session.order.length - 1;
+  const originIndex = session.currentIndex;
+  const isFirst = originIndex === 0;
+  const isLast = originIndex === session.order.length - 1;
 
   const navBar = el(
     'section',
@@ -1184,10 +1933,19 @@ function renderEvaluateView() {
         disabled: isFirst,
         text: 'مورد قبلی',
         onClick: () => {
-          session.currentIndex -= 1;
-          saveSession();
-          render();
-          window.scrollTo({ top: 0, behavior: 'auto' });
+          queueSessionMutation(
+            (draft) => {
+              if (draft.currentIndex > 0) draft.currentIndex -= 1;
+            },
+            {
+              expectedIndex: originIndex,
+              expectedCaseId: currentCaseId,
+              onCommitted: () => {
+                render();
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              },
+            },
+          );
         },
       }),
       el('button', {
@@ -1195,12 +1953,23 @@ function renderEvaluateView() {
         className: 'btn',
         text: 'رد کردن فعلاً',
         onClick: () => {
-          resp.skipped = true;
-          resp.updatedAt = new Date().toISOString();
-          if (!isLast) session.currentIndex += 1;
-          saveSession();
-          render();
-          window.scrollTo({ top: 0, behavior: 'auto' });
+          queueSessionMutation(
+            (draft) => {
+              const r = draft.responses[currentCaseId] || createEmptyResponse();
+              r.skipped = true;
+              r.updatedAt = new Date().toISOString();
+              draft.responses[currentCaseId] = r;
+              if (draft.currentIndex < draft.order.length - 1) draft.currentIndex += 1;
+            },
+            {
+              expectedIndex: originIndex,
+              expectedCaseId: currentCaseId,
+              onCommitted: () => {
+                render();
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              },
+            },
+          );
         },
       }),
       el('button', {
@@ -1208,9 +1977,14 @@ function renderEvaluateView() {
         className: 'btn btn-ghost',
         text: 'پاک‌کردن پاسخ این مورد',
         onClick: () => {
-          session.responses[currentCaseId] = createEmptyResponse();
-          saveSession();
-          render();
+          queueSessionMutation(
+            (draft) => {
+              draft.responses[currentCaseId] = createEmptyResponse();
+            },
+            {
+              clearPendingNoteCaseId: currentCaseId,
+            },
+          );
         },
       }),
     ),
@@ -1223,10 +1997,19 @@ function renderEvaluateView() {
             className: 'btn btn-primary',
             text: 'مورد بعدی',
             onClick: () => {
-              session.currentIndex += 1;
-              saveSession();
-              render();
-              window.scrollTo({ top: 0, behavior: 'auto' });
+              queueSessionMutation(
+                (draft) => {
+                  if (draft.currentIndex < draft.order.length - 1) draft.currentIndex += 1;
+                },
+                {
+                  expectedIndex: originIndex,
+                  expectedCaseId: currentCaseId,
+                  onCommitted: () => {
+                    render();
+                    window.scrollTo({ top: 0, behavior: 'auto' });
+                  },
+                },
+              );
             },
           })
         : null,
@@ -1239,7 +2022,14 @@ function renderEvaluateView() {
     ),
   );
 
-  rootEl.append(toolbar, sourceCard, alternativesGrid, formCard, navBar);
+  rootEl.append(
+    conflictBanner || document.createComment('no-conflict'),
+    toolbar,
+    sourceCard,
+    alternativesGrid,
+    formCard,
+    navBar,
+  );
 }
 
 function buildStatBar(bucket) {
@@ -1301,7 +2091,7 @@ function renderResultsView() {
           type: 'button',
           className: 'btn btn-sm btn-danger',
           text: 'جلسه جدید / بازنشانی',
-          onClick: promptResetSession,
+          onClick: () => promptResetSession(),
         }),
       ),
     ),
@@ -1612,6 +2402,24 @@ function renderResultsView() {
   );
 }
 
+function rerenderPreservingFocus(explicitFocusId = null) {
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+  const focusId =
+    explicitFocusId ||
+    (document.activeElement instanceof HTMLElement
+      ? document.activeElement.getAttribute('data-focus-id')
+      : null);
+  render();
+  window.scrollTo({ left: scrollX, top: scrollY, behavior: 'auto' });
+  if (focusId) {
+    const target = rootEl.querySelector(`[data-focus-id="${focusId}"]`);
+    if (target instanceof HTMLElement && !target.hasAttribute('disabled')) {
+      target.focus({ preventScroll: true });
+    }
+  }
+}
+
 function render() {
   clearNode(rootEl);
   if (state.view === 'setup') renderSetupView();
@@ -1624,19 +2432,35 @@ function render() {
 async function loadDefaultDataset({ ignoreSavedActive = false } = {}) {
   try {
     if (!ignoreSavedActive) {
-      const activeId = localStorage.getItem(STORAGE.activeDatasetId);
-      if (activeId) {
-        const custom = loadCustomDataset(activeId);
+      let activeRef = null;
+      try {
+        const rawRef = localStorage.getItem(STORAGE.activeDatasetRef);
+        if (rawRef) activeRef = JSON.parse(rawRef);
+      } catch {
+        activeRef = null;
+      }
+      const candidateStorageId = activeRef?.source === 'custom' ? activeRef.storageId : null;
+      const legacyId = !candidateStorageId ? localStorage.getItem(STORAGE.activeDatasetId) : null;
+      const storageId = candidateStorageId || legacyId;
+      if (storageId) {
+        const custom = loadCustomDatasetByStorageId(storageId);
         if (custom) {
           state.blindDataset = custom;
           state.datasetSource = 'custom';
+          state.datasetStorageId = storageId;
           state.selectedPairsDraft = new Set(getAvailablePairs(custom).map((p) => p.pair));
-          const saved = loadSavedSession(custom);
+          state.sessionGeneration += 1;
+          state.pendingNotes.clear();
+          state.sessionConflict = null;
+          const { session: saved, known } = loadSavedSessionMeta(custom, storageId);
+          state.setupKnownSession = known;
           if (saved && !saved.completed) {
             state.session = saved;
+            state.sessionRevision = saved.revision ?? 1;
             state.view = 'evaluate';
           } else {
             state.session = null;
+            state.sessionRevision = null;
             state.view = 'setup';
           }
           render();
@@ -1650,18 +2474,26 @@ async function loadDefaultDataset({ ignoreSavedActive = false } = {}) {
     const data = validateBlindDataset(await res.json());
     state.blindDataset = data;
     state.datasetSource = 'default';
+    state.datasetStorageId = data.datasetId;
+    state.sessionGeneration += 1;
+    state.pendingNotes.clear();
     state.session = null;
+    state.sessionRevision = null;
+    state.sessionConflict = null;
     state.revealedReport = null;
     state.selectedPairsDraft = new Set(getAvailablePairs(data).map((p) => p.pair));
     try {
+      localStorage.removeItem(STORAGE.activeDatasetRef);
       localStorage.setItem(STORAGE.activeDatasetId, data.datasetId);
     } catch {
       // ignore
     }
 
-    const saved = loadSavedSession(data);
+    const { session: saved, known } = loadSavedSessionMeta(data, data.datasetId);
+    state.setupKnownSession = known;
     if (saved && !saved.completed) {
       state.session = saved;
+      state.sessionRevision = saved.revision ?? 1;
       state.view = 'evaluate';
     } else {
       state.view = 'setup';

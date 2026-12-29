@@ -80,11 +80,11 @@ export function computeRevealedReport({ blindDataset, answerKey, session }) {
     byCriterion[crit.id] = createBucket();
   }
 
-  const byPair = {};
-  const byCategory = {};
-  const byIssue = {};
+  const byPair = new Map();
+  const byCategory = new Map();
+  const byIssue = new Map();
   for (const issue of ISSUE_TAGS) {
-    byIssue[issue.id] = {
+    byIssue.set(issue.id, {
       id: issue.id,
       labelFa: issue.labelFa,
       labelEn: issue.labelEn,
@@ -92,8 +92,26 @@ export function computeRevealedReport({ blindDataset, answerKey, session }) {
       baselineCount: 0,
       bothCount: 0,
       totalCasesFlagged: 0,
-    };
+    });
   }
+
+  const getOrCreateCritMap = (outerMap, key) => {
+    let inner = outerMap.get(key);
+    if (!inner) {
+      inner = new Map();
+      outerMap.set(key, inner);
+    }
+    return inner;
+  };
+
+  const getOrCreateBucket = (critMap, critId) => {
+    let bucket = critMap.get(critId);
+    if (!bucket) {
+      bucket = createBucket();
+      critMap.set(critId, bucket);
+    }
+    return bucket;
+  };
 
   const revealedCases = [];
 
@@ -118,13 +136,8 @@ export function computeRevealedReport({ blindDataset, answerKey, session }) {
       };
       recordVote(byCriterion[crit.id], outcome);
 
-      if (!byPair[c.pair]) byPair[c.pair] = {};
-      if (!byPair[c.pair][crit.id]) byPair[c.pair][crit.id] = createBucket();
-      recordVote(byPair[c.pair][crit.id], outcome);
-
-      if (!byCategory[keyEntry.category]) byCategory[keyEntry.category] = {};
-      if (!byCategory[keyEntry.category][crit.id]) byCategory[keyEntry.category][crit.id] = createBucket();
-      recordVote(byCategory[keyEntry.category][crit.id], outcome);
+      recordVote(getOrCreateBucket(getOrCreateCritMap(byPair, c.pair), crit.id), outcome);
+      recordVote(getOrCreateBucket(getOrCreateCritMap(byCategory, keyEntry.category), crit.id), outcome);
     }
 
     const issuesMapped = {};
@@ -132,19 +145,20 @@ export function computeRevealedReport({ blindDataset, answerKey, session }) {
       for (const issue of ISSUE_TAGS) {
         const side = resp.issues[issue.id] || null;
         if (!side) continue;
+        const issueStats = byIssue.get(issue.id);
         let revealedSide;
         if (side === 'both') {
           revealedSide = 'both';
-          byIssue[issue.id].bothCount += 1;
-          byIssue[issue.id].candidateCount += 1;
-          byIssue[issue.id].baselineCount += 1;
+          issueStats.bothCount += 1;
+          issueStats.candidateCount += 1;
+          issueStats.baselineCount += 1;
         } else {
           const strat = slotStrategy[side];
           revealedSide = strat;
-          if (strat === 'candidate') byIssue[issue.id].candidateCount += 1;
-          if (strat === 'baseline') byIssue[issue.id].baselineCount += 1;
+          if (strat === 'candidate') issueStats.candidateCount += 1;
+          if (strat === 'baseline') issueStats.baselineCount += 1;
         }
-        byIssue[issue.id].totalCasesFlagged += 1;
+        issueStats.totalCasesFlagged += 1;
         issuesMapped[issue.id] = {
           displayedSide: side,
           revealedStrategy: revealedSide,
@@ -191,21 +205,20 @@ export function computeRevealedReport({ blindDataset, answerKey, session }) {
     finalizedByCriterion[crit.id] = finalizeBucket(byCriterion[crit.id]);
   }
 
-  const finalizedByPair = {};
-  for (const [pair, critMap] of Object.entries(byPair)) {
-    finalizedByPair[pair] = {};
-    for (const crit of CRITERIA) {
-      finalizedByPair[pair][crit.id] = finalizeBucket(critMap[crit.id] || createBucket());
+  const finalizeGroupedMap = (outerMap) => {
+    const out = Object.create(null);
+    for (const [key, critMap] of outerMap.entries()) {
+      const inner = Object.create(null);
+      for (const crit of CRITERIA) {
+        inner[crit.id] = finalizeBucket(critMap.get(crit.id) || createBucket());
+      }
+      out[key] = inner;
     }
-  }
+    return out;
+  };
 
-  const finalizedByCategory = {};
-  for (const [cat, critMap] of Object.entries(byCategory)) {
-    finalizedByCategory[cat] = {};
-    for (const crit of CRITERIA) {
-      finalizedByCategory[cat][crit.id] = finalizeBucket(critMap[crit.id] || createBucket());
-    }
-  }
+  const finalizedByPair = finalizeGroupedMap(byPair);
+  const finalizedByCategory = finalizeGroupedMap(byCategory);
 
   return {
     type: 'ti-inline-eval-report',
@@ -235,7 +248,7 @@ export function computeRevealedReport({ blindDataset, answerKey, session }) {
     summaryByCriterion: finalizedByCriterion,
     breakdownByLanguagePair: finalizedByPair,
     breakdownByCategory: finalizedByCategory,
-    breakdownByIssue: Object.values(byIssue),
+    breakdownByIssue: Array.from(byIssue.values()),
     unmatchedOrFailed: answerKey.unmatchedOrFailed || null,
     cases: revealedCases,
   };

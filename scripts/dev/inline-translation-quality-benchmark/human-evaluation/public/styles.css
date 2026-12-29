@@ -1006,6 +1006,16 @@ body {
   gap: 12px;
 }
 
+.conflict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background-color: var(--danger-soft);
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

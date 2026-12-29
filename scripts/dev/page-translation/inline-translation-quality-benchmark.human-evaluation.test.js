@@ -74,6 +74,111 @@ describe('inline-translation-quality-benchmark human evaluation tool', () => {
     expect(() => parseHtmlToAst('<p><strong>unclosed</p>')).toThrow();
   });
 
+  it('parses quoted HTML attributes containing angle brackets and rejects malformed attributes', () => {
+    expect(parseHtmlToAst('<p><a title="x > y">hello</a></p>').sourceNodes).toEqual(['hello']);
+    expect(parseHtmlToAst("<p><a title='a > b < c'>hello</a></p>").sourceNodes).toEqual(['hello']);
+    expect(parseHtmlToAst('<p><span data-note="1 > 0" hidden>ok</span></p>').sourceNodes).toEqual(['ok']);
+    expect(parseHtmlToAst('<p><span data-x=plain>ok</span></p>').sourceNodes).toEqual(['ok']);
+
+    expect(() => parseHtmlToAst('<p><a title="unterminated>hello</a></p>')).toThrow();
+    expect(() => parseHtmlToAst("<p><a title='mismatched\">hello</a></p>")).toThrow();
+    expect(() => parseHtmlToAst('<p><a title=>hello</a></p>')).toThrow();
+    expect(() => parseHtmlToAst('<p><a title="a"b="c">hello</a></p>')).toThrow();
+    expect(() => parseHtmlToAst('<p><a bad<attr="1">hello</a></p>')).toThrow();
+  });
+
+  it('preserves reserved prototype property names as fixture categories without polluting Object.prototype', async () => {
+    const raw = {
+      datasetId: 'reserved-categories',
+      evidenceStatus: 'synthetic-example',
+      matchedPairs: [
+        {
+          fixture: 'cat-constructor',
+          pair: 'en-fa',
+          category: 'constructor',
+          sourcePlainText: 'Alpha',
+          sourceHtml: '<p>Alpha</p>',
+          baselineNodeValues: ['الف'],
+          candidateNodeValues: ['آلفا'],
+        },
+        {
+          fixture: 'cat-toString',
+          pair: 'en-fa',
+          category: 'toString',
+          sourcePlainText: 'Beta',
+          sourceHtml: '<p>Beta</p>',
+          baselineNodeValues: ['ب'],
+          candidateNodeValues: ['بتا'],
+        },
+        {
+          fixture: 'cat-proto',
+          pair: 'en-fa',
+          category: '__proto__',
+          sourcePlainText: 'Gamma',
+          sourceHtml: '<p>Gamma</p>',
+          baselineNodeValues: ['گ'],
+          candidateNodeValues: ['گاما'],
+        },
+      ],
+    };
+
+    const { blindDataset, answerKey, validationReport } = await splitImportedMatchedPairsDataset(raw);
+    expect(Object.getOwnPropertyNames(validationReport.categoryCounts).sort()).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+    ]);
+    expect(validationReport.categoryCounts.constructor).toBe(1);
+    expect(validationReport.categoryCounts.toString).toBe(1);
+    expect(validationReport.categoryCounts['__proto__']).toBe(1);
+
+    const session = buildSessionForDataset(blindDataset, {
+      completed: true,
+      completedAt: '2026-01-01T00:05:00.000Z',
+    });
+    const report = computeRevealedReport({ blindDataset, answerKey, session });
+    expect(Object.getOwnPropertyNames(report.breakdownByCategory).sort()).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+    ]);
+    expect(report.breakdownByCategory.constructor.overall.totalCases).toBe(1);
+    expect(report.breakdownByCategory.toString.overall.totalCases).toBe(1);
+    expect(report.breakdownByCategory['__proto__'].overall.totalCases).toBe(1);
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'semantic')).toBe(false);
+
+    const csv = formatReportCsv(report);
+    expect(csv).toContain(',constructor,');
+    expect(csv).toContain(',toString,');
+    expect(csv).toContain(',__proto__,');
+  });
+
+  it('validates optional session revision field cleanly', async () => {
+    const { blindDataset } = await splitImportedMatchedPairsDataset(loadSyntheticRaw());
+    const session = buildSessionForDataset(blindDataset);
+
+    const normalized = validateProgressExport(
+      { type: 'ti-inline-eval-progress', schemaVersion: 1, session },
+      blindDataset,
+    );
+    expect(normalized.revision).toBe(1);
+
+    const withRev = validateProgressExport(
+      { type: 'ti-inline-eval-progress', schemaVersion: 1, session: { ...session, revision: 5 } },
+      blindDataset,
+    );
+    expect(withRev.revision).toBe(5);
+
+    for (const badRev of [0, -1, '1', 1.5, null]) {
+      expect(() =>
+        validateProgressExport(
+          { type: 'ti-inline-eval-progress', schemaVersion: 1, session: { ...session, revision: badRev } },
+          blindDataset,
+        ),
+      ).toThrow();
+    }
+  });
+
   it('assigns independent RTL/LTR direction by language code', () => {
     expect(getLangDir('fa')).toBe('rtl');
     expect(getLangDir('ar')).toBe('rtl');
