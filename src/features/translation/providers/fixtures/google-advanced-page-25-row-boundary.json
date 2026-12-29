@@ -1,0 +1,258 @@
+{
+  "sourceTexts": [
+    "Back to notifications",
+    "Merged",
+    "Document Page Translation short-fragment experiment findings",
+    "Submit",
+    "review",
+    "6 hours ago",
+    "6h ago",
+    "6 hours ago",
+    "6h ago",
+    "greptile-apps[bot]",
+    "on Dec 27, 2026",
+    "Skip tracking name is wrong",
+    "The mutation discussion points readers to",
+    ", but",
+    "stores these decisions in",
+    ". Use the actual name so a maintainer investigating sibling changes can find the relevant code.",
+    "Suggested change",
+    "nodes per node text (",
+    "), an unchanged short node skipped due to a sibling's",
+    "skippedTextNodes",
+    "nodes per node text (",
+    "), an unchanged short node skipped due to a sibling's",
+    "skippedSameLanguage",
+    "This suggestion cannot be applied because the pull request is closed.",
+    "Dec 27, 2026, 7:04 PM GMT+0"
+  ],
+  "rows": [
+    {
+      "source": "Back to notifications",
+      "translated": "بازگشت به اطلاعیه ها"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "Merged",
+      "translated": "\nادغام شد"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "Document Page Translation short-fragment experiment findings",
+      "translated": "\nترجمه صفحه سند یافته های آزمایش قطعه کوتاه"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "Submit",
+      "translated": "\nارسال کنید"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "review",
+      "translated": "\nبررسی کنید"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "6 hours ago",
+      "translated": "\n6 ساعت پیش"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "6h ago",
+      "translated": "\n6 ساعت قبل"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "6 hours ago",
+      "translated": "\n6 ساعت پیش"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "6h ago",
+      "translated": "\n6 ساعت قبل"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "greptile-apps[bot]",
+      "translated": "\ngreptile-apps[bot]"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "on Dec 27, 2026",
+      "translated": "\nدر 27 دسامبر 2026"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "Skip tracking name is wrong",
+      "translated": "\nرد شدن از نام ردیابی اشتباه است"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "The mutation discussion points readers to",
+      "translated": "\nبحث جهش خوانندگان را به آن سوق می دهد"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": ", but",
+      "translated": "\n، اما"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "stores these decisions in",
+      "translated": "\nاین تصمیمات را در"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": ".",
+      "translated": "\n."
+    },
+    {
+      "source": "Use the actual name so a maintainer investigating sibling changes can find the relevant code.",
+      "translated": "از نام واقعی استفاده کنید تا نگهبانی که تغییرات خواهر و برادر را بررسی می کند بتواند کد مربوطه را پیدا کند."
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "Suggested change",
+      "translated": "\nپیشنهاد تغییر"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "nodes per node text (",
+      "translated": "\nگره در هر متن گره ("
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "), an unchanged short node skipped due to a sibling's",
+      "translated": "\n)، یک گره کوتاه بدون تغییر به دلیل گره خواهر یا برادر پرش شد"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "skippedTextNodes",
+      "translated": "\nskippedTextNodes"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "nodes per node text (",
+      "translated": "\nگره در هر متن گره ("
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "), an unchanged short node skipped due to a sibling's",
+      "translated": "\n)، یک گره کوتاه بدون تغییر به دلیل گره خواهر یا برادر پرش شد"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "skippedSameLanguage",
+      "translated": "\nازSameLanguage صرف نظر کرد"
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "This suggestion cannot be applied because the pull request is closed.",
+      "translated": "\nاین پیشنهاد نمی تواند اعمال شود زیرا درخواست کشش بسته شده است."
+    },
+    {
+      "source": "[[---]]",
+      "translated": "\n[[---]]"
+    },
+    {
+      "source": "Dec 27, 2026, 7:04 PM GMT+0",
+      "translated": "\n27 دسامبر 2026، ساعت 7:04 بعد از ظهر به وقت GMT+0"
+    }
+  ],
+  "expectedTranslations": [
+    "بازگشت به اطلاعیه ها",
+    "\nادغام شد",
+    "\nترجمه صفحه سند یافته های آزمایش قطعه کوتاه",
+    "\nارسال کنید",
+    "\nبررسی کنید",
+    "\n6 ساعت پیش",
+    "\n6 ساعت قبل",
+    "\n6 ساعت پیش",
+    "\n6 ساعت قبل",
+    "\ngreptile-apps[bot]",
+    "\nدر 27 دسامبر 2026",
+    "\nرد شدن از نام ردیابی اشتباه است",
+    "\nبحث جهش خوانندگان را به آن سوق می دهد",
+    "\n، اما",
+    "\nاین تصمیمات را در",
+    "\n.از نام واقعی استفاده کنید تا نگهبانی که تغییرات خواهر و برادر را بررسی می کند بتواند کد مربوطه را پیدا کند.",
+    "\nپیشنهاد تغییر",
+    "\nگره در هر متن گره (",
+    "\n)، یک گره کوتاه بدون تغییر به دلیل گره خواهر یا برادر پرش شد",
+    "\nskippedTextNodes",
+    "\nگره در هر متن گره (",
+    "\n)، یک گره کوتاه بدون تغییر به دلیل گره خواهر یا برادر پرش شد",
+    "\nازSameLanguage صرف نظر کرد",
+    "\nاین پیشنهاد نمی تواند اعمال شود زیرا درخواست کشش بسته شده است.",
+    "\n27 دسامبر 2026، ساعت 7:04 بعد از ظهر به وقت GMT+0"
+  ]
+}

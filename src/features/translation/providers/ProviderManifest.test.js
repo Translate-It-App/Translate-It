@@ -16,6 +16,29 @@ describe('provider manifest categories', () => {
     expect(findProviderById(ProviderRegistryIds.EDGE).supportsPageParallelExecution).toBe(true);
   });
 
+  it('registers Google Advanced as a free translation provider without Dictionary capability', () => {
+    const advanced = findProviderById(ProviderRegistryIds.GOOGLE_ADVANCED);
+    expect(advanced).toMatchObject({
+      name: 'GoogleTranslateAdvanced',
+      displayName: 'Google Translate (Advanced)',
+      category: ProviderCategories.FREE,
+      icon: 'google-advanced.png',
+      needsApiKey: false,
+      supportsPageParallelExecution: true,
+      features: expect.arrayContaining(['translation', 'text', 'autoDetect', 'bulk', 'bilingual', 'subtitle']),
+    });
+    expect(advanced.features).not.toContain('dictionary');
+    expect(findProviderById(ProviderRegistryIds.GOOGLE).icon).toBe('google.png');
+    expect(findProviderById(ProviderRegistryIds.GOOGLE_V2).icon).toBe('google.png');
+    expect(findProviderById(ProviderRegistryIds.GOOGLE).features).toContain('dictionary');
+    expect(findProviderById(ProviderRegistryIds.GOOGLE_V2).features).toContain('dictionary');
+    expect(advanced.supportsPagePerItemAutoDetection).toBe(false);
+    for (const messages of [enMessages, faMessages, jaMessages]) {
+      expect(messages.provider_googleadvanced_title.message).toBeTruthy();
+      expect(messages.provider_googleadvanced_description.message).toBeTruthy();
+    }
+  });
+
   it('opts DeepL and Edge into Page per-item AUTO detection', () => {
     expect(findProviderById(ProviderRegistryIds.EDGE).supportsPagePerItemAutoDetection).toBe(true);
     expect(findProviderById(ProviderRegistryIds.DEEPL).supportsPagePerItemAutoDetection).toBe(true);

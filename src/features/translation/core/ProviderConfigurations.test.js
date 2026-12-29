@@ -22,6 +22,7 @@ describe('ProviderConfigurations optimization scaling', () => {
     for (const [providerId, canonicalName] of [
       ['deepl', 'DeepLTranslate'],
       ['googlev2', 'GoogleTranslateV2'],
+      ['googleadvanced', 'GoogleTranslateAdvanced'],
       ['edge', 'MicrosoftEdge'],
       ['bing', 'BingTranslate'],
       ['gemini', 'Gemini'],
@@ -34,6 +35,10 @@ describe('ProviderConfigurations optimization scaling', () => {
       expect(resolveKnownProviderConfiguration(canonicalName))
         .toBe(PROVIDER_CONFIGURATIONS[canonicalName]);
     }
+  });
+
+  it('keeps Google Advanced out of Dictionary capability', () => {
+    expect(PROVIDER_CONFIGURATIONS.GoogleTranslateAdvanced.features.supportsDictionary).toBe(false);
   });
 
   it('returns null for unknown or invalid providers while keeping getProviderConfiguration fallback', () => {
@@ -77,6 +82,26 @@ describe('ProviderConfigurations optimization scaling', () => {
         .toEqual(PROVIDER_CONFIGURATIONS[providerName].rateLimit.adaptiveBackoff);
       expect(configs[2].errorHandling).toBe(PROVIDER_CONFIGURATIONS[providerName].errorHandling);
     }
+  });
+
+  it('applies the approved Google Advanced batching matrix at every optimization level', () => {
+    const expected = [
+      [1, 7500, 60, 225],
+      [2, 6000, 48, 180],
+      [6, 5000, 40, 150],
+      [7, 4000, 32, 120],
+      [8, 3000, 24, 120],
+    ];
+    for (const [index, level] of [1, 2, 3, 4, 5].entries()) {
+      const config = getProviderConfiguration('GoogleTranslateAdvanced', level);
+      expect([
+        config.rateLimit.maxConcurrent,
+        config.batching.characterLimit,
+        config.batching.optimalSize,
+        config.batching.maxChunksPerBatch,
+      ]).toEqual(expected[index]);
+    }
+    expect(PROVIDER_CONFIGURATIONS.GoogleTranslateAdvanced.batching.delimiter).toBe('\n[[---]]\n');
   });
 
   it('uses the shared Google concurrency curve while preserving Yandex batching and request policy', () => {

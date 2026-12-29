@@ -1,0 +1,59 @@
+{
+  "rpc": "MkEWBc",
+  "payload": [
+    ["baNGk"],
+    [
+      [
+        [
+          [
+            null,
+            null,
+            null,
+            null,
+            null,
+            [
+              ["banque", null, null, null, null, null, "bank", 1]
+            ],
+            null,
+            null,
+            null,
+            [
+              [1],
+              ["bank"],
+              [["voler avec de petites sommes d'argent en "], ["banque", true]],
+              [["flying with small amounts of "], ["bank", true]],
+              "la",
+              null,
+              1
+            ]
+          ]
+        ],
+        "fr",
+        1,
+        "en",
+        ["bank", "en", "fr", true, null, 1]
+      ]
+    ],
+    "en",
+    ["bank", [[null, [
+      ["a financial establishment.", "I paid money into my bank", true],
+      ["a financial institution that makes loans.", "I paid money straight into my bank", true]
+    ]], [null, [["to deposit money.", "I banked the check", true]]], null, 1]],
+    null,
+    null,
+    [
+      [
+        [null, null, null, null, null, [["banque", null, null, null, null, null, "bank"]], null, null, null, [[1], ["bank"], null, null, "la", null, 1]],
+        "fr", 1, "en", ["bank", "en", "fr", true, null, 1]
+      ],
+      [
+        [null, null, null, null, null, [["rive", null, null, null, null, null, "bank"]], null, null, null, [[1], ["bank", "shore"], null, null, "la", null, 1]],
+        "fr", 1, "en", ["bank", "en", "fr", true, null, 1]
+      ],
+      [
+        [null, null, null, null, null, [["banc", null, null, null, null, null, "bank"]], null, null, null, [[1], ["bank"], null, null, "le", null, 1]],
+        "fr", 1, "en", ["bank", "en", "fr", true, null, 1]
+      ]
+    ]
+  ]
+}

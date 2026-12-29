@@ -1,0 +1,14 @@
+{
+  "source": "philosophy. Designed to stay lightweight during everyday browsing, it brings text, page, document, image, subtitle, and live-audio translation into one extension across desktop, touch, and mobile environments.",
+  "rows": [
+    {
+      "source": "philosophy.",
+      "translated": "\nفلسفه"
+    },
+    {
+      "source": "Designed to stay lightweight during everyday browsing, it brings text, page, document, image, subtitle, and live-audio translation into one extension across desktop, touch, and mobile environments.",
+      "translated": "طراحی شده برای سبک ماندن در طول مرور روزمره، متن، صفحه، سند، تصویر، زیرنویس و ترجمه صوتی زنده را در یک برنامه افزودنی در محیط‌های دسکتاپ، لمسی و تلفن همراه آورده است."
+    }
+  ],
+  "expected": "\nفلسفه طراحی شده برای سبک ماندن در طول مرور روزمره، متن، صفحه، سند، تصویر، زیرنویس و ترجمه صوتی زنده را در یک برنامه افزودنی در محیط‌های دسکتاپ، لمسی و تلفن همراه آورده است."
+}

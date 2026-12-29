@@ -185,6 +185,12 @@
   "provider_googlev2_description": {
     "message": "نسخه پایدار گوگل ترنسلیت با استفاده از توکن‌های امنیتی و شبیه‌سازی دقیق مرورگر. مناسب برای متن‌های طولانی. بدون نیاز به کلید API."
   },
+  "provider_googleadvanced_title": {
+    "message": "مترجم گوگل (پیشرفته)"
+  },
+  "provider_googleadvanced_description": {
+    "message": "حالت پیشرفته مترجم گوگل مبتنی بر جمینای، طراحی‌شده برای ترجمه‌های طبیعی‌تر با درک بهتر بافت متن، اصطلاحات و لحن. بدون نیاز به کلید API."
+  },
   "provider_yandex_title": {
     "message": "مترجم یاندکس"
   },

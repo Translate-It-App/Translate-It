@@ -798,6 +798,23 @@ describe('ProviderSelector provider list contract', () => {
     }
   })
 
+  it('excludes Google Advanced from a Dictionary capability selector', async () => {
+    registry.providers[0].features.push('dictionary')
+    registry.providers.push(
+      { id: 'googleadvanced', name: 'Google Advanced', category: 'FREE', icon: 'advanced.svg', supported: true, features: ['translation', 'bulk'] },
+    )
+    const { wrapper, container } = await attachSelector({ mode: 'button', modelValue: 'googlev2', requiredFeature: 'dictionary' })
+    try {
+      await wrapper.find('.ti-provider-button').trigger('click')
+      const dictionaryProviders = wrapper.findAll('.ti-dropdown-item').map(item => item.text().trim())
+      expect(dictionaryProviders).toContain('Google')
+      expect(dictionaryProviders).not.toContain('Google Advanced')
+    } finally {
+      wrapper.unmount()
+      container.remove()
+    }
+  })
+
   it('applies debug, hidden, configured, feature, and default filters before displaying providers', async () => {
     registry.providers.push({ id: 'mock', name: 'Mock', category: 'local', icon: 'mock.svg', supported: true, features: ['translation'] })
     settingsStore.settings.HIDDEN_PROVIDERS = ['deepl']

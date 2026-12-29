@@ -453,6 +453,47 @@ export const PROVIDER_CONFIGURATIONS = {
     }
   },
 
+  GoogleTranslateAdvanced: {
+    queueRetryPolicy: {
+      maxExecutions: {
+        [ErrorTypes.RATE_LIMIT_REACHED]: 3,
+      },
+    },
+    rateLimit: {
+      maxConcurrent: 6,
+      delayBetweenRequests: 0,
+      adaptiveBackoff: {
+        enabled: true,
+        baseMultiplier: 1.5,
+        maxDelay: 20000,
+        resetAfterSuccess: 2
+      }
+    },
+    batching: {
+      strategy: 'character_limit',
+      characterLimit: 5000,
+      optimalSize: 40,
+      maxChunksPerBatch: 150,
+      delimiter: DEFAULT_TEXT_DELIMITER
+    },
+    streaming: {
+      enabled: true,
+      chunkSize: 'character_based',
+      realTimeUpdates: true
+    },
+    errorHandling: {
+      quotaTypes: ['requests_per_minute', 'rate_limit'],
+      enableCircuitBreaker: true
+    },
+    features: {
+      supportsTranslation: true,
+      supportsBatchRequests: true,
+      supportsThinking: false,
+      reliableJsonMode: false,
+      supportsDictionary: false
+    }
+  },
+
   // Yandex Translate - Free translation service settings
   YandexTranslate: {
     queueRetryPolicy: {
@@ -850,6 +891,9 @@ const PROVIDER_NAME_MAPPING = {
   'google-translate': ProviderNames.GOOGLE_TRANSLATE,
   'googletranslatev2': ProviderNames.GOOGLE_TRANSLATE_V2,
   'googlev2': ProviderNames.GOOGLE_TRANSLATE_V2,
+  'googleadvanced': ProviderNames.GOOGLE_TRANSLATE_ADVANCED,
+  'google-advanced': ProviderNames.GOOGLE_TRANSLATE_ADVANCED,
+  'googletranslateadvanced': ProviderNames.GOOGLE_TRANSLATE_ADVANCED,
   'google-v2': ProviderNames.GOOGLE_TRANSLATE_V2,
   'google-robust': ProviderNames.GOOGLE_TRANSLATE_V2,
   'yandextranslate': ProviderNames.YANDEX_TRANSLATE,
@@ -941,6 +985,7 @@ function applyOptimizationLevel(config, level) {
   const scaleConcurrentLimit = (baseConcurrent, levelValue, isModeOverride = false) => {
     if ((config === PROVIDER_CONFIGURATIONS.GoogleTranslate
       || config === PROVIDER_CONFIGURATIONS.GoogleTranslateV2
+      || config === PROVIDER_CONFIGURATIONS.GoogleTranslateAdvanced
       || config === PROVIDER_CONFIGURATIONS.YandexTranslate)
       && !isModeOverride) {
       return { 1: 1, 2: 2, 3: 6, 4: 7, 5: 8 }[levelValue];
@@ -1034,7 +1079,6 @@ function applyOptimizationLevel(config, level) {
       result.batching.optimalSize = Math.max(15, Math.round(config.batching.optimalSize * multiplier));
     }
   }
-
   // 3. Scale Mode Overrides (if present) - Ensures Select Element speed scales with optimization level
   // Scale rateLimit.modeOverrides
   if (config.rateLimit.modeOverrides) {
