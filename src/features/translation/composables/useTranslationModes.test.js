@@ -24,6 +24,7 @@ vi.mock('webextension-polyfill', () => ({
         addListener: vi.fn((listener) => mocks.messageListeners.add(listener)),
         removeListener: vi.fn((listener) => mocks.messageListeners.delete(listener)),
       },
+      getURL: (path) => path,
     },
     tabs: {
       onActivated: {
@@ -32,6 +33,7 @@ vi.mock('webextension-polyfill', () => ({
       },
       query: vi.fn().mockResolvedValue([{ id: 1, windowId: 10 }]),
     },
+    notifications: { create: vi.fn() },
   },
 }));
 
@@ -74,9 +76,7 @@ vi.mock('@/shared/messaging/core/MessageHandler.js', () => ({
 
 vi.mock('@/shared/error-management/ErrorMatcher.js', () => ({ matchErrorToType: vi.fn(() => 'UNKNOWN') }));
 vi.mock('@/shared/error-management/ErrorTypes.js', () => ({ ErrorTypes: {} }));
-vi.mock('@/features/element-selection/utils/activationError.js', () => ({
-  getSelectElementActivationErrorMessage: vi.fn(() => Promise.resolve('Could not activate Select Element mode.')),
-}));
+vi.mock('@/utils/i18n/i18n.js', () => ({ getTranslationString: vi.fn(async () => undefined) }));
 
 const mountedApps = new Set();
 let originalTabs;
@@ -560,7 +560,7 @@ describe('useTranslationModes', () => {
     expect(mocks.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       action: MessageActions.ACTIVATE_SELECT_ELEMENT_MODE,
       data: expect.objectContaining({ provider: 'google' }),
-    }));
+    }), { returnFailureResponse: true });
 
     browser.tabs.query.mockResolvedValueOnce([{ id: 42, windowId: 10 }]);
     expect(await composable.deactivateSelectMode()).toBe(true);
@@ -627,7 +627,35 @@ describe('useTranslationModes', () => {
     mocks.sendMessage.mockResolvedValue({ success: false, message: 'Restricted page' });
 
     expect(await composable.activateSelectMode()).toBe(false);
-    expect(composable.error.value).toBe('Restricted page');
+    expect(composable.error.value).toBe('Could not activate Select Element mode.');
+  });
+
+  it.each([
+    ['popup', 'toggleSelectElement', 'is refused', () => {
+      mocks.sendMessage.mockResolvedValue({ success: false, isRestrictedPage: true });
+    }],
+    ['sidepanel', 'activateSelectMode', 'is refused', () => {
+      mocks.sendMessage.mockResolvedValue({ success: false, isRestrictedPage: true });
+    }],
+    ['sidepanel', 'activateSelectMode', 'gets no reply', () => {
+      mocks.sendMessage.mockRejectedValue(new Error('Operation timed out'));
+    }],
+  ])('notifies once when the %s %s request %s', async (environment, method, _reason, fail) => {
+    mocks.environment = environment;
+    const [composable] = withSetup(useSelectElementTranslation);
+    await flushMicrotasks();
+    fail();
+
+    expect(await composable[method]()).toBe(false);
+    expect(browser.notifications.create).toHaveBeenCalledOnce();
+  });
+
+  it('does not notify when activation succeeds', async () => {
+    const [composable] = withSetup(useSelectElementTranslation);
+    mocks.sendMessage.mockResolvedValue({ success: true, activated: true });
+
+    expect(await composable.activateSelectMode()).toBe(true);
+    expect(browser.notifications.create).not.toHaveBeenCalled();
   });
 
   it('uses a safe fallback for a technical activation error', async () => {

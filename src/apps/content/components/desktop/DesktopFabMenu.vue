@@ -497,6 +497,7 @@ import {
 import { pageEventBus } from "@/core/PageEventBus.js";
 import { useTTSSmart } from "@/features/tts/composables/useTTSSmart.js";
 import { useErrorHandler } from "@/composables/shared/useErrorHandler.js";
+import { getSelectElementActivationFailure } from "@/features/element-selection/utils/activationError.js";
 import { useMouseHoverToggle } from "@/features/mouse-hover/composables/useMouseHoverToggle.js";
 import useFabSelection from "@/apps/content/composables/useFabSelection.js";
 import ExclusionChecker from "@/features/exclusion/core/ExclusionChecker.js";
@@ -1209,11 +1210,12 @@ const menuItems = computed(() => {
       disabled: !isSelectElementSupported.value,
       closeMenu: true,
       action: async () => {
+        let result;
         try {
-          await sendMessage({
+          result = await sendMessage({
             action: MessageActions.ACTIVATE_SELECT_ELEMENT_MODE,
             data: { provider },
-          });
+          }, { returnFailureResponse: true });
         } catch (err) {
           if (ExtensionContextManager.isContextError(err)) {
             ExtensionContextManager.handleContextError(
@@ -1221,12 +1223,13 @@ const menuItems = computed(() => {
               "desktop-fab:select-element",
               { notifyUser: true },
             );
-          } else {
-            await handleError(err, {
-              context: "desktop-fab:select-element",
-              showToast: true,
-            });
+            return;
           }
+          logger.error("Select Element activation failed:", err);
+        }
+        const failure = await getSelectElementActivationFailure(result);
+        if (failure) {
+          await handleError(failure, "desktop-fab:select-element", { showToast: true });
         }
       },
     });

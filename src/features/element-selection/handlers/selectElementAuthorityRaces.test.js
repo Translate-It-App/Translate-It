@@ -86,6 +86,9 @@ import { handleSelectElementFrameReady } from './handleSelectElementFrameReady.j
 import { checkUrlExclusionAsync } from '@/features/exclusion/utils/exclusion-utils.js';
 import { revokeManualPageAuthority } from '@/core/background/handlers/page-translation/handlePageTranslation.js';
 
+const commitNavigation = browser.webNavigation.onCommitted.addListener.mock.calls[0][0];
+const removeTab = browser.tabs.onRemoved.addListener.mock.calls[0][0];
+
 function establishActiveSession(tabId, frameId, documentId) {
   const generation = createActivationGeneration(tabId);
   const token = getActivationAttemptToken(tabId);
@@ -592,5 +595,96 @@ describe('Select Element authority races', () => {
 
     expect(result).toMatchObject({ success: false });
     expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+  });
+
+  describe('activation that loses its attempt', () => {
+    const TAB_ID = 122;
+    const request = { data: { tabId: TAB_ID, active: true } };
+    const cleaned = { success: true, cleanupCompleted: true, activated: false };
+    const confirmed = ({ data }) => ({
+      success: true,
+      activated: true,
+      activationGeneration: data.activationGeneration,
+      activationEpoch: data.activationEpoch,
+    });
+    const refusals = {
+      'a stale refusal': () => ({ success: false, activated: false, staleGeneration: true }),
+      'a false reply': () => false,
+      'a structured error': () => ({ success: false, activated: false, error: 'Feature blocked on this page' }),
+      'no receiver': () => { throw new Error('Receiving end does not exist'); },
+    };
+    const moments = ['older attempt cleanup', 'frame listing', 'authority revocation', 'a confirmed reply', ...Object.keys(refusals)];
+
+    // Runs one activation and lets `event` happen once, at the given moment.
+    const activateDuring = async (moment, event) => {
+      let pending = true;
+      const at = async (name) => {
+        if (!pending || name !== moment) return false;
+        pending = false;
+        await event();
+        return true;
+      };
+      if (moment === 'older attempt cleanup') {
+        recordActivationAttemptFrames(TAB_ID, createActivationGeneration(TAB_ID), [0]);
+      }
+      browser.webNavigation.getAllFrames.mockImplementation(async () => {
+        await at('frame listing');
+        return [{ frameId: 0, documentId: 'top-1' }];
+      });
+      revokeManualPageAuthority.mockImplementation(async () => {
+        await at('authority revocation');
+        return true;
+      });
+      browser.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+        if (message.action !== 'activateSelectElementMode') {
+          await at('older attempt cleanup');
+          return cleaned;
+        }
+        if (moment in refusals && await at(moment)) return refusals[moment]();
+        await at('a confirmed reply');
+        return confirmed(message);
+      });
+      const result = await handleActivateSelectElementMode(request, {});
+      expect(pending).toBe(false);
+      return result;
+    };
+
+    beforeEach(() => {
+      clearStateForTab(TAB_ID);
+      clearTabParticipants(TAB_ID);
+    });
+
+    it.each(moments)('is superseded by a newer request during %s', async (moment) => {
+      let newer;
+      const result = await activateDuring(moment, async () => {
+        newer = await handleActivateSelectElementMode(request, {});
+      });
+
+      expect(result).toMatchObject({ success: false, superseded: true });
+      expect(newer.success).toBe(true);
+    });
+
+    it.each(moments)('is superseded by a deactivation during %s', async (moment) => {
+      const result = await activateDuring(moment, () => handleDeactivateSelectElementMode(request, {}));
+
+      expect(result).toMatchObject({ success: false, superseded: true });
+    });
+
+    it.each(moments)('is not superseded by an iframe navigation during %s', async (moment) => {
+      const result = await activateDuring(moment, () => commitNavigation({ tabId: TAB_ID, frameId: 5, documentId: 'ad-2' }));
+
+      expect(result).toMatchObject({ success: false, superseded: false });
+      expect(getStateForTab(TAB_ID).active).toBe(false);
+    });
+
+    it.each([
+      ['an iframe navigation without a document id', () => commitNavigation({ tabId: TAB_ID, frameId: 5 })],
+      ['a top frame navigation', () => commitNavigation({ tabId: TAB_ID, frameId: 0, documentId: 'top-2' })],
+      ['a closed tab', () => removeTab(TAB_ID)],
+    ])('is not superseded by %s', async (_name, event) => {
+      const result = await activateDuring('a confirmed reply', event);
+
+      expect(result).toMatchObject({ success: false, superseded: false });
+    });
   });
 });

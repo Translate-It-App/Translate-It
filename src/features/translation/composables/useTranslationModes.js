@@ -10,7 +10,10 @@ import { LOG_COMPONENTS } from '@/shared/logging/logConstants.js';
 import { createMessageHandler } from '@/shared/messaging/core/MessageHandler.js';
 import { matchErrorToType } from '@/shared/error-management/ErrorMatcher.js';
 import { ErrorTypes } from '@/shared/error-management/ErrorTypes.js';
-import { getSelectElementActivationErrorMessage } from '@/features/element-selection/utils/activationError.js';
+import {
+  getSelectElementActivationErrorMessage,
+  notifySelectElementActivationFailure,
+} from '@/features/element-selection/utils/activationError.js';
 import { ENVIRONMENTS, getActiveEnvironment } from '@/core/contextCore.js';
 
 // Lazy logger to avoid TDZ ReferenceErrors when bundled
@@ -209,15 +212,14 @@ export function useSelectElementTranslation() {
           provider: options.provider, // اضافه کردن پرووایدر به پیام
           ...options 
         }
-      });
+      }, { returnFailureResponse: true });
       
       // Check if activation actually succeeded
       if (result === false || (result && result.success === false)) {
         // Handle graceful failures (e.g., restricted pages).
-        // The background script now provides a user-friendly message.
-        const errorMsg = (result && result.message) || "Failed to activate select element mode";
-        error.value = errorMsg;
-        logger.debug('Select mode activation failed:', { errorMsg, result });
+        error.value = await getSelectElementActivationErrorMessage();
+        logger.debug('Select mode activation failed:', { result });
+        await notifySelectElementActivationFailure(result);
         return false;
       }
       
@@ -240,6 +242,7 @@ export function useSelectElementTranslation() {
       } else {
         logger.error('Error activating select mode:', err);
       }
+      await notifySelectElementActivationFailure();
       return false;
     } finally {
       isActivating.value = false;

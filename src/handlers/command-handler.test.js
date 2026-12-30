@@ -9,6 +9,8 @@ vi.mock('webextension-polyfill', () => ({
     tabs: {
       sendMessage: vi.fn(),
     },
+    notifications: { create: vi.fn() },
+    runtime: { getURL: (path) => path },
   },
 }));
 
@@ -22,6 +24,10 @@ vi.mock('@/core/background/handlers/lazy/handleElementSelectionLazy.js', () => (
 
 vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => ({
   sendMessage: vi.fn(),
+}));
+
+vi.mock('@/utils/i18n/i18n.js', () => ({
+  getTranslationString: vi.fn(async () => undefined),
 }));
 
 vi.mock('@/shared/logging/logger.js', () => ({
@@ -76,5 +82,50 @@ describe('command-handler Select Element activation', () => {
     expect(injectContentScriptsForTab).toHaveBeenCalledWith(42);
     expect(handleActivateSelectElementModeLazy).toHaveBeenCalledTimes(2);
     expect(browser.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(browser.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a superseded activation', async () => {
+    handleActivateSelectElementModeLazy.mockResolvedValueOnce({
+      success: false,
+      message: 'Failed to communicate with tab - try refreshing the page',
+      superseded: true,
+    });
+
+    await expect(handleCommandEvent('select_element', {
+      id: 42,
+      url: 'https://example.com',
+    })).resolves.toBe(false);
+
+    expect(injectContentScriptsForTab).not.toHaveBeenCalled();
+    expect(handleActivateSelectElementModeLazy).toHaveBeenCalledOnce();
+    expect(browser.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it('notifies once when the shortcut cannot activate on a restricted page', async () => {
+    handleActivateSelectElementModeLazy.mockResolvedValue({ success: false, isRestrictedPage: true });
+
+    await expect(handleCommandEvent('SELECT-ELEMENT-COMMAND', {
+      id: 42,
+      url: 'chrome://settings',
+    })).resolves.toBe(false);
+
+    expect(browser.notifications.create).toHaveBeenCalledOnce();
+  });
+
+  it('notifies once when the page refuses content-script injection', async () => {
+    handleActivateSelectElementModeLazy.mockResolvedValue({
+      success: false,
+      message: 'Failed to communicate with tab - try refreshing the page',
+    });
+    injectContentScriptsForTab.mockRejectedValueOnce(new Error('The extensions gallery cannot be scripted.'));
+
+    await expect(handleCommandEvent('SELECT-ELEMENT-COMMAND', {
+      id: 42,
+      url: 'https://chromewebstore.google.com/',
+    })).resolves.toBe(false);
+
+    expect(handleActivateSelectElementModeLazy).toHaveBeenCalledOnce();
+    expect(browser.notifications.create).toHaveBeenCalledOnce();
   });
 });

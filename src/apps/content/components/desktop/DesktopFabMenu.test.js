@@ -128,6 +128,10 @@ vi.mock('@/composables/shared/useUnifiedI18n', () => ({
   useUnifiedI18n: () => ({ t: (key) => mocks.translations[key] ?? key }),
 }));
 
+vi.mock('@/utils/i18n/i18n.js', () => ({
+  getTranslationString: vi.fn(async () => undefined),
+}));
+
 vi.mock('@/shared/messaging/core/UnifiedMessaging.js', () => ({
   sendMessage: mocks.sendMessage,
   sendRegularMessage: mocks.sendRegularMessage,
@@ -396,6 +400,41 @@ describe('DesktopFabMenu page command transport', () => {
 
     expect(wrapper.vm.menuItems.find(item => item.id === 'translate_page').disabled).toBe(true);
     expect(wrapper.vm.menuItems.find(item => item.id === 'select_element').disabled).toBe(true);
+  });
+
+  it.each([
+    ['is refused', () => mocks.sendMessage.mockResolvedValueOnce({ success: false, isRestrictedPage: true })],
+    ['gets no reply', () => mocks.sendMessage.mockRejectedValueOnce(new Error('Operation timed out'))],
+  ])('shows one safe error when Select Element activation %s', async (_reason, fail) => {
+    fail();
+    const wrapper = mount(DesktopFabMenu);
+
+    await wrapper.vm.menuItems.find(item => item.id === 'select_element').action();
+
+    expect(mocks.sendMessage).toHaveBeenCalledWith({
+      action: MessageActions.ACTIVATE_SELECT_ELEMENT_MODE,
+      data: { provider: 'google' },
+    }, { returnFailureResponse: true });
+    expect(mocks.handleError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: 'Could not activate Select Element mode.',
+        type: 'SELECT_ELEMENT',
+      }),
+      'desktop-fab:select-element',
+      { showToast: true },
+    );
+  });
+
+  it.each([
+    ['succeeds', { success: true, activated: true }],
+    ['is superseded', { success: false, superseded: true }],
+  ])('shows no error when Select Element activation %s', async (_reason, response) => {
+    mocks.sendMessage.mockResolvedValueOnce(response);
+    const wrapper = mount(DesktopFabMenu);
+
+    await wrapper.vm.menuItems.find(item => item.id === 'select_element').action();
+
+    expect(mocks.handleError).not.toHaveBeenCalled();
   });
 
   it('notifies for a context invalidation from explicit Select Element activation', async () => {

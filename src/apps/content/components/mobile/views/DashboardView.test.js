@@ -309,6 +309,7 @@ describe('DashboardView page command transport', () => {
       'mobile-dashboard:select-element',
       { notifyUser: true },
     );
+    expect(mocks.handleError).not.toHaveBeenCalled();
   });
 
   it('notifies a page action context error and closes the sheet once', async () => {
@@ -363,7 +364,41 @@ describe('DashboardView page command transport', () => {
     expect(mocks.sendMessage).toHaveBeenCalledWith({
       action: MessageActions.ACTIVATE_SELECT_ELEMENT_MODE,
       data: { provider: 'edge' },
-    });
+    }, { returnFailureResponse: true });
+  });
+
+  it.each([
+    ['is refused', () => mocks.sendMessage.mockResolvedValueOnce({ success: false, isRestrictedPage: true })],
+    ['gets no reply', () => mocks.sendMessage.mockRejectedValueOnce(new Error('Operation timed out'))],
+  ])('shows one safe error when Select Element activation %s', async (_reason, fail) => {
+    fail();
+    const wrapper = mount(DashboardView);
+
+    await wrapper.findAll('.ti-m-action-btn')[1].trigger('click');
+    await flushPromises();
+
+    expect(mocks.mobileStore.closeSheet).toHaveBeenCalledOnce();
+    expect(mocks.handleError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: 'Could not activate Select Element mode.',
+        type: 'SELECT_ELEMENT',
+      }),
+      'mobile-dashboard:select-element',
+      { showToast: true },
+    );
+  });
+
+  it.each([
+    ['succeeds', { success: true, activated: true }],
+    ['is superseded', { success: false, superseded: true }],
+  ])('shows no error when Select Element activation %s', async (_reason, response) => {
+    mocks.sendMessage.mockResolvedValueOnce(response);
+    const wrapper = mount(DashboardView);
+
+    await wrapper.findAll('.ti-m-action-btn')[1].trigger('click');
+    await flushPromises();
+
+    expect(mocks.handleError).not.toHaveBeenCalled();
   });
 
   it('rejects an unsupported mode provider using shared validation', async () => {

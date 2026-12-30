@@ -22,6 +22,8 @@ const selectElementParticipantsByTab = new Map(); // tabId -> Map<frameId, { gen
  // Latest accepted generation; older frame ownership may remain during reactivation.
 const currentGenerationByTab = new Map();
 const nextActivationGenerationByTab = new Map();
+// Latest generation requested before the last deactivation.
+const deactivatedGenerationByTab = new Map();
 const activationAttemptsByTab = new Map();
 const currentActivationAttemptByTab = new Map();
 // Legacy activation ACKs cannot establish authority but must remain cleanable.
@@ -100,6 +102,7 @@ const selectElementDeactivationPendingByTab = new Map();
 function markDeactivationPending(tabId) {
   if (!Number.isInteger(tabId)) return;
   selectElementDeactivationPendingByTab.set(tabId, true);
+  deactivatedGenerationByTab.set(tabId, nextActivationGenerationByTab.get(tabId));
 }
 function isDeactivationPending(tabId) {
   return selectElementDeactivationPendingByTab.get(tabId) === true;
@@ -177,6 +180,13 @@ function getActivationAttemptToken(tabId) {
 function isActivationAttemptCurrent(tabId, generation, token) {
   const attempt = currentActivationAttemptByTab.get(tabId);
   return attempt?.generation === generation && attempt.token === token;
+}
+
+// True only when a newer request or a deactivation followed. A navigation also
+// drops the attempt, but nothing replaces it then.
+function isActivationAttemptSuperseded(tabId, generation) {
+  return nextActivationGenerationByTab.get(tabId) > generation
+    || deactivatedGenerationByTab.get(tabId) >= generation;
 }
 
 function recordActivationAttemptFrames(tabId, generation, frameIds, frameDocumentIds = null) {
@@ -556,6 +566,7 @@ function clearTabParticipants(tabId) {
   clearParticipants(tabId);
   currentGenerationByTab.delete(tabId);
   nextActivationGenerationByTab.delete(tabId);
+  deactivatedGenerationByTab.delete(tabId);
   invalidateActivationAttempts(tabId);
   invalidateRetainedSessionRecovery(tabId);
   clearCompatibilityFrames(tabId);
@@ -1157,6 +1168,7 @@ export {
   getActivationEpoch,
   getActivationAttemptToken,
   isActivationAttemptCurrent,
+  isActivationAttemptSuperseded,
   recordActivationAttemptFrames,
   invalidateOlderActivationAttempts,
   invalidateActivationAttempts,
