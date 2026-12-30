@@ -85,6 +85,23 @@ describe('command-handler Select Element activation', () => {
     expect(browser.notifications.create).not.toHaveBeenCalled();
   });
 
+  it('does not retry a superseded activation', async () => {
+    handleActivateSelectElementModeLazy.mockResolvedValueOnce({
+      success: false,
+      message: 'Failed to communicate with tab - try refreshing the page',
+      superseded: true,
+    });
+
+    await expect(handleCommandEvent('select_element', {
+      id: 42,
+      url: 'https://example.com',
+    })).resolves.toBe(false);
+
+    expect(injectContentScriptsForTab).not.toHaveBeenCalled();
+    expect(handleActivateSelectElementModeLazy).toHaveBeenCalledOnce();
+    expect(browser.notifications.create).not.toHaveBeenCalled();
+  });
+
   it('notifies once when the shortcut cannot activate on a restricted page', async () => {
     handleActivateSelectElementModeLazy.mockResolvedValue({ success: false, isRestrictedPage: true });
 

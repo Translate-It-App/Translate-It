@@ -107,6 +107,7 @@ async function handleSelectElementCommand(tab) {
 
     if (
       result?.success === false
+      && !result.superseded
       && result.message === "Failed to communicate with tab - try refreshing the page"
     ) {
       logger.debug(
