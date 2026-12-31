@@ -282,7 +282,9 @@ watch(aiapiNetworkApiKey, (apiKey) => {
   }, 400)
 }, { flush: 'sync' })
 
+let panelClosed = false
 onBeforeUnmount(() => {
+  panelClosed = true
   clearTimeout(discoveryTimer)
   discoveryRequestId++
   activeController?.abort()
@@ -336,8 +338,8 @@ const testKeys = async (providerId) => {
       }
     )
 
-    // The keys were edited during the test, so the result no longer applies
-    if (testedKeys !== aiapiNetworkApiKey.value) return
+    // The keys were edited or the panel was closed during the test, so the result no longer applies
+    if (panelClosed || testedKeys !== aiapiNetworkApiKey.value) return
 
     // Store messageKey and params for reactive translation in ApiKeyInput
     testResult.value = {

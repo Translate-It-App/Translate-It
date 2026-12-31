@@ -521,6 +521,20 @@ describe('AiapiNetworkApiSettings model catalog', () => {
     wrapper.unmount()
   })
 
+  it('ignores a key test that finishes after the panel closes', async () => {
+    mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY = 'key-one\nkey-two'
+    mocks.fetchModels.mockResolvedValue([])
+    const pending = deferred()
+    ApiKeyManager.testKeysDirect.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(AiapiNetworkApiSettings)
+    await flushPromises()
+    wrapper.getComponent('[data-test="api-key"]').vm.$emit('test', 'aiapi_network')
+    wrapper.unmount()
+    pending.resolve({ allInvalid: false, messageKey: 'ok', params: {}, reorderedString: 'key-two\nkey-one' })
+    await flushPromises()
+    expect(mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY).toBe('key-one\nkey-two')
+  })
+
   it('stores the reordered keys when they were not edited during the test', async () => {
     mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY = 'key-one\nkey-two'
     mocks.fetchModels.mockResolvedValue([])
