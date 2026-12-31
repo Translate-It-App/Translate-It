@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import AiapiNetworkApiSettings from './AiapiNetworkApiSettings.vue'
+import BaseInput from '@/components/base/BaseInput.vue'
+import { ApiKeyManager } from '@/features/translation/providers/ApiKeyManager.js'
 
 const mocks = vi.hoisted(() => ({
   settingsStore: null,
@@ -482,6 +484,61 @@ describe('AiapiNetworkApiSettings model catalog', () => {
     expect(select.element.value).toBe('curated/model-two')
     const ids = wrapper.findAll('[id]').map(element => element.attributes('id'))
     expect(ids).toHaveLength(new Set(ids).size)
+    wrapper.unmount()
+  })
+
+  it('keeps Custom chosen before the first key when discovery succeeds', async () => {
+    mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY = ''
+    mocks.fetchModels.mockResolvedValue([{ value: 'curated/model-one', name: 'Curated One' }])
+    const wrapper = mount(AiapiNetworkApiSettings)
+    await flushPromises()
+    await wrapper.get('.model-select').setValue('custom')
+    await wrapper.get('[data-test="api-key"]').setValue('first-key')
+    vi.advanceTimersByTime(400)
+    await flushPromises()
+    expect(mocks.fetchModels).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.model-select').element.value).toBe('custom')
+    expect(wrapper.find('[placeholder="aiapi_network_custom_model_placeholder"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['edited', 'key-two\nkey-three'],
+    ['cleared', ''],
+  ])('ignores a key test when the keys are %s before it finishes', async (_, edited) => {
+    mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY = 'key-one\nkey-two'
+    mocks.fetchModels.mockResolvedValue([])
+    const pending = deferred()
+    ApiKeyManager.testKeysDirect.mockReturnValueOnce(pending.promise)
+    const wrapper = mount(AiapiNetworkApiSettings)
+    await flushPromises()
+    const input = wrapper.getComponent('[data-test="api-key"]')
+    input.vm.$emit('test', 'aiapi_network')
+    await input.setValue(edited)
+    pending.resolve({ allInvalid: false, messageKey: 'ok', params: {}, reorderedString: 'key-two\nkey-one' })
+    await flushPromises()
+    expect(mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY).toBe(edited)
+    wrapper.unmount()
+  })
+
+  it('stores the reordered keys when they were not edited during the test', async () => {
+    mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY = 'key-one\nkey-two'
+    mocks.fetchModels.mockResolvedValue([])
+    ApiKeyManager.testKeysDirect.mockResolvedValueOnce({ allInvalid: false, messageKey: 'ok', params: {}, reorderedString: 'key-two\nkey-one' })
+    const wrapper = mount(AiapiNetworkApiSettings)
+    await flushPromises()
+    wrapper.getComponent('[data-test="api-key"]').vm.$emit('test', 'aiapi_network')
+    await flushPromises()
+    expect(mocks.settingsStore.settings.AIAPI_NETWORK_API_KEY).toBe('key-two\nkey-one')
+    wrapper.unmount()
+  })
+
+  it('names the Custom model input through its label prop', async () => {
+    mocks.fetchModels.mockResolvedValue([])
+    const wrapper = mount(AiapiNetworkApiSettings)
+    await wrapper.get('.model-select').setValue('custom')
+    const field = wrapper.findAllComponents(BaseInput).find(input => input.props('placeholder') === 'aiapi_network_custom_model_placeholder')
+    expect(field.props('label')).toBe('aiapi_network_custom_model_label')
     wrapper.unmount()
   })
 })

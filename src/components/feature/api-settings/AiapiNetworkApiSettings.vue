@@ -50,9 +50,9 @@
       v-if="selectedModelOption === 'custom'"
       class="setting-group vertical"
     >
-      <label>{{ t('aiapi_network_custom_model_label') || 'Custom Model Name' }}</label>
       <BaseInput
         v-model="aiapiNetworkCustomModel"
+        :label="t('aiapi_network_custom_model_label') || 'Custom Model Name'"
         :placeholder="t('aiapi_network_custom_model_placeholder') || 'Enter custom model name (e.g., deepseek-v4.1-flash)'"
         dir="ltr"
       />
@@ -136,6 +136,8 @@ let lastObservedModel = settingsStore.settings?.AIAPI_NETWORK_API_MODEL || CONFI
 let externalSelectionInteraction = -1
 let externalSelectionModel
 let localModelUpdate = false
+// Custom was picked in the dropdown, so a later model list must not undo it.
+let customChosen = false
 const updateModelLocally = (value) => {
   localModelUpdate = true
   settingsStore.updateSettingLocally('AIAPI_NETWORK_API_MODEL', value)
@@ -186,6 +188,7 @@ watch(() => settingsStore.settings?.AIAPI_NETWORK_API_MODEL || CONFIG.AIAPI_NETW
   lastObservedModel = model
   if (localModelUpdate) return
   selectionInteraction++
+  customChosen = false
   externalSelectionInteraction = selectionInteraction
   externalSelectionModel = model
   const isKnown = (CONFIG.AIAPI_NETWORK_MODELS || []).some(option => option.value === model && option.value !== 'custom')
@@ -201,6 +204,7 @@ const syncSavedSelection = (requestId, key, selectionAtStart) => {
     && externalSelectionModel === savedModel
   if (requestId !== discoveryRequestId
     || key !== aiapiNetworkApiKey.value
+    || customChosen
     || settingsStore.isSettingDirty('AIAPI_NETWORK_API_MODEL')
     || (selectionAtStart !== selectionInteraction && !isCurrentExternalSelection)
     || selectedModelOption.value !== 'custom') return
@@ -255,6 +259,7 @@ const catalogModelSelection = computed({
   set: (value) => {
     if (!value) return
     selectionInteraction++
+    customChosen = false
     selectedModelOption.value = value
     customModelVisible.value = false
     updateModelLocally(value)
@@ -288,6 +293,7 @@ const aiapiNetworkApiModel = computed({
   get: () => selectedModelOption.value,
   set: (value) => {
     selectionInteraction++
+    customChosen = value === 'custom'
     const wasCustom = selectedModelOption.value === 'custom'
     customModelVisible.value = value === 'custom' && wasCustom ? customModelVisible.value : false
     selectedModelOption.value = value;
@@ -314,7 +320,8 @@ const testingKeys = ref(false)
 const testResult = ref(null)
 
 const testKeys = async (providerId) => {
-  if (!aiapiNetworkApiKey.value.trim()) return
+  const testedKeys = aiapiNetworkApiKey.value
+  if (!testedKeys.trim()) return
 
   testingKeys.value = true
   testResult.value = null
@@ -322,12 +329,15 @@ const testKeys = async (providerId) => {
   try {
     // Test keys directly from textbox value, passing current Model context
     const result = await ApiKeyManager.testKeysDirect(
-      aiapiNetworkApiKey.value,
+      testedKeys,
       providerId,
       {
         apiModel: aiapiNetworkApiModel.value === 'custom' ? aiapiNetworkCustomModel.value : aiapiNetworkApiModel.value
       }
     )
+
+    // The keys were edited during the test, so the result no longer applies
+    if (testedKeys !== aiapiNetworkApiKey.value) return
 
     // Store messageKey and params for reactive translation in ApiKeyInput
     testResult.value = {
@@ -342,6 +352,7 @@ const testKeys = async (providerId) => {
       settingsStore.updateSettingLocally('AIAPI_NETWORK_API_KEY', result.reorderedString)
     }
   } catch (error) {
+    if (testedKeys !== aiapiNetworkApiKey.value) return
     testResult.value = {
       allInvalid: true,
       ...presentProviderSettingsError(error)
