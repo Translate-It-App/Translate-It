@@ -8,6 +8,7 @@ import pkg from '../../package.json' with { type: 'json' };
 import projectNaming from '../../scripts/shared/project-names.cjs'
 import buildOutputPaths from '../../scripts/shared/build-output-paths.cjs'
 import isProductionAsset from '../../scripts/shared/production-asset-filter.js'
+import copyPdfJsAssets from '../../scripts/shared/copy-pdfjs-assets.js'
 
 const { artifactPrefix } = projectNaming.getProjectNames(pkg.name)
 // Production and development builds write to separate directories so an
@@ -193,6 +194,10 @@ export default defineConfig({
           await fs.copy(tesseractSrc, tesseractDest, { filter: isProductionAsset });
           console.log('✅ Copied Tesseract assets to assets/ocr/');
         }
+
+        // Copy PDF.js decoders and character maps for the PDF Viewer
+        await copyPdfJsAssets(srcDir, outDir);
+        console.log('✅ Copied PDF.js assets to assets/pdfjs/');
         
         // Move HTML files to src/html/ directory and fix their paths
         const htmlFiles = [
