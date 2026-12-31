@@ -355,7 +355,7 @@ PDF workflow presentation architecture is defined by [ADR-011: Presentation Arch
    ├── Reset all state (pageMetrics, translationSummary, etc.)
    ├── pdfDocumentSession.openFile(file, viewerWidth)
     │   ├── Create object URL
-    │   ├── Load PDF via pdfjs-dist (useSystemFonts: true)
+    │   ├── Load PDF via pdfjs-dist (useSystemFonts: true, decoders and CMaps from assets/pdfjs/)
     │   ├── Compute document identity (fingerprint → SHA-256 fallback)
     │   ├── Build page metrics (dimensions, scale per page)
     │   │   └── First call caches natural (scale=1) viewports in

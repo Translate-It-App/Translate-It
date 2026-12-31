@@ -1,3 +1,4 @@
+import browser from 'webextension-polyfill'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url'
 
@@ -52,6 +53,8 @@ export async function loadPdfDocumentFromBuffer({ buffer }) {
       stopAtErrors: true,
       useSystemFonts: true,
       isEvalSupported: false,
+      cMapUrl: browser.runtime.getURL('assets/pdfjs/cmaps/'),
+      wasmUrl: browser.runtime.getURL('assets/pdfjs/wasm/'),
       verbosity: pdfVerbosity
     })
 
