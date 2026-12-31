@@ -155,6 +155,7 @@ describe('Config Module', () => {
       expect(CONFIG.OPENAI_API_MODEL).toBe('gpt-6-luna');
       expect(CONFIG.OPENROUTER_API_MODEL).toBe('google/gemini-3.5-flash-lite');
       expect(CONFIG.REQUESTY_API_MODEL).toBe('gemini-3.5-flash-lite');
+      expect(CONFIG.AIAPI_NETWORK_API_MODEL).toBe('deepseek-v4.1-flash');
       expect(CONFIG.DEEPSEEK_API_MODEL).toBe('deepseek-flash');
       expect(CONFIG.WEBAI_API_MODEL).toBe('gemini-auto');
       expect(CONFIG.CUSTOM_API_MODEL).toBe('');
@@ -311,6 +312,17 @@ describe('Config Module', () => {
         { value: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
         { value: 'mistral-small-2603', name: 'Mistral Small' },
         { value: 'qwen3.8-flash', name: 'Qwen 3.8 Flash' },
+        { value: 'custom', name: 'Custom Model' }
+      ]);
+    });
+
+    it('should expose the curated AI API models in order', () => {
+      expect(CONFIG.AIAPI_NETWORK_API_MODEL).toBe('deepseek-v4.1-flash');
+      expect(CONFIG.AIAPI_NETWORK_API_URL).toBe('https://api.aiapi.network/v1/chat/completions');
+      expect(CONFIG.AIAPI_NETWORK_MODELS).toEqual([
+        { value: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+        { value: 'glm-5.3-flash', name: 'GLM 5.3 Flash' },
+        { value: 'gpt-6.1-terra', name: 'OpenAI GPT-6.1 Terra' },
         { value: 'custom', name: 'Custom Model' }
       ]);
     });

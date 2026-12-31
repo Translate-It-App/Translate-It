@@ -320,6 +320,47 @@ export const PROVIDER_CONFIGURATIONS = {
     }
   },
 
+  // AI API (aiapi.network) - Optimized settings for multi-model support
+  AiapiNetwork: {
+    rateLimit: {
+      maxConcurrent: 3,
+      delayBetweenRequests: 0, // No delay for first request
+      adaptiveBackoff: {
+        enabled: true,
+        baseMultiplier: 1.8,
+        maxDelay: 45000,
+        resetAfterSuccess: 2
+      },
+      // Mode-specific overrides
+      modeOverrides: {
+        select_element: {
+          maxConcurrent: 3 // Increased from 2 for Select Element
+        }
+      }
+    },
+    batching: UNIFIED_AI_BATCHING_CONFIG,
+    streaming: {
+      enabled: true, // Most models support streaming
+      chunkSize: 'adaptive',
+      realTimeUpdates: true
+    },
+    errorHandling: {
+      quotaTypes: [
+        'requests_per_minute',
+        'tokens_per_minute',
+        'model_overloaded'
+      ],
+      enableCircuitBreaker: true
+    },
+    features: {
+      supportsTranslation: true,
+      supportsBatchRequests: true,
+      supportsThinking: false, // Varies by model
+      reliableJsonMode: true,
+      supportsDictionary: true
+    }
+  },
+
   // WebAI - External API service (similar to other providers)
   WebAI: {
     rateLimit: {
@@ -845,6 +886,8 @@ const PROVIDER_NAME_MAPPING = {
   'deepseek': ProviderNames.DEEPSEEK,
   'openrouter': ProviderNames.OPENROUTER,
   'requesty': ProviderNames.REQUESTY,
+  'aiapi_network': ProviderNames.AIAPI_NETWORK,
+  'aiapinetwork': ProviderNames.AIAPI_NETWORK,
   'webai': ProviderNames.WEBAI,
   'googletranslate': ProviderNames.GOOGLE_TRANSLATE,
   'google-translate': ProviderNames.GOOGLE_TRANSLATE,
@@ -954,10 +997,11 @@ function applyOptimizationLevel(config, level) {
       || config === PROVIDER_CONFIGURATIONS.DeepSeek
       || config === PROVIDER_CONFIGURATIONS.OpenAI
       || config === PROVIDER_CONFIGURATIONS.OpenRouter
-      || config === PROVIDER_CONFIGURATIONS.Requesty)
+      || config === PROVIDER_CONFIGURATIONS.Requesty
+      || config === PROVIDER_CONFIGURATIONS.AiapiNetwork)
       && !isModeOverride
       && baseConcurrent === 3) {
-      // OpenAI, Custom, and DeepSeek use benchmark-selected curves; OpenRouter and Requesty match it for consistency.
+      // OpenAI, Custom, and DeepSeek use benchmark-selected curves; OpenRouter, Requesty, and AI API match it for consistency.
       const selectedCurve = { 1: 1, 2: 2, 3: 3, 4: 3, 5: 4 };
       return selectedCurve[levelValue];
     }

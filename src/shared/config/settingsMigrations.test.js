@@ -44,6 +44,7 @@ describe('Settings Migrations', () => {
     expect(updates.OPENAI_API_MODEL).toBe('gpt-6-luna');
     expect(updates.OPENROUTER_API_MODEL).toBe('google/gemini-3.5-flash-lite');
     expect(updates.REQUESTY_API_MODEL).toBe('gemini-3.5-flash-lite');
+    expect(updates.AIAPI_NETWORK_API_MODEL).toBe('deepseek-v4.1-flash');
     expect(updates.DEEPSEEK_API_MODEL).toBe('deepseek-flash');
     expect(updates.WEBAI_API_MODEL).toBe('gemini-auto');
     expect(updates.CUSTOM_API_MODEL).toBe('');
@@ -135,7 +136,9 @@ describe('Settings Migrations', () => {
       OPENROUTER_API_MODEL: 'openai/gpt-6-luna',
       OPENROUTER_API_KEY: 'openrouter-key',
       REQUESTY_API_MODEL: 'gpt-5.4-mini',
+      AIAPI_NETWORK_API_MODEL: 'glm-5.3-flash',
       REQUESTY_API_KEY: 'requesty-key',
+      AIAPI_NETWORK_API_KEY: 'aiapi-network-key',
       DEEPSEEK_API_MODEL: 'deepseek-v4-pro',
       DEEPSEEK_API_KEY: 'deepseek-key',
       CUSTOM_API_MODEL: 'user-model',
@@ -147,6 +150,7 @@ describe('Settings Migrations', () => {
       OPENAI_MODELS: CONFIG.OPENAI_MODELS,
       OPENROUTER_MODELS: CONFIG.OPENROUTER_MODELS,
       REQUESTY_MODELS: CONFIG.REQUESTY_MODELS,
+      AIAPI_NETWORK_MODELS: CONFIG.AIAPI_NETWORK_MODELS,
       DEEPSEEK_MODELS: CONFIG.DEEPSEEK_MODELS
     };
     const { updates } = await runSettingsMigrations(current);
@@ -160,7 +164,9 @@ describe('Settings Migrations', () => {
     expect(updates.OPENROUTER_API_MODEL).toBeUndefined();
     expect(updates.OPENROUTER_API_KEY).toBeUndefined();
     expect(updates.REQUESTY_API_MODEL).toBeUndefined();
+    expect(updates.AIAPI_NETWORK_API_MODEL).toBeUndefined();
     expect(updates.REQUESTY_API_KEY).toBeUndefined();
+    expect(updates.AIAPI_NETWORK_API_KEY).toBeUndefined();
     expect(updates.DEEPSEEK_API_MODEL).toBeUndefined();
     expect(updates.DEEPSEEK_API_KEY).toBeUndefined();
     expect(updates.CUSTOM_API_MODEL).toBeUndefined();
@@ -793,6 +799,18 @@ describe('Settings Migrations', () => {
 
     expect(current.updates.REQUESTY_MODELS).toEqual(CONFIG.REQUESTY_MODELS);
     expect(current.updates.REQUESTY_API_MODEL).toBeUndefined();
+  });
+
+  it.each(CONFIG.AIAPI_NETWORK_MODELS
+    .filter(model => model.value !== 'custom')
+    .map(model => model.value))('preserves curated AI API (aiapi.network) model ID %s during list synchronization', async (model) => {
+    const current = await runSettingsMigrations({
+      AIAPI_NETWORK_MODELS: [{ value: 'legacy-model', label: 'Legacy' }],
+      AIAPI_NETWORK_API_MODEL: model
+    });
+
+    expect(current.updates.AIAPI_NETWORK_MODELS).toEqual(CONFIG.AIAPI_NETWORK_MODELS);
+    expect(current.updates.AIAPI_NETWORK_API_MODEL).toBeUndefined();
   });
 
   it('preserves removed and arbitrary OpenRouter model IDs during list synchronization', async () => {

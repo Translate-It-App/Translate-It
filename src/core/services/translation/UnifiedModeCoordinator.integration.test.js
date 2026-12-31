@@ -51,7 +51,9 @@ vi.mock('@/shared/config/config.js', async importOriginal => ({
   getOpenRouterApiKeysAsync: vi.fn(async () => ['fixture-openrouter-key']),
   getOpenRouterApiModelAsync: vi.fn(async () => 'fixture-openrouter-model'),
   getRequestyApiKeysAsync: vi.fn(async () => ['fixture-requesty-key']),
+  getAiapiNetworkApiKeysAsync: vi.fn(async () => ['fixture-aiapi-network-key']),
   getRequestyApiModelAsync: vi.fn(async () => 'fixture-requesty-model'),
+  getAiapiNetworkApiModelAsync: vi.fn(async () => 'fixture-aiapi-network-model'),
   getWebAIApiUrlAsync: vi.fn(async () => 'https://webai.invalid/translate'),
   getWebAIApiModelAsync: vi.fn(async () => 'fixture-webai-model'),
   getDeeplApiKeysAsync: vi.fn(async () => settings.deeplKeys),
@@ -76,6 +78,7 @@ import { DeepSeekProvider } from '@/features/translation/providers/DeepSeek.js';
 import { OpenAIProvider } from '@/features/translation/providers/OpenAI.js';
 import { OpenRouterProvider } from '@/features/translation/providers/OpenRouter.js';
 import { RequestyProvider } from '@/features/translation/providers/Requesty.js';
+import { AiapiNetworkProvider } from '@/features/translation/providers/AiapiNetwork.js';
 import { WebAIProvider } from '@/features/translation/providers/WebAI.js';
 import { GoogleTranslateProvider } from '@/features/translation/providers/GoogleTranslate.js';
 import { GoogleTranslateV2Provider } from '@/features/translation/providers/GoogleTranslateV2Provider.js';
@@ -371,6 +374,7 @@ describe('Page → Custom and DeepSeek provider physical concurrency', () => {
   it.each([
     ['OpenRouter', OpenRouterProvider, 'openrouter'],
     ['Requesty', RequestyProvider, 'requesty'],
+    ['AiapiNetwork', AiapiNetworkProvider, 'aiapi_network'],
   ])('shares %s Level 3 physical capacity across Page and Subtitle requests', async (providerName, Provider, providerId) => {
     settings.level = 3;
     const provider = new Provider();

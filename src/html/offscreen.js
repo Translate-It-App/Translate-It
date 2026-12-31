@@ -531,6 +531,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         'openai': '#412991',
         'openrouter': '#FF6B35',
         'requesty': '#34D399',
+        'aiapi_network': '#2050FF',
         'deepseek': '#00A67E',
         'webai': '#FF9500',
         'custom': '#9CA3AF',

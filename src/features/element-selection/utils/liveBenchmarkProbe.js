@@ -10,7 +10,7 @@ import {
   getSelectElementUseTranslationFontAsync, getProviderOptimizationLevelAsync,
   getGeminiModelAsync, getWebAIApiModelAsync, getDeepSeekApiModelAsync,
   getCustomApiModelAsync, getOpenAIModelAsync, getOpenRouterApiModelAsync,
-  getRequestyApiModelAsync,
+  getRequestyApiModelAsync, getAiapiNetworkApiModelAsync,
 } from '@/config.js';
 import { TranslationMode } from '@/shared/config/config.js';
 
@@ -33,7 +33,7 @@ export async function captureBenchmarkMetadata(event) {
   const modelGetters = {
     gemini: getGeminiModelAsync, webai: getWebAIApiModelAsync, deepseek: getDeepSeekApiModelAsync,
     custom: getCustomApiModelAsync, openai: getOpenAIModelAsync, openrouter: getOpenRouterApiModelAsync,
-    requesty: getRequestyApiModelAsync,
+    requesty: getRequestyApiModelAsync, aiapi_network: getAiapiNetworkApiModelAsync,
   };
   const [model, optimizationLevel, sourceLanguage, targetLanguage, aiContext, conversationHistory, translationFont] = await Promise.all([
     modelGetters[String(provider).toLowerCase()] ? trySetting(modelGetters[String(provider).toLowerCase()]) : null,

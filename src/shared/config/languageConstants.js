@@ -449,12 +449,13 @@ export const PROVIDER_SUPPORTED_LANGUAGES = {
     // Vajehyab - Persian dictionary service
     vajehyab: ['fa', 'en', 'ar', 'tr'],
 
-    // AI Providers (Gemini, OpenAI, OpenRouter, Requesty, DeepSeek, WebAI, Custom)
+    // AI Providers (Gemini, OpenAI, OpenRouter, Requesty, AI API, DeepSeek, WebAI, Custom)
     // These support virtually all languages through LLM capabilities
     gemini: null, // null = supports all languages
   openai: null,
   openrouter: null,
   requesty: null,
+  aiapi_network: null,
   deepseek: null,
   webai: null,
   custom: null

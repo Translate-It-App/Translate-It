@@ -86,6 +86,9 @@
   "api_provider_requesty": {
     "message": "Requesty"
   },
+  "api_provider_aiapi_network": {
+    "message": "AI API (aiapi.network)"
+  },
   "api_provider_deepseek": {
     "message": "DeepSeek"
   },
@@ -233,11 +236,17 @@
   "provider_requesty_title": {
     "message": "Requesty"
   },
+  "provider_aiapi_network_title": {
+    "message": "AI API (aiapi.network)"
+  },
   "provider_openrouter_description": {
     "message": "دسترسی به مجموعه‌ای از مدل‌های هوش مصنوعی از طریق OpenRouter. نیاز به کلید API دارد."
   },
   "provider_requesty_description": {
     "message": "دسترسی به مجموعه‌ای از مدل‌های هوش مصنوعی از طریق Requesty. نیاز به کلید API دارد."
+  },
+  "provider_aiapi_network_description": {
+    "message": "دسترسی به مجموعه‌ای از مدل‌های هوش مصنوعی از طریق AI API (aiapi.network). نیاز به کلید API دارد."
   },
   "provider_deepseek_title": {
     "message": "DeepSeek"
@@ -992,6 +1001,9 @@
   "help_api_providers_requesty": {
     "message": "Requesty - دسترسی به چندین مدل از طریق [Requesty]({url})"
   },
+  "help_api_providers_aiapi_network": {
+    "message": "AI API (aiapi.network) - دسترسی به چندین مدل از طریق [AI API]({url})"
+  },
   "help_api_providers_deepseek": {
     "message": "DeepSeek - دریافت دسترسی API از [DeepSeek Platform]({url})"
   },
@@ -1430,6 +1442,9 @@
   "requesty_api_key_info": {
     "message": "شما می‌توانید کلید API خود را از وبسایت Requesty دریافت کنید."
   },
+  "aiapi_network_api_key_info": {
+    "message": "شما می‌توانید کلید API خود را از وبسایت AI API دریافت کنید."
+  },
   "webai_api_key_info": {
     "message": "شما می‌توانید یک API Server شخصی در کامپیوتر خود اجرا کنید."
   },
@@ -1446,6 +1461,9 @@
     "message": "دریافت کلید API"
   },
   "requesty_api_key_link": {
+    "message": "دریافت کلید API"
+  },
+  "aiapi_network_api_key_link": {
     "message": "دریافت کلید API"
   },
   "webai_api_key_link": {
@@ -1616,6 +1634,9 @@
   "requesty_api_settings_title": {
     "message": "تنظیمات Requesty"
   },
+  "aiapi_network_api_settings_title": {
+    "message": "تنظیمات AI API (aiapi.network)"
+  },
   "openrouter_api_settings_api_key_label": {
     "message": "کلید API"
   },
@@ -1623,6 +1644,9 @@
     "message": "کلید API خود را اینجا وارد کنید"
   },
   "requesty_api_key_placeholder": {
+    "message": "کلید API خود را اینجا وارد کنید"
+  },
+  "aiapi_network_api_key_placeholder": {
     "message": "کلید API خود را اینجا وارد کنید"
   },
   "requesty_catalog_search_label": {
@@ -1643,16 +1667,34 @@
   "requesty_models_loading": {
     "message": "در حال بارگذاری فهرست مدل‌ها…"
   },
+  "aiapi_network_models_missing_key": {
+    "message": "برای یافتن مدل‌های موجود، یک کلید API اضافه کنید."
+  },
+  "aiapi_network_models_loading": {
+    "message": "در حال بارگذاری فهرست مدل‌ها…"
+  },
   "requesty_models_discovery_failed": {
     "message": "بارگذاری مدل‌های Requesty ممکن نشد."
+  },
+  "aiapi_network_models_discovery_failed": {
+    "message": "بارگذاری مدل‌های AI API ممکن نشد."
   },
   "requesty_models_empty": {
     "message": "Requesty هیچ مدلی برنگرداند."
   },
+  "aiapi_network_models_empty": {
+    "message": "AI API هیچ مدلی برنگرداند."
+  },
   "requesty_model_not_listed": {
     "message": "مدل ذخیره‌شده در فهرست Requesty نبود."
   },
+  "aiapi_network_model_not_listed": {
+    "message": "مدل ذخیره‌شده در فهرست AI API نبود."
+  },
   "requesty_saved_model_label": {
+    "message": "مدل ذخیره‌شده"
+  },
+  "aiapi_network_saved_model_label": {
     "message": "مدل ذخیره‌شده"
   },
   "openrouter_api_settings_model_label": {
@@ -2560,10 +2602,16 @@
   "requesty_custom_model_placeholder": {
     "message": "نام مدل را وارد کنید (مثل: ارائه‌دهنده/نام-مدل)"
   },
+  "aiapi_network_custom_model_placeholder": {
+    "message": "نام مدل را وارد کنید (مثل: deepseek-v4.1-flash)"
+  },
   "openrouter_custom_model_label": {
     "message": "نام مدل"
   },
   "requesty_custom_model_label": {
+    "message": "نام مدل"
+  },
+  "aiapi_network_custom_model_label": {
     "message": "نام مدل"
   },
   "deepseek_custom_model_placeholder": {
