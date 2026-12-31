@@ -386,6 +386,7 @@ function runMainMigration(currentSettings, explicitSettingsKeys = null) {
     'OPENAI_API_KEY',
     'OPENROUTER_API_KEY',
     'REQUESTY_API_KEY',
+    'AIAPI_NETWORK_API_KEY',
     'DEEPSEEK_API_KEY',
     'DEEPL_API_KEY',
     'CUSTOM_API_KEY',

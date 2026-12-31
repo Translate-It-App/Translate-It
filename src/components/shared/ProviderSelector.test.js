@@ -455,10 +455,11 @@ describe('ProviderSelector provider list contract', () => {
     registry.providers.push(
       { id: 'openrouter', name: 'OpenRouter', category: 'ai', icon: 'providers/openrouter.svg', supported: true, features: ['translation'] },
       { id: 'requesty', name: 'Requesty', category: 'ai', icon: 'providers/requesty.svg', supported: true, features: ['translation'] },
+      { id: 'aiapi_network', name: 'AI API (aiapi.network)', category: 'ai', icon: 'providers/aiapi-network.svg', supported: true, features: ['translation'] },
       { id: 'webai', name: 'WebAI', category: 'ai', icon: 'providers/webai.svg', supported: true, features: ['translation'] },
     )
     const invertedIds = new Set(['deepl', 'openai', 'openrouter', 'requesty', 'webai'])
-    const providerIds = [...invertedIds, 'googlev2', 'gemini']
+    const providerIds = [...invertedIds, 'aiapi_network', 'googlev2', 'gemini']
 
     for (const mode of ['icon-only', 'split']) {
       for (const id of providerIds) {

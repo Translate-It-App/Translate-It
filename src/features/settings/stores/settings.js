@@ -103,7 +103,7 @@ export const useSettingsStore = defineStore('settings', () => {
   // notifications so out-of-order events cannot apply in reverse.
   let windowShowOriginalSyncQueue = Promise.resolve()
   const apiKeySettingKeys = new Set([
-    'API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'REQUESTY_API_KEY',
+    'API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'REQUESTY_API_KEY', 'AIAPI_NETWORK_API_KEY',
     'DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'CUSTOM_API_KEY', 'DEEPL_API_KEY'
   ])
   const settingDraftGroups = [
@@ -111,6 +111,7 @@ export const useSettingsStore = defineStore('settings', () => {
     ['OPENAI_API_MODEL', 'OPENAI_MODEL_SOURCE'],
     ['OPENROUTER_API_MODEL', 'OPENROUTER_MODEL_SOURCE'],
     ['REQUESTY_API_MODEL'],
+    ['AIAPI_NETWORK_API_MODEL'],
     ['DEEPSEEK_API_MODEL', 'DEEPSEEK_MODEL_SOURCE'],
     ['WEBAI_API_MODEL']
   ]

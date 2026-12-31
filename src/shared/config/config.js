@@ -111,7 +111,7 @@ export const CONFIG = {
 
 
   // --- API Settings ---
-  TRANSLATION_API: ProviderRegistryIds.EDGE, // gemini, webai, openai, openrouter, requesty, deepseek, custom, google, edge, browserapi
+  TRANSLATION_API: ProviderRegistryIds.EDGE, // gemini, webai, openai, openrouter, requesty, aiapi_network, deepseek, custom, google, edge, browserapi
 
   // --- Live Dubbing Settings ---
   POPUP_ACTIVE_VIEW: 'translate',
@@ -217,6 +217,15 @@ export const CONFIG = {
     { value: "deepseek-v4-flash", name: "DeepSeek V4 Flash" },
     { value: "mistral-small-2603", name: "Mistral Small" },
     { value: "qwen3.8-flash", name: "Qwen 3.8 Flash" },
+    { value: "custom", name: "Custom Model" }
+  ],
+  AIAPI_NETWORK_API_KEY: "",
+  AIAPI_NETWORK_API_URL: "https://api.aiapi.network/v1/chat/completions",
+  AIAPI_NETWORK_API_MODEL: "deepseek-v4.1-flash",
+  AIAPI_NETWORK_MODELS: [
+    { value: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+    { value: "glm-5.3-flash", name: "GLM 5.3 Flash" },
+    { value: "gpt-6.1-terra", name: "OpenAI GPT-6.1 Terra" },
     { value: "custom", name: "Custom Model" }
   ],
   DEEPSEEK_API_KEY: "",
@@ -1109,6 +1118,14 @@ export const getRequestyApiModelAsync = async () => {
   );
 };
 
+// AI API (aiapi.network) Specific
+export const getAiapiNetworkApiModelAsync = async () => {
+  return getSettingValueAsync(
+    "AIAPI_NETWORK_API_MODEL",
+    CONFIG.AIAPI_NETWORK_API_MODEL
+  );
+};
+
 // --- New Activation Settings Getters ---
 export const getShowDesktopFabAsync = async () => {
   return getSettingValueAsync(
@@ -1304,6 +1321,15 @@ export const getOpenRouterApiKeysAsync = async () => {
 export const getRequestyApiKeysAsync = async () => {
   const { ApiKeyManager } = await import("@/features/translation/providers/ApiKeyManager.js");
   return ApiKeyManager.getKeys('REQUESTY_API_KEY');
+};
+
+/**
+ * Get all AI API (aiapi.network) API keys as array
+ * @returns {Promise<string[]>} - Array of API keys
+ */
+export const getAiapiNetworkApiKeysAsync = async () => {
+  const { ApiKeyManager } = await import("@/features/translation/providers/ApiKeyManager.js");
+  return ApiKeyManager.getKeys('AIAPI_NETWORK_API_KEY');
 };
 
 /**

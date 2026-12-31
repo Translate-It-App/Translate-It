@@ -86,6 +86,9 @@
   "api_provider_requesty": {
     "message": "Requesty"
   },
+  "api_provider_aiapi_network": {
+    "message": "AI API (aiapi.network)"
+  },
   "api_provider_deepseek": {
     "message": "DeepSeek"
   },
@@ -233,11 +236,17 @@
   "provider_requesty_title": {
     "message": "Requesty"
   },
+  "provider_aiapi_network_title": {
+    "message": "AI API (aiapi.network)"
+  },
   "provider_openrouter_description": {
     "message": "Access to multiple AI models via OpenRouter. Requires an API key."
   },
   "provider_requesty_description": {
     "message": "Access to multiple AI models via Requesty. Requires an API key."
+  },
+  "provider_aiapi_network_description": {
+    "message": "Access to multiple AI models via AI API (aiapi.network). Requires an API key."
   },
   "provider_deepseek_title": {
     "message": "DeepSeek"
@@ -992,6 +1001,9 @@
   "help_api_providers_requesty": {
     "message": "Requesty - Access multiple models via [Requesty]({url})"
   },
+  "help_api_providers_aiapi_network": {
+    "message": "AI API (aiapi.network) - Access multiple models via [AI API]({url})"
+  },
   "help_api_providers_deepseek": {
     "message": "DeepSeek - Get API access from [DeepSeek Platform]({url})"
   },
@@ -1430,6 +1442,9 @@
   "requesty_api_key_info": {
     "message": "You can get your Requesty API key from the Requesty dashboard."
   },
+  "aiapi_network_api_key_info": {
+    "message": "You can get your API key from the AI API dashboard."
+  },
   "webai_api_key_info": {
     "message": "You can get and run your locally hosted WebAI API server."
   },
@@ -1446,6 +1461,9 @@
     "message": "Get Your API Key"
   },
   "requesty_api_key_link": {
+    "message": "Get Your API Key"
+  },
+  "aiapi_network_api_key_link": {
     "message": "Get Your API Key"
   },
   "webai_api_key_link": {
@@ -1616,6 +1634,9 @@
   "requesty_api_settings_title": {
     "message": "Requesty Settings"
   },
+  "aiapi_network_api_settings_title": {
+    "message": "AI API (aiapi.network) Settings"
+  },
   "openrouter_api_settings_api_key_label": {
     "message": "API Key"
   },
@@ -1624,6 +1645,9 @@
   },
   "requesty_api_key_placeholder": {
     "message": "Paste your Requesty API key here"
+  },
+  "aiapi_network_api_key_placeholder": {
+    "message": "Paste your AI API key here"
   },
   "requesty_catalog_search_label": {
     "message": "Search Requesty models"
@@ -1643,16 +1667,34 @@
   "requesty_models_loading": {
     "message": "Loading model catalog…"
   },
+  "aiapi_network_models_missing_key": {
+    "message": "Add an API key to discover available models."
+  },
+  "aiapi_network_models_loading": {
+    "message": "Loading model catalog…"
+  },
   "requesty_models_discovery_failed": {
     "message": "Could not load Requesty models."
+  },
+  "aiapi_network_models_discovery_failed": {
+    "message": "Could not load AI API models."
   },
   "requesty_models_empty": {
     "message": "No models were returned by Requesty."
   },
+  "aiapi_network_models_empty": {
+    "message": "No models were returned by AI API."
+  },
   "requesty_model_not_listed": {
     "message": "Saved model was not listed by Requesty."
   },
+  "aiapi_network_model_not_listed": {
+    "message": "Saved model was not listed by AI API."
+  },
   "requesty_saved_model_label": {
+    "message": "Saved model"
+  },
+  "aiapi_network_saved_model_label": {
     "message": "Saved model"
   },
   "openrouter_api_settings_model_label": {
@@ -2562,10 +2604,16 @@
   "requesty_custom_model_placeholder": {
     "message": "Enter model name (e.g., provider/model-name)"
   },
+  "aiapi_network_custom_model_placeholder": {
+    "message": "Enter model name (e.g., deepseek-v4.1-flash)"
+  },
   "openrouter_custom_model_label": {
     "message": "Model Name"
   },
   "requesty_custom_model_label": {
+    "message": "Model Name"
+  },
+  "aiapi_network_custom_model_label": {
     "message": "Model Name"
   },
   "deepseek_custom_model_placeholder": {
